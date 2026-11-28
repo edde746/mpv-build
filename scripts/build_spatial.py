@@ -50,17 +50,23 @@ def weaken_personality(path):
     path.write_bytes(data)
 
 
-def prelink_core(archive, output, target, sdk, environment):
-    # LibTrueHD's build.sh uses this approach to coexist with libdovi: localize
-    # Rust/std globals, but share a weak personality so compact unwind needs
-    # only one Rust personality alongside Objective-C and C++. SAB catches
-    # decoder panics inside its FFI boundary; its sources are not modified.
+def prelink(objects, output, exports, target, sdk):
+    """Link objects into one relocatable object; only the exports stay global."""
     match = re.fullmatch(r"(arm64|x86_64)-apple-(macos|ios|tvos)([\d.]+)(-simulator)?", target)
     if not match:
         raise ValueError(f"Unsupported spatial target: {target}")
     arch, platform, minimum, simulator = match.groups()
     platform += simulator or ""
     version = subprocess.check_output(["xcrun", "--sdk", str(sdk), "--show-sdk-version"], text=True).strip()
+    run("xcrun", "ld", "-r", "-arch", arch, "-platform_version", platform, minimum, version,
+        "-exported_symbols_list", exports, "-o", output, *objects)
+
+
+def prelink_core(archive, output, target, sdk, environment):
+    # LibTrueHD's build.sh uses this approach to coexist with libdovi: localize
+    # Rust/std globals, but share a weak personality so compact unwind needs
+    # only one Rust personality alongside Objective-C and C++. SAB catches
+    # decoder panics inside its FFI boundary; its sources are not modified.
     members = subprocess.check_output(["xcrun", "ar", "-t", str(archive)], text=True).splitlines()
     if len(members) != len(set(members)):
         raise ValueError(f"{archive}: duplicate archive member names would lose objects during extraction")
@@ -72,8 +78,7 @@ def prelink_core(archive, output, target, sdk, environment):
         exports = work / "exports.txt"
         exports.write_text("_sab_*\n_rust_eh_personality\n")
         combined = work / "SpatialAudioCore.o"
-        run("xcrun", "ld", "-r", "-arch", arch, "-platform_version", platform, minimum, version,
-            "-exported_symbols_list", exports, "-o", combined, *sorted(objects.glob("*.o")))
+        prelink(sorted(objects.glob("*.o")), combined, exports, target, sdk)
         run("xcrun", "strip", "-S", combined)
         run("xcrun", "vtool", "-show-build", combined)
         weaken_personality(combined)
@@ -110,11 +115,31 @@ def compile_bridge(root, source, output, mpv, target, sdk, environment):
     shutil.copy2(source / "Rust/SpatialAudioCore/include/SpatialAudioCore/SpatialAudioCore.h", include)
     (include / "module.modulemap").write_text(
         'module SpatialAudioCore {\n    header "SpatialAudioCore.h"\n    export *\n}\n')
+    # One WMO object, prelinked so that only the C entry points stay global.
+    # It holds weak hidden copies of standard library specializations
+    # (Clock.sleep, Task's thunks, collection lookups) built for this slice's
+    # deployment target. Left global, an app's link coalesces them by name
+    # with the app's own copies, which another compiler or deployment target
+    # lays out differently: Plezy's iOS link kept its own Clock.sleep with this
+    # object's async function pointer, whose smaller context size made every
+    # Task.sleep(for:) caller overrun its async context and abort.
+    module = output / "MPVSpatial-wmo.o"
     run("xcrun", "swiftc", "-swift-version", "6", "-O", "-whole-module-optimization",
-        "-parse-as-library", "-emit-library", "-static", "-module-name", "MPVSpatial",
+        "-parse-as-library", "-c", "-module-name", "MPVSpatial",
         "-file-prefix-map", f"{root}=/mpv-build", "-file-prefix-map", f"{source}=/spatial-audio-bridge",
         "-target", target, "-sdk", sdk, "-I", output / "include",
-        *sources, resources, "-o", output / "libmpv_spatial.a", env=environment)
+        *sources, resources, "-o", module, env=environment)
+    exports = output / "spatial-exports.txt"
+    exports.write_text("_mp_spatial_*\n")
+    combined = output / "MPVSpatial.o"
+    prelink([module], combined, exports, target, sdk)
+    exported = subprocess.check_output(["xcrun", "nm", "-gUj", str(combined)], text=True).splitlines()
+    if "_mp_spatial_create" not in exported or any(not name.startswith("_mp_spatial_") for name in exported):
+        raise ValueError(f"{target}: unexpected exported Swift symbols: {exported}")
+    archive = output / "libmpv_spatial.a"
+    archive.unlink(missing_ok=True)
+    run("xcrun", "libtool", "-static", "-o", archive, combined, env=environment)
+    print(f"{target}: prelinked bridge exports {', '.join(exported)}", flush=True)
 
 
 def build(root, source, output, mpv, target, sdk, rust_target, bridge_only=False):

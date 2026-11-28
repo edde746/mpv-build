@@ -7,7 +7,8 @@ There is no application callback, raw-address option or installed
 spatial-audio header. The clock runs only over audio the renderer holds,
 from the sink's progress and queue. A refused stream latches its format and
 reopens for mpv's PCM decode path. Volume changes and end-of-stream reach the
-sink through private functions.
+sink through private functions. They are public Swift: mpv-build prelinks the
+Swift object with only them global, which localizes every other symbol.
 
 diff --git a/audio/out/ao.c b/audio/out/ao.c
 index 4e5e9e3..0fd3c87 100644
@@ -606,7 +607,7 @@ index 0000000..a7fd3f1
 +}
 +
 +@_cdecl("mp_spatial_create")
-+func mpSpatialCreate(_ codec: Int32, _ pointer: UnsafeMutableRawPointer, _ bufferLimit: Int) -> UnsafeMutableRawPointer? {
++public func mpSpatialCreate(_ codec: Int32, _ pointer: UnsafeMutableRawPointer, _ bufferLimit: Int) -> UnsafeMutableRawPointer? {
 +    guard #available(macOS 26, iOS 26, tvOS 26, *), let codec = SpatialAudioCodec(rawValue: UInt32(codec)) else { return nil }
 +    let synchronizer = Unmanaged<AVSampleBufferRenderSynchronizer>.fromOpaque(pointer).takeUnretainedValue()
 +    do {
@@ -618,21 +619,21 @@ index 0000000..a7fd3f1
 +}
 +
 +@_cdecl("mp_spatial_destroy")
-+func mpSpatialDestroy(_ pointer: UnsafeMutableRawPointer) {
++public func mpSpatialDestroy(_ pointer: UnsafeMutableRawPointer) {
 +    if #available(macOS 26, iOS 26, tvOS 26, *) {
 +        Unmanaged<SpatialOutput>.fromOpaque(pointer).takeRetainedValue().close()
 +    }
 +}
 +
 +@_cdecl("mp_spatial_begin")
-+func mpSpatialBegin(_ pointer: UnsafeMutableRawPointer, _ nanoseconds: Int64) {
++public func mpSpatialBegin(_ pointer: UnsafeMutableRawPointer, _ nanoseconds: Int64) {
 +    if #available(macOS 26, iOS 26, tvOS 26, *) {
 +        Unmanaged<SpatialOutput>.fromOpaque(pointer).takeUnretainedValue().begin(at: CMTime(value: nanoseconds, timescale: 1_000_000_000))
 +    }
 +}
 +
 +@_cdecl("mp_spatial_write")
-+func mpSpatialWrite(_ pointer: UnsafeMutableRawPointer, _ bytes: UnsafeRawPointer, _ size: Int) -> Int {
++public func mpSpatialWrite(_ pointer: UnsafeMutableRawPointer, _ bytes: UnsafeRawPointer, _ size: Int) -> Int {
 +    if #available(macOS 26, iOS 26, tvOS 26, *) {
 +        return Unmanaged<SpatialOutput>.fromOpaque(pointer).takeUnretainedValue().write(Data(bytes: bytes, count: size))
 +    }
@@ -640,19 +641,19 @@ index 0000000..a7fd3f1
 +}
 +
 +@_cdecl("mp_spatial_end")
-+func mpSpatialEnd(_ pointer: UnsafeMutableRawPointer) {
++public func mpSpatialEnd(_ pointer: UnsafeMutableRawPointer) {
 +    if #available(macOS 26, iOS 26, tvOS 26, *) { Unmanaged<SpatialOutput>.fromOpaque(pointer).takeUnretainedValue().end() }
 +}
 +
 +@_cdecl("mp_spatial_volume")
-+func mpSpatialVolume(_ pointer: UnsafeMutableRawPointer, _ volume: Float) {
++public func mpSpatialVolume(_ pointer: UnsafeMutableRawPointer, _ volume: Float) {
 +    if #available(macOS 26, iOS 26, tvOS 26, *) { Unmanaged<SpatialOutput>.fromOpaque(pointer).takeUnretainedValue().setVolume(volume) }
 +}
 +
 +@_cdecl("mp_spatial_poll")
-+func mpSpatialPoll(_ pointer: UnsafeMutableRawPointer, _ ready: UnsafeMutablePointer<Bool>,
-+                   _ covered: UnsafeMutablePointer<Int64>, _ end: UnsafeMutablePointer<Int64>,
-+                   _ final: UnsafeMutablePointer<Bool>) -> Int32 {
++public func mpSpatialPoll(_ pointer: UnsafeMutableRawPointer, _ ready: UnsafeMutablePointer<Bool>,
++                          _ covered: UnsafeMutablePointer<Int64>, _ end: UnsafeMutablePointer<Int64>,
++                          _ final: UnsafeMutablePointer<Bool>) -> Int32 {
 +    if #available(macOS 26, iOS 26, tvOS 26, *) {
 +        return Unmanaged<SpatialOutput>.fromOpaque(pointer).takeUnretainedValue()
 +            .poll(ready: &ready.pointee, covered: &covered.pointee, end: &end.pointee, final: &final.pointee)
@@ -661,7 +662,7 @@ index 0000000..a7fd3f1
 +}
 +
 +@_cdecl("mp_spatial_failure")
-+func mpSpatialFailure(_ pointer: UnsafeMutableRawPointer) -> UnsafeMutablePointer<CChar>? {
++public func mpSpatialFailure(_ pointer: UnsafeMutableRawPointer) -> UnsafeMutablePointer<CChar>? {
 +    guard #available(macOS 26, iOS 26, tvOS 26, *),
 +          let failure = Unmanaged<SpatialOutput>.fromOpaque(pointer).takeUnretainedValue().failure else { return nil }
 +    return strdup(String(describing: failure))

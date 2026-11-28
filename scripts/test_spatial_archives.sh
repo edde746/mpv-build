@@ -36,6 +36,12 @@ for archive in "${archives[@]}"; do
             grep -q '^_sab_' "$work/exports.txt"
             xcrun nm -m "$archive" > "$work/symbols.txt"
             grep -E 'weak external (\[no dead strip\] )?_rust_eh_personality$' "$work/symbols.txt"
+            # The Swift sink's own symbols are local: a global (weak) copy of a
+            # standard library specialization would be coalesced with the app's.
+            if grep -E '^[0-9a-f]+ \([^)]*\) (weak )?(private )?external (\[no dead strip\] )?_\$s' "$work/symbols.txt"; then
+                echo "$platform/$arch: global Swift symbols in libmpv" >&2
+                exit 1
+            fi
             case "$platform" in
                 ios) sdk=iphoneos; target="$arch-apple-ios14.0" ;;
                 isimulator) sdk=iphonesimulator; target="$arch-apple-ios14.0-simulator" ;;

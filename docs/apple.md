@@ -136,8 +136,15 @@ includes the silent Atmos clip and its licence notices.
 
 The Rust core is built as a fat-LTO staticlib and prelinked into one object in
 which only `sab_*` and a weak `rust_eh_personality` stay global, so it does not
-collide with libdovi's Rust runtime. The build checks those exports for every
-slice.
+collide with libdovi's Rust runtime. The Swift sink is compiled as one
+whole-module object and prelinked the same way, with only its `mp_spatial_*`
+entry points global. Its weak copies of standard library specializations
+(`Clock.sleep`, `Task`'s thunks, collection lookups) are local, so an app's
+link never coalesces them with the app's own copies, which another compiler or
+deployment target lays out differently: an app that kept its own
+`Clock.sleep` with the sink's async function pointer (a smaller context size)
+aborted in `swift_task_dealloc` on its first `Task.sleep(for:)`. The build
+checks both objects' exports for every slice.
 
 ### Its tests
 
