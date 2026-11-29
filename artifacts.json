@@ -166,36 +166,36 @@
         "libmpv": {
           "frameworks": {
             "Libmpv": {
-              "asset": "Libmpv-024908e23091.xcframework.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-b7f541682d63",
-              "checksum": "33263b3d49acddb76726ce35ff2842d2807f97473a47d42d433438c191c4b451"
+              "asset": "Libmpv-c1cbe6ad5061.xcframework.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2e83c4e4ae2f",
+              "checksum": "46b210e5b4a061cc65fee18c7b36c94be061415b70f9c8b124e6d26f83d51c96"
             }
           },
-          "key": "024908e23091",
+          "key": "c1cbe6ad5061",
           "prebuilt": {
             "ios": {
-              "asset": "libmpv-all-024908e23091-ios.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-b7f541682d63"
+              "asset": "libmpv-all-c1cbe6ad5061-ios.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2e83c4e4ae2f"
             },
             "isimulator": {
-              "asset": "libmpv-all-024908e23091-isimulator.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-b7f541682d63"
+              "asset": "libmpv-all-c1cbe6ad5061-isimulator.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2e83c4e4ae2f"
             },
             "maccatalyst": {
-              "asset": "libmpv-all-024908e23091-maccatalyst.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-b7f541682d63"
+              "asset": "libmpv-all-c1cbe6ad5061-maccatalyst.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2e83c4e4ae2f"
             },
             "macos": {
-              "asset": "libmpv-all-024908e23091-macos.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-b7f541682d63"
+              "asset": "libmpv-all-c1cbe6ad5061-macos.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2e83c4e4ae2f"
             },
             "tvos": {
-              "asset": "libmpv-all-024908e23091-tvos.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-b7f541682d63"
+              "asset": "libmpv-all-c1cbe6ad5061-tvos.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2e83c4e4ae2f"
             },
             "tvsimulator": {
-              "asset": "libmpv-all-024908e23091-tvsimulator.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-b7f541682d63"
+              "asset": "libmpv-all-c1cbe6ad5061-tvsimulator.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2e83c4e4ae2f"
             }
           }
         }
