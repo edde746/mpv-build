@@ -69,3 +69,6 @@
 # subtitles and reach the layers at least 3.5 refreshes ahead
 # (test_avf_osd_ahead.sh, test_avf_host_present.sh).
 0056-avfoundation-give-tvos-restart-frames-their-subtitles-and-lead.patch
+# In media mode a redraw while paused (a sub-pos change) shows its subtitles
+# at once: the OSD layer left a sample stamped where the stopped clock stood.
+0057-avfoundation-show-a-paused-redraws-subtitles-at-once.patch

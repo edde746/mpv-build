@@ -1,0 +1,211 @@
+vo_avfoundation: show a paused redraw's subtitles at once
+
+In media mode (iOS, and macOS without avfoundation-presentation=host) a
+redraw stamps its subtitle sample with its frame's own time, and while
+paused the layers' clock stands at that time once a redraw has moved it
+there. The OSD layer took the next such sample and did not show it: a
+second redraw of a paused frame left the subtitles of the first on screen
+until playback resumed. Plezy moves its subtitles above its controls with
+sub-pos as they come up and back as they go, so with the video paused the
+line stayed under the seek bar, or stayed up after the controls went. A
+paused redraw could also be lost whole: right after a pause the video
+layer can refuse samples, and a redraw, due at once, was dropped with its
+subtitles.
+
+A redraw while paused in media mode now flushes the OSD layer, which
+keeps the image it shows, and hands it the subtitle sample marked to
+display immediately, as clear_osd_layer does at a seek; it does so
+whether or not the video layer takes the frame, which repeats the one
+last drawn. A change filed with --avfoundation-osd-queue-lead-ms during
+such a redraw is shown the same way. Host mode stamps a redraw later
+than the last frame on a clock that runs, so it shows as it did, and
+frames that play are unchanged.
+
+iPhone Air simulator (iOS 27.0), Plezy's
+testWideSubtitleStaysAboveTheControls: a 2.39:1 clip with one long SRT
+line, the controls hidden and then shown, playing and then paused, in
+both landscape orientations, the line's lowest yellow pixel read from a
+screenshot each time. Before this patch, paused, the line never moved in
+5 of 5 runs: in landscape left it stayed above the controls (y 309) after
+they went, in landscape right under them (y 400, the controls' top at
+y 318) after they came. With it, 5 of 5 runs moved it both ways while
+paused (y 400 without the controls, 309 with them), and playing the same
+as before. Logged in a failing run: the lifted subtitle's sample taken by
+a ready OSD layer at pts 19.267 with the paused clock at 19.267, and
+never shown.
+
+diff --git a/video/out/vo_avfoundation.m b/video/out/vo_avfoundation.m
+index 87d2aa4..5bcad60 100644
+--- a/video/out/vo_avfoundation.m
++++ b/video/out/vo_avfoundation.m
+@@ -617,6 +617,9 @@ struct priv {
+     bool restart_wait;
+     // Between VOCTRL_PAUSE and VOCTRL_RESUME.
+     bool paused;
++    // The frame being drawn is a redraw while paused in media mode, whose
++    // subtitles show at once; see show_osd_now().
++    bool next_osd_now;
+     // The display's refresh from refresh_link (tvOS): its latest vsync on
+     // mp_time_ns() and its period, both 0 until its first vsync, and
+     // elsewhere. Written on the main thread.
+@@ -708,6 +711,7 @@ struct priv {
+         struct avf_osd_canvas canvas;
+         int64_t pts_ns;                 // of its sample
+         int64_t host_ns;                // when its frame is shown
++        bool now;                       // shown at once (show_osd_now())
+     } osd_pending[16];
+     int osd_pending_count;
+     int64_t osd_filed_change_id;
+@@ -3949,9 +3953,10 @@ static CMSampleBufferRef create_image_sample_buffer(struct vo *vo,
+     return buf;
+ }
+ 
++// now: show it at once rather than at media_pts_ns (show_osd_now()).
+ static CMSampleBufferRef create_osd_sample_buffer(struct vo *vo,
+                                                   int64_t media_pts_ns,
+-                                                  bool *needed)
++                                                  bool now, bool *needed)
+ {
+     struct priv *p = vo->priv;
+ 
+@@ -3973,7 +3978,7 @@ static CMSampleBufferRef create_osd_sample_buffer(struct vo *vo,
+     if (!pixbuf)
+         return NULL;
+ 
+-    CMSampleBufferRef buf = create_image_sample_buffer(vo, pixbuf, media_pts_ns, false);
++    CMSampleBufferRef buf = create_image_sample_buffer(vo, pixbuf, media_pts_ns, now);
+     CVPixelBufferRelease(pixbuf);
+     return buf;
+ }
+@@ -4066,6 +4071,26 @@ static void clear_osd_layer(struct vo *vo)
+     CFRelease(buf);
+ }
+ 
++// A redraw while paused in media mode stamps its subtitles with its frame's
++// own time, where the paused clock may already stand. The OSD layer showed
++// such a sample only when the redraw moved the clock onto that time, so a
++// second redraw of the same paused frame (sub-pos moving the subtitles as
++// controls come up) left the first one's subtitles on screen until playback
++// resumed. Its sample is shown at once instead (create_osd_sample_buffer),
++// after dropping what the layer still holds: those would show over it once
++// the clock reaches them, at the latest when playback resumes.
++static void show_osd_now(struct vo *vo)
++{
++    struct priv *p = vo->priv;
++
++    if (!p->osdLayer)
++        return;
++    sample_buffer_renderer_flush(p->osdLayer);
++    // As in clear_osd_layer.
++    if (!sample_buffer_renderer_is_ready(p->osdLayer))
++        wait_for_renderer_ready(p, p->osdLayer, mp_time_ns() + MP_TIME_MS_TO_NS(4));
++}
++
+ // Callback for osd_draw - renders subtitle bitmaps
+ static void draw_osd_cb(void *ctx, struct sub_bitmaps *imgs)
+ {
+@@ -4360,6 +4385,8 @@ static void present_pending_osd(struct vo *vo, bool flush)
+         struct osd_pending *e = &p->osd_pending[done];
+         if (!flush && !avf_osd_change_due(mp_time_ns(), e->host_ns, spacing, lead))
+             break;
++        if (e->now)
++            show_osd_now(vo);
+         // A layer that takes nothing right now gets it at the next look.
+         if (!p->osdLayer || !sample_buffer_renderer_is_ready(p->osdLayer))
+             break;
+@@ -4370,7 +4397,7 @@ static void present_pending_osd(struct vo *vo, bool flush)
+             drop_displayed_subtitle(p);
+         }
+         bool needed = false;
+-        CMSampleBufferRef buf = create_osd_sample_buffer(vo, e->pts_ns, &needed);
++        CMSampleBufferRef buf = create_osd_sample_buffer(vo, e->pts_ns, e->now, &needed);
+         if (buf) {
+             bool has_subtitle = p->has_subtitle && p->cachedSubtitleBuffer;
+             if (has_subtitle)
+@@ -4465,6 +4492,7 @@ static void file_osd_list(struct vo *vo, const struct avf_osd_canvas *canvas,
+         .canvas = *canvas,
+         .pts_ns = sample_presentation_pts_ns(p),
+         .host_ns = p->next_present_host_ns,
++        .now = p->next_osd_now,
+     };
+ 
+     if (!p->osd_pending_timer) {
+@@ -5713,39 +5741,45 @@ static void flip_page(struct vo *vo)
+         }
+         // While a change waits, the frame's OSD comes with that change.
+         if (!p->osd_pending_count)
+-            osd_buf = create_osd_sample_buffer(vo, osd_pts_ns, &osd_needed);
++            osd_buf = create_osd_sample_buffer(vo, osd_pts_ns, p->next_osd_now, &osd_needed);
+         bool osd_buf_has_subtitle = osd_buf && p->has_subtitle && p->cachedSubtitleBuffer;
+ 
+         bool osd_enqueued = !osd_needed;
+ 
+-        if (video_buf && wait_until_ready_for_more_media_data(vo, p->next_present_host_ns)) {
+-            if (!p->presentation_host)
+-                update_media_timebase_for_frame(vo);
+-
+-            if (osd_buf) {
++        bool video_ready = video_buf &&
++            wait_until_ready_for_more_media_data(vo, p->next_present_host_ns);
++        if (video_ready && !p->presentation_host)
++            update_media_timebase_for_frame(vo);
++
++        // A paused redraw's subtitles do not wait for the video layer, which
++        // can refuse the redraw right after a pause: it repeats the frame
++        // last drawn, which is on screen or at most a queue lead from it.
++        if (osd_buf && (video_ready || p->next_osd_now)) {
++            if (p->next_osd_now)
++                show_osd_now(vo);
++            if (osd_buf_has_subtitle)
++                prime_osd_layer(vo);
++            t = mp_time_ns();
++            osd_enqueued = enqueue_osd_sample(vo, osd_buf);
++            p->perf.enqueue_ns += mp_time_ns() - t;
++            if (osd_enqueued) {
++                p->osd_needs_enqueue = false;
+                 if (osd_buf_has_subtitle)
+-                    prime_osd_layer(vo);
+-                t = mp_time_ns();
+-                osd_enqueued = enqueue_osd_sample(vo, osd_buf);
+-                p->perf.enqueue_ns += mp_time_ns() - t;
+-                if (osd_enqueued) {
+-                    p->osd_needs_enqueue = false;
+-                    if (osd_buf_has_subtitle)
+-                        p->osd_layer_dirty = true;
+-                    // Margin between the OSD/video enqueue pair and the
+-                    // frame's intended presentation time (same clock).
+-                    int64_t lead = p->next_present_host_ns - mp_time_ns();
+-                    if (!p->perf.enq_count || lead < p->perf.lead_min_ns)
+-                        p->perf.lead_min_ns = lead;
+-                    p->perf.lead_sum_ns += lead;
+-                    p->perf.enq_count++;
+-                } else {
+-                    p->perf.enq_drops++;
+-                }
++                    p->osd_layer_dirty = true;
++                // Margin between the OSD/video enqueue pair and the
++                // frame's intended presentation time (same clock).
++                int64_t lead = p->next_present_host_ns - mp_time_ns();
++                if (!p->perf.enq_count || lead < p->perf.lead_min_ns)
++                    p->perf.lead_min_ns = lead;
++                p->perf.lead_sum_ns += lead;
++                p->perf.enq_count++;
++            } else {
++                p->perf.enq_drops++;
+             }
++        }
+ 
++        if (video_ready)
+             enqueue_video_sample(vo, video_buf);
+-        }
+ 
+         if (osd_needed && !osd_enqueued)
+             p->osd_change_id = 0;
+@@ -5794,6 +5828,7 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
+     update_queue_lead(vo);
+ 
+     p->next_restart = false;
++    p->next_osd_now = frame->redraw && p->paused && !p->presentation_host;
+     if (!frame->current || (frame->repeat && !frame->redraw)) {
+         p->next_pts = MP_NOPTS_VALUE;
+         p->next_present_host_ns = mp_time_ns();
