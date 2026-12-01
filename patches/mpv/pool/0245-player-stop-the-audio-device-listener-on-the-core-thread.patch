@@ -1,0 +1,82 @@
+From: edde746 <86283021+edde746@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 21:59:19 +0100
+Subject: [PATCH] player: stop the audio device listener on the core thread
+
+The audio device listener (ao_hotplug) is created on the core thread, the
+first time a client reads audio-device-list or audio-device, and was only
+destroyed by command_uninit(), which mp_destroy() runs on whichever thread
+destroys the last client handle, after the core thread has exited.
+
+On Windows the WASAPI listener holds an IMMDeviceEnumerator from the
+multithreaded COM apartment the core thread joined. When that thread exits
+and no other thread is in the apartment, COM closes it and unloads
+MMDevAPI.dll; wasapi_change_uninit() then calls into the unloaded DLL and
+mpv_terminate_destroy() crashes:
+
+  wasapi_change_uninit  ao_wasapi_changenotify.c
+  hotplug_uninit        ao_wasapi.c
+  ao_hotplug_destroy    ao.c
+  command_uninit        command.c
+  mp_destroy            main.c
+
+The core thread now destroys the listener itself once
+mp_shutdown_clients() returns. No client is left at that point, so no
+property read can create it again, and command_uninit() finds nothing
+to stop. Other backends only see the listener go away a little earlier
+on a different thread of the same shutdown.
+---
+ player/client.c  | 5 +++++
+ player/command.c | 8 ++++++++
+ player/command.h | 1 +
+ 3 files changed, 14 insertions(+)
+
+diff --git a/player/client.c b/player/client.c
+index 667e28f..b951241 100644
+--- a/player/client.c
++++ b/player/client.c
+@@ -605,6 +605,11 @@ static MP_THREAD_VOID core_thread(void *p)
+     // the last mpv_handle.
+     mp_shutdown_clients(mpctx);
+ 
++    // Stop the audio device listener on the thread that started it; once
++    // the clients are gone nothing can start it again. Some backends tear
++    // down per-thread state (WASAPI's COM apartment) when this thread ends.
++    command_uninit_hotplug(mpctx);
++
+     MP_THREAD_RETURN();
+ }
+ 
+diff --git a/player/command.c b/player/command.c
+index 36b8971..3344e51 100644
+--- a/player/command.c
++++ b/player/command.c
+@@ -7695,6 +7695,14 @@ const struct mp_cmd_def mp_cmds[] = {
+ #undef OPT_BASE_STRUCT
+ #undef ARG
+ 
++void command_uninit_hotplug(struct MPContext *mpctx)
++{
++    struct command_ctx *cmd = mpctx->command_ctx;
++
++    ao_hotplug_destroy(cmd->hotplug);
++    cmd->hotplug = NULL;
++}
++
+ void command_uninit(struct MPContext *mpctx)
+ {
+     struct command_ctx *ctx = mpctx->command_ctx;
+diff --git a/player/command.h b/player/command.h
+index d118382..88a3d98 100644
+--- a/player/command.h
++++ b/player/command.h
+@@ -31,6 +31,7 @@ struct m_config_option;
+ 
+ void command_init(struct MPContext *mpctx);
+ void command_uninit(struct MPContext *mpctx);
++void command_uninit_hotplug(struct MPContext *mpctx);
+ 
+ // Runtime context for a single command.
+ struct mp_cmd_ctx {
+-- 
+2.56.0
+

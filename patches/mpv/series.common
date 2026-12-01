@@ -79,3 +79,7 @@
 # Matroska file without Cues read up to a resume point): a client can tell a
 # long seek that is still reading from one that stopped (plezy#3128).
 0244-demux-publish-the-bytes-a-low-level-seek-reads.patch
+# The core thread stops the audio device listener before it exits, so
+# mpv_terminate_destroy() does not call into WASAPI's MMDevAPI.dll after COM
+# unloaded it with the core thread's apartment.
+0245-player-stop-the-audio-device-listener-on-the-core-thread.patch
