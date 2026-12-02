@@ -83,3 +83,7 @@
 # mpv_terminate_destroy() does not call into WASAPI's MMDevAPI.dll after COM
 # unloaded it with the core thread's apartment.
 0245-player-stop-the-audio-device-listener-on-the-core-thread.patch
+# --sub-fallback-font sets libass's default family apart from --sub-font, so
+# a player keeps its bundled wide-coverage fonts behind a font the user picks
+# (plezy#95).
+0246-sub-add-sub-fallback-font.patch
