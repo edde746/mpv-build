@@ -156,37 +156,37 @@ let package = Package(
 
         .binaryTarget(
             name: "Libavcodec",
-            url: "https://github.com/edde746/mpv-build/releases/download/binaries-206225df9862/Libavcodec-681aab7f78ce.xcframework.zip",
+            url: "https://github.com/edde746/mpv-build/releases/download/binaries-90b2d144e199/Libavcodec-6927f05641ae.xcframework.zip",
             checksum: "c14ccad124bd1d4ef8bbcfc68739938ce82c171b6ecb1166e9dcaae8375a3cdb"
         ),
         .binaryTarget(
             name: "Libavdevice",
-            url: "https://github.com/edde746/mpv-build/releases/download/binaries-206225df9862/Libavdevice-681aab7f78ce.xcframework.zip",
+            url: "https://github.com/edde746/mpv-build/releases/download/binaries-90b2d144e199/Libavdevice-6927f05641ae.xcframework.zip",
             checksum: "c02b46c871bd446cbb8d0317a6249927f56a0f25a124d0b167cf41cb768f4ab9"
         ),
         .binaryTarget(
             name: "Libavformat",
-            url: "https://github.com/edde746/mpv-build/releases/download/binaries-206225df9862/Libavformat-681aab7f78ce.xcframework.zip",
-            checksum: "ff76dccf9b5d613b7e709f18db9d2cea63224f6392362cbe046b550907a752bf"
+            url: "https://github.com/edde746/mpv-build/releases/download/binaries-90b2d144e199/Libavformat-6927f05641ae.xcframework.zip",
+            checksum: "63481220b3e4c7f9fdaabae7764afc34b5d7463e4cbb053c051e9b8bcbcfda39"
         ),
         .binaryTarget(
             name: "Libavfilter",
-            url: "https://github.com/edde746/mpv-build/releases/download/binaries-206225df9862/Libavfilter-681aab7f78ce.xcframework.zip",
+            url: "https://github.com/edde746/mpv-build/releases/download/binaries-90b2d144e199/Libavfilter-6927f05641ae.xcframework.zip",
             checksum: "aeaebec4298c345505b377c4188f411712bb974c15465204d8509e08dc89b913"
         ),
         .binaryTarget(
             name: "Libavutil",
-            url: "https://github.com/edde746/mpv-build/releases/download/binaries-206225df9862/Libavutil-681aab7f78ce.xcframework.zip",
+            url: "https://github.com/edde746/mpv-build/releases/download/binaries-90b2d144e199/Libavutil-6927f05641ae.xcframework.zip",
             checksum: "6cfbf000ed17078b7d10671760d6793b8cc72fbb51566e8583e2663cb53cb91e"
         ),
         .binaryTarget(
             name: "Libswresample",
-            url: "https://github.com/edde746/mpv-build/releases/download/binaries-206225df9862/Libswresample-681aab7f78ce.xcframework.zip",
+            url: "https://github.com/edde746/mpv-build/releases/download/binaries-90b2d144e199/Libswresample-6927f05641ae.xcframework.zip",
             checksum: "656d7d04a1aeb9637ddbb09746015a13de5737a7f3482580101c4d1409c234d6"
         ),
         .binaryTarget(
             name: "Libswscale",
-            url: "https://github.com/edde746/mpv-build/releases/download/binaries-206225df9862/Libswscale-681aab7f78ce.xcframework.zip",
+            url: "https://github.com/edde746/mpv-build/releases/download/binaries-90b2d144e199/Libswscale-6927f05641ae.xcframework.zip",
             checksum: "c95006a7a85121144727a57813fd3611fac6c2552904f3dd7e42c5c4a887df9a"
         ),
 
