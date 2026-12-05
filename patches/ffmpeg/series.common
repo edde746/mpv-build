@@ -39,3 +39,13 @@
 # set, which mpv patch 0241 does for http(s). After 0023, which they build on.
 0080-http-persistent-range-requests.patch
 0081-http-reuse-a-connection-only-when-safe.patch
+# ff_configure_buffers_for_index(), which sizes the AVIO buffer of a MOV/MP4
+# not opened from a file, pipe or cache URL, compares the indexes of each
+# pair of streams and rescales the timestamps on every comparison. That takes
+# 54 s for a 46-track film on a Cortex-A55 in a 32-bit build, and such a film
+# ran into Plezy's 30 s open deadline on a Sony Bravia (edde746/plezy
+# discussion 3237). Rescales each timestamp once, and with more than 8
+# streams that have entries walks them all together instead of pair by pair.
+# While its scratch arrays can be allocated, the buffer and the short seek
+# threshold come out as before. Not upstream yet.
+0043-seek-rescale-index-timestamps-once.patch

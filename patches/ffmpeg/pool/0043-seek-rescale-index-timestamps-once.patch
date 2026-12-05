@@ -1,0 +1,477 @@
+Subject: [PATCH] avformat/seek: rescale index timestamps once, and walk many
+ streams together
+
+ff_configure_buffers_for_index() runs near the end of mov_read_header()
+unless the input is a file, pipe or cache URL. For each ordered pair of
+streams it measures how far apart in the file an index entry and the
+other stream's first entry at least a second later lie. It grows the
+AVIO buffer to twice the largest such distance below 8 MiB, raising
+the short seek threshold to that distance when it does, and raises
+the threshold to the largest entry size below 8 MiB. It walks the two
+indexes of every pair side by side and rescales both timestamps to
+AV_TIME_BASE on every comparison: up to 3 * (nb_streams - 1)
+av_rescale_q() calls per index entry, each one or more 64-bit
+divisions for a MOV time base.
+
+An iTunes WEB-DL of a film has one video, six E-AC-3 and 39 mov_text
+tracks. A 1h45 file of that shape (151k video, 6 x 197k audio and
+39 x 3k subtitle entries: 46 streams, 1.45M index entries) costs about
+196M of those calls before the open returns. A 32-bit ARM build makes
+each division a library call. The function then takes 53.7 s on a
+Cortex-A55 and 16.5 s on the big cores of the same Snapdragon 888
+(armeabi-v7a, NDK r28), reading nothing and logging nothing. Plezy
+gives up on an open that makes no progress for 30 s, which is how such
+a file failed on a Sony Bravia (edde746/plezy discussion 3237: its log
+stops inside the demuxer open for every remux of the file). A 64-bit
+build loses 0.3 s to it on an M5 Max.
+
+Rescale each timestamp once, into a scratch array. With the pair walk
+otherwise as it was, that file takes 3.85 s on the Cortex-A55, 0.70 s
+on the big cores and 0.1 s on the M5 Max. Up to 8 streams with entries
+get this, the walk of a pair also ending once the second stream's
+index is used up, after which the first has nothing to measure to.
+
+With more, walk them all at once instead of pair by pair. The pair
+walk never moves a stream's second index back, so the entry it
+measures to is the first one far enough after the latest timestamp so
+far of the stream measured from. Taking the entries of all streams in
+one pass, always from the stream whose next timestamp is the earliest,
+nothing taken before an entry is later than that latest timestamp of
+its own stream, which has itself been taken: when another stream's
+entry was taken it was the earliest pending one, and an entry of this
+stream no later than the current one was pending too. So at each entry
+the other streams have been read exactly as far as a pair walk from
+its stream reads them, in any order of timestamps, and one cursor per
+stream that only moves forward serves every pair. Two heaps of stream
+indexes pick the next entry and the cursors to move. Of the positions
+measured to, only the lowest and the highest within 8 MiB of the entry
+measured from can be the farthest, so they are kept in order: a lead
+that advances moves past those it overtakes, and a stream's next entry
+looks for both from where its last one found them. The walk ends once
+no stream has an entry left to measure to, or the only one that has is
+also the only one left to measure from.
+
+Over a whole walk that comes to a few steps per entry where most
+streams are sparse, as subtitle tracks are, and the 46-stream file
+takes 1.09 s on the Cortex-A55. Streams as dense as each other cost it
+nb_streams steps per entry, which is what the pair walk comes to at
+its worst, at less per step. Timed on 1h45 files of 2 to 24 tracks,
+the merged walk is the faster of the two from 6 to 13 streams on in
+the armv7 build and from 12 to 21 on in the aarch64 one, depending on
+how many of the tracks are audio. The cut at 8 favours armv7, where
+the wrong walk costs tenths of a second against milliseconds on
+aarch64. On the M5 Max, where n8.0.1 is at its best, each of those
+files still takes less than with it.
+
+buffer_size and short_seek_threshold come out the same wherever the
+n8.0.1 arithmetic is defined and the scratch arrays can be allocated.
+The merged walk also takes no signed difference of two positions that
+the pair walk does not: a stream's own lead is among those it looks
+through, so it compares them to the entry without one.
+
+Checked on 18.1M generated indexes, 2.2M of them under ASan and UBSan,
+each run through the n8.0.1 function and the patched one, and through
+both walks whatever the stream count: up to 70 streams, any share of
+them empty; sorted, unsorted and extreme timestamps; tolerances from 0
+to INT64_MAX; mixed time bases; positions on the 8 MiB edges and at
+both ends of the int64 range, where the n8.0.1 function is defined;
+sizes around the 8 MiB cut; file, pipe, cache and missing protocols; a
+failed buffer resize. 35 one-line faults planted in the two walks and
+their caller were each caught. 15 MOV/MP4 files read over HTTP
+(faststart and not, fragmented, edit lists, 3 s interleave, subtitles
+that end with the opening, 1 to 46 streams) leave the same buffer_size
+and short_seek_threshold as before.
+
+Time in the function, for that file and for one with a single audio
+and subtitle track:
+
+                                    n8.0.1    patched
+  46 streams, Cortex-A55 armv7      53.7 s     1.09 s
+  46 streams, X1/A78 armv7          16.5 s     0.23 s
+  46 streams, M5 Max                 308 ms      45 ms
+   3 streams, Cortex-A55 armv7       586 ms     131 ms
+   3 streams, X1/A78 armv7           184 ms      42 ms
+   3 streams, M5 Max                 3.7 ms     1.9 ms
+
+The scratch array takes 8 bytes per index entry, a third of the index
+itself and 11 MiB for that file, and is freed before returning. Each
+stream also gets a cursor, and 12 bytes more in the merged walk. If
+any of it cannot be allocated the buffer is left as it was, the
+threshold still takes the entry sizes, and nothing is leaked.
+Rescaling as the cursors advance would need no array but up to two
+rescales per entry, and the one per entry is already 0.40 s of the
+1.09 s and 0.13 s of the 0.23 s above.
+
+Not upstream: master has the n8.0.1 function unchanged.
+
+diff --git a/libavformat/seek.c b/libavformat/seek.c
+--- a/libavformat/seek.c
++++ b/libavformat/seek.c
+@@ -172,6 +172,277 @@ int ff_index_search_timestamp(const AVIndexEntry *entries, int nb_entries,
+     return m;
+ }
+ 
++/**
++ * One stream's index, and its place in the walk through all of them that
++ * index_pos_delta_merged() does.
++ */
++typedef struct IndexCursor {
++    const AVIndexEntry *entries;
++    const int64_t *ts;   ///< the entries' timestamps in AV_TIME_BASE units
++    int nb_entries;
++    int query;           ///< the entry distances are measured from next
++    int lead;            ///< the entry reached, which other streams measure to
++    int64_t query_ts;
++    int64_t lead_ts;
++    int64_t lead_pos;
++    unsigned slot;       ///< this stream's place among the leads ordered by position
++    /* Hints for where the 1 << 23 around this stream's next query starts
++     * and ends among the leads: where its last query found it to. */
++    unsigned below;      ///< leads at or below the position - (1 << 23)
++    unsigned within;     ///< leads below the position + (1 << 23)
++} IndexCursor;
++
++/**
++ * Whether an entry at e2_ts is too early to be the one the distance from
++ * an entry at e1_ts is measured to.
++ */
++static av_always_inline int index_entry_too_early(int64_t e2_ts, int64_t e1_ts,
++                                                  int64_t time_tolerance)
++{
++    return e2_ts < e1_ts || e2_ts - (uint64_t)e1_ts < time_tolerance;
++}
++
++/**
++ * The largest position distance below 1 << 23 from an index entry to the
++ * entry reached by then in another stream: that stream's first one at least
++ * time_tolerance after every entry so far of the stream measured from.
++ *
++ * Walks the two indexes of each ordered pair of streams: up to two steps
++ * per index entry and other stream.
++ */
++static int64_t index_pos_delta_pairs(const IndexCursor *cur, unsigned nb_streams,
++                                     int64_t time_tolerance)
++{
++    int64_t pos_delta = 0;
++
++    for (unsigned n1 = 0; n1 < nb_streams; n1++) {
++        const IndexCursor *const c1 = &cur[n1];
++
++        for (unsigned n2 = 0; n2 < nb_streams; n2++) {
++            const IndexCursor *const c2 = &cur[n2];
++
++            if (n1 == n2)
++                continue;
++
++            for (int i1 = 0, i2 = 0; i1 < c1->nb_entries; i1++) {
++                for (; i2 < c2->nb_entries; i2++) {
++                    int64_t cur_delta;
++                    if (index_entry_too_early(c2->ts[i2], c1->ts[i1], time_tolerance))
++                        continue;
++                    cur_delta = FFABS(c1->entries[i1].pos - c2->entries[i2].pos);
++                    if (cur_delta < (1 << 23))
++                        pos_delta = FFMAX(pos_delta, cur_delta);
++                    break;
++                }
++                /* No later entry has anything left to be measured to either. */
++                if (i2 == c2->nb_entries)
++                    break;
++            }
++        }
++    }
++
++    return pos_delta;
++}
++
++/**
++ * Whether pos is less than 1 << 23 above base, for any two positions. A
++ * stream's own lead is among those tested, which may be farther from its
++ * entry than a position difference can hold.
++ */
++static av_always_inline int index_pos_within_above(int64_t pos, int64_t base)
++{
++    return pos <= base || pos - (uint64_t)base < (1 << 23);
++}
++
++/**
++ * Sift heap[i] down a binary min-heap of stream indexes, keyed by the
++ * streams' lead_ts or query_ts.
++ */
++static av_always_inline void index_heap_sift(unsigned *heap, unsigned nb, unsigned i,
++                                             const IndexCursor *cur, int by_lead)
++{
++#define KEY(n) (by_lead ? cur[n].lead_ts : cur[n].query_ts)
++    const unsigned sifted = heap[i];
++
++    for (;;) {
++        unsigned child = 2 * i + 1;
++
++        if (child >= nb)
++            break;
++        if (child + 1 < nb && KEY(heap[child + 1]) < KEY(heap[child]))
++            child++;
++        if (KEY(sifted) <= KEY(heap[child]))
++            break;
++        heap[i] = heap[child];
++        i       = child;
++    }
++    heap[i] = sifted;
++#undef KEY
++}
++
++/**
++ * Move stream n, whose lead_pos changed, to its place among the nb leads
++ * ordered by position.
++ */
++static void index_lead_reorder(unsigned *order, unsigned nb, IndexCursor *cur, unsigned n)
++{
++    const int64_t pos = cur[n].lead_pos;
++    unsigned i = cur[n].slot;
++
++    for (; i + 1 < nb && cur[order[i + 1]].lead_pos < pos; i++) {
++        order[i]           = order[i + 1];
++        cur[order[i]].slot = i;
++    }
++    for (; i > 0 && cur[order[i - 1]].lead_pos > pos; i--) {
++        order[i]           = order[i - 1];
++        cur[order[i]].slot = i;
++    }
++    order[i]    = n;
++    cur[n].slot = i;
++}
++
++/**
++ * index_pos_delta_pairs() in one walk through all streams, the next entry
++ * always being that of the stream whose next timestamp is the earliest.
++ * Whatever was taken before an entry is then no later than the latest
++ * entry so far of its own stream, which has itself been taken by then. So
++ * at that entry the other streams have been read exactly as far as a pair
++ * walk from its stream reads them, and each stream walks its index once.
++ * Of the positions reached, only the lowest and the highest within 1 << 23
++ * of the entry measured from can be the farthest. They are kept in order:
++ * a lead that advances moves past those it overtakes, and a stream's next
++ * entry looks for both from where its last one found them. Over a whole
++ * walk that comes to a few steps per entry where most streams are sparse,
++ * as subtitles are, and to nb_streams per entry at worst, which is what
++ * the pair walk comes to at its worst, at less per step.
++ *
++ * @param work room for 3 * nb_streams stream indexes
++ */
++static int64_t index_pos_delta_merged(IndexCursor *cur, unsigned nb_streams,
++                                      unsigned *work, int64_t time_tolerance)
++{
++    unsigned *const queries = work;                  // min-heap by query_ts
++    unsigned *const leads   = work + nb_streams;     // min-heap by lead_ts
++    unsigned *const order   = work + 2 * nb_streams; // the leads by lead_pos
++    unsigned nb_queries = 0, nb_leads = 0;
++    int64_t pos_delta = 0;
++
++    for (unsigned n = 0; n < nb_streams; n++) {
++        IndexCursor *const c = &cur[n];
++
++        if (!c->nb_entries)
++            continue;
++        c->query    = c->lead    = 0;
++        c->query_ts = c->lead_ts = c->ts[0];
++        c->lead_pos = c->entries[0].pos;
++        c->slot     = nb_leads;
++        c->below    = c->within  = 0;
++        queries[nb_queries++] = n;
++        leads[nb_leads++]     = n;
++        index_lead_reorder(order, nb_leads, cur, n);
++    }
++
++    /* A lone stream with entries has no other one to measure a distance to. */
++    if (nb_leads < 2)
++        return 0;
++
++    for (unsigned i = nb_queries / 2; i-- > 0;) {
++        index_heap_sift(queries, nb_queries, i, cur, 0);
++        index_heap_sift(leads,   nb_leads,   i, cur, 1);
++    }
++
++    for (;;) {
++        const unsigned n1 = queries[0];
++        IndexCursor *const c1 = &cur[n1];
++        const int64_t e1_ts = c1->query_ts;
++        const int64_t e1_pos = c1->entries[c1->query].pos;
++        unsigned i;
++
++        /* What is left of the last stream has only its own lead ahead. */
++        if (nb_queries == 1 && nb_leads == 1 && leads[0] == n1)
++            break;
++
++        /* Once the earliest lead is far enough ahead, they all are. */
++        while (index_entry_too_early(cur[leads[0]].lead_ts, e1_ts, time_tolerance)) {
++            const unsigned n2 = leads[0];
++            IndexCursor *const c2 = &cur[n2];
++
++            do
++                c2->lead++;
++            while (c2->lead < c2->nb_entries &&
++                   index_entry_too_early(c2->ts[c2->lead], e1_ts, time_tolerance));
++
++            if (c2->lead < c2->nb_entries) {
++                c2->lead_ts = c2->ts[c2->lead];
++                c2->lead_pos = c2->entries[c2->lead].pos;
++                index_lead_reorder(order, nb_leads, cur, n2);
++            } else {
++                nb_leads--;
++                for (i = c2->slot; i < nb_leads; i++) {
++                    order[i]           = order[i + 1];
++                    cur[order[i]].slot = i;
++                }
++                /* No later entry has anything left to be measured to either. */
++                if (!nb_leads)
++                    return pos_delta;
++                leads[0] = leads[nb_leads];
++            }
++            index_heap_sift(leads, nb_leads, 0, cur, 1);
++        }
++
++        /* the highest lead of another stream below e1_pos + (1 << 23) */
++        i = FFMIN(c1->within, nb_leads);
++        while (i < nb_leads && index_pos_within_above(cur[order[i]].lead_pos, e1_pos))
++            i++;
++        while (i > 0 && !index_pos_within_above(cur[order[i - 1]].lead_pos, e1_pos))
++            i--;
++        c1->within = i;
++        if (i && order[i - 1] == n1)
++            i--;
++        if (i) {
++            const int64_t cur_delta = FFABS(e1_pos - cur[order[i - 1]].lead_pos);
++            if (cur_delta < (1 << 23))
++                pos_delta = FFMAX(pos_delta, cur_delta);
++        }
++
++        /* the lowest lead of another stream above e1_pos - (1 << 23) */
++        i = FFMIN(c1->below, nb_leads);
++        while (i < nb_leads && !index_pos_within_above(e1_pos, cur[order[i]].lead_pos))
++            i++;
++        while (i > 0 && index_pos_within_above(e1_pos, cur[order[i - 1]].lead_pos))
++            i--;
++        c1->below = i;
++        if (i < nb_leads && order[i] == n1)
++            i++;
++        if (i < nb_leads) {
++            const int64_t cur_delta = FFABS(e1_pos - cur[order[i]].lead_pos);
++            if (cur_delta < (1 << 23))
++                pos_delta = FFMAX(pos_delta, cur_delta);
++        }
++
++        if (++c1->query < c1->nb_entries)
++            c1->query_ts = c1->ts[c1->query];
++        else if (--nb_queries)
++            queries[0] = queries[nb_queries];
++        else
++            break;
++        index_heap_sift(queries, nb_queries, 0, cur, 0);
++    }
++
++    return pos_delta;
++}
++
++/**
++ * The most streams with entries index_pos_delta_pairs() is used for. With
++ * more of them index_pos_delta_merged() takes less: a third as long for a
++ * film with 46 tracks, 39 of them subtitles. Where it starts to depends on
++ * how many of the streams are as dense as each other and on the build: in
++ * the ones timed, from 6 to 13 streams on for armv7 and from 12 to 21 on
++ * for aarch64, which loses milliseconds where armv7 loses tenths of a
++ * second.
++ */
++#define INDEX_PAIRS_MAX_STREAMS 8
++
+ void ff_configure_buffers_for_index(AVFormatContext *s, int64_t time_tolerance)
+ {
+     int64_t pos_delta = 0;
+@@ -179,6 +450,8 @@ void ff_configure_buffers_for_index(AVFormatContext *s, int64_t time_tolerance)
+     //We could use URLProtocol flags here but as many user applications do not use URLProtocols this would be unreliable
+     const char *proto = avio_find_protocol_name(s->url);
+     FFIOContext *ctx;
++    size_t nb_entries = 0;
++    unsigned nb_indexes = 0;
+ 
+     av_assert0(time_tolerance >= 0);
+ 
+@@ -192,36 +465,54 @@ void ff_configure_buffers_for_index(AVFormatContext *s, int64_t time_tolerance)
+     if (proto && !(strcmp(proto, "file") && strcmp(proto, "pipe") && strcmp(proto, "cache")))
+         return;
+ 
+-    for (unsigned ist1 = 0; ist1 < s->nb_streams; ist1++) {
+-        AVStream *const st1  = s->streams[ist1];
+-        FFStream *const sti1 = ffstream(st1);
+-        for (unsigned ist2 = 0; ist2 < s->nb_streams; ist2++) {
+-            AVStream *const st2  = s->streams[ist2];
+-            FFStream *const sti2 = ffstream(st2);
+-
+-            if (ist1 == ist2)
+-                continue;
+-
+-            for (int i1 = 0, i2 = 0; i1 < sti1->nb_index_entries; i1++) {
+-                const AVIndexEntry *const e1 = &sti1->index_entries[i1];
+-                int64_t e1_pts = av_rescale_q(e1->timestamp, st1->time_base, AV_TIME_BASE_Q);
++    for (unsigned n = 0; n < s->nb_streams; n++) {
++        const FFStream *const sti = cffstream(s->streams[n]);
+ 
+-                if (e1->size < (1 << 23))
+-                    skip = FFMAX(skip, e1->size);
++        nb_entries += sti->nb_index_entries;
++        nb_indexes += sti->nb_index_entries > 0;
++        /* A single stream has no other stream's entries to skip over. */
++        if (s->nb_streams > 1)
++            for (int i = 0; i < sti->nb_index_entries; i++)
++                if (sti->index_entries[i].size < (1 << 23))
++                    skip = FFMAX(skip, sti->index_entries[i].size);
++    }
+ 
+-                for (; i2 < sti2->nb_index_entries; i2++) {
+-                    const AVIndexEntry *const e2 = &sti2->index_entries[i2];
+-                    int64_t e2_pts = av_rescale_q(e2->timestamp, st2->time_base, AV_TIME_BASE_Q);
+-                    int64_t cur_delta;
+-                    if (e2_pts < e1_pts || e2_pts - (uint64_t)e1_pts < time_tolerance)
+-                        continue;
+-                    cur_delta = FFABS(e1->pos - e2->pos);
+-                    if (cur_delta < (1 << 23))
+-                        pos_delta = FFMAX(pos_delta, cur_delta);
+-                    break;
+-                }
++    /* A distance takes two streams with entries. */
++    if (nb_indexes > 1) {
++        const int merged = nb_indexes > INDEX_PAIRS_MAX_STREAMS;
++        int64_t     *const ts   = av_malloc_array(nb_entries, sizeof(*ts));
++        IndexCursor *const cur  = av_malloc_array(s->nb_streams, sizeof(*cur));
++        unsigned    *const work = merged ? av_malloc_array(s->nb_streams, 3 * sizeof(*work))
++                                         : NULL;
++
++        /* Without them the buffer is left as it is. */
++        if (ts && cur && (work || !merged)) {
++            int64_t *stream_ts = ts;
++
++            /* A MOV timestamp is rescaled with a 64-bit division or more,
++             * library calls on 32-bit targets, so do it once per entry rather
++             * than per comparison. */
++            for (unsigned n = 0; n < s->nb_streams; n++) {
++                const AVStream *const st  = s->streams[n];
++                const FFStream *const sti = cffstream(st);
++                IndexCursor *const c = &cur[n];
++
++                c->entries    = sti->index_entries;
++                c->nb_entries = sti->nb_index_entries;
++                c->ts         = stream_ts;
++                for (int i = 0; i < c->nb_entries; i++)
++                    stream_ts[i] = av_rescale_q(c->entries[i].timestamp,
++                                                st->time_base, AV_TIME_BASE_Q);
++                stream_ts += c->nb_entries;
+             }
++
++            pos_delta = merged ? index_pos_delta_merged(cur, s->nb_streams, work, time_tolerance)
++                               : index_pos_delta_pairs(cur, s->nb_streams, time_tolerance);
+         }
++
++        av_free(ts);
++        av_free(cur);
++        av_free(work);
+     }
+ 
+     pos_delta *= 2;
