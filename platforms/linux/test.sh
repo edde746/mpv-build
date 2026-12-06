@@ -404,11 +404,13 @@ tail -n +3 "$ffmpeg_configure" | sed -n 's/^--enable-filter=//p' | tr ',' '\n' |
   grep -Fxq scale_vaapi ||
   fail "ffmpeg's configure does not enable the scale_vaapi filter"
 
-# The two filters a speech boost is made of. A player that asks for an `af`
-# chain naming a filter the build does not carry is refused the whole write —
-# not the one filter — so a list trimmed back here takes the feature out at
-# the far end, where the only symptom is an option error in a log.
-for filter in acompressor equalizer; do
+# Filters players name in `af` chains: acompressor and equalizer make a speech
+# boost, and aeval rewrites a range of samples (one channel silenced, a tone in
+# place of a passage). A player that asks for an `af` chain naming a filter the
+# build does not carry is refused the whole write — not the one filter — so a
+# list trimmed back here takes the feature out at the far end, where the only
+# symptom is an option error in a log.
+for filter in acompressor aeval equalizer; do
   tail -n +3 "$ffmpeg_configure" | sed -n 's/^--enable-filter=//p' | tr ',' '\n' |
     grep -Fxq "$filter" ||
     fail "ffmpeg's configure does not enable the $filter filter"
