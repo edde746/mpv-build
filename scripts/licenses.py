@@ -41,8 +41,8 @@ named. Packaging runs it on the staged artifact.
 `apple` collects the Apple package's texts into Sources/_MPVKit/licenses/, the
 resources of its _MPVKit target, which SwiftPM copies into every app that
 links MPVKit (MPVKit__MPVKit.bundle/licenses/<component>/). The Apple build
-compiles only mpv, FFmpeg, libass and SpatialAudioBridge; the rest are
-prebuilt XCFrameworks that carry no licence text. So `apple` fetches each
+compiles only mpv, FFmpeg, libass, OpenSSL and SpatialAudioBridge; the rest
+are prebuilt XCFrameworks that carry no licence text. So `apple` fetches each
 versions.json component whose platforms include apple at the commit it was
 built from: a git pin's own, a prebuilt's `upstream` one with its `vendored`
 subtrees at their paths (from `mirror` when `url` fails). It adds rust-std

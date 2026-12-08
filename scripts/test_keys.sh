@@ -55,8 +55,11 @@ def run(repo, *args, expect=0, env=None):
     return result
 
 
-LIBRARIES = {"libass": ["libass"], "FFmpeg": ["libavcodec", "libavutil"], "libmpv": ["libmpv"]}
-COMPONENTS = {"libass": "libass", "FFmpeg": "ffmpeg", "libmpv": "mpv"}
+LIBRARIES = {
+    "libass": ["libass"], "openssl": ["libcrypto", "libssl"], "FFmpeg": ["libavcodec", "libavutil"],
+    "libmpv": ["libmpv"],
+}
+COMPONENTS = {"libass": "libass", "openssl": "openssl", "FFmpeg": "ffmpeg", "libmpv": "mpv"}
 PLATFORMS = ("ios", "isimulator", "maccatalyst", "macos", "tvos", "tvsimulator")
 ASSET_BASE = "https://github.com/edde746/mpv-build/releases/download/binaries-apple"
 # The publish run the record verbs stamp in these scenarios, and a later one.
@@ -94,6 +97,14 @@ VERSIONS = {
             "platforms": ["apple", "android", "linux", "windows"],
             # An override for another group must not touch apple's key.
             "overrides": {"android": {"version": "0.18.3-ndk"}},
+        },
+        "openssl": {
+            "kind": "git",
+            "version": "4.0.4",
+            "url": "https://github.com/openssl/openssl",
+            "ref": "openssl-4.0.4",
+            "provenance": "test fixture",
+            "platforms": ["apple", "android", "windows"],
         },
         "spatialaudiobridge": {
             "kind": "git", "version": "1.6.1", "url": "https://example.invalid/spatial",
@@ -233,7 +244,7 @@ def apple_libraries(repo):
 #    unified layout has landed.
 if (root / "versions.json").is_file() and (root / "toolchain" / "apple.txt").is_file():
     real = keys(root)
-    check(sorted(real) == ["FFmpeg", "libass", "libmpv"], f"real repo keys: {sorted(real)}")
+    check(sorted(real) == ["FFmpeg", "libass", "libmpv", "openssl"], f"real repo keys: {sorted(real)}")
     check(
         all(
             len(value) == 12 and all(c in "0123456789abcdef" for c in value)
@@ -441,7 +452,7 @@ with tempfile.TemporaryDirectory() as tmp:
 with tempfile.TemporaryDirectory() as tmp:
     repo = make_repo(tmp)
     stale = run(repo, "stale", "--platform-group", "apple").stdout.split()
-    check(sorted(stale) == ["FFmpeg", "libass", "libmpv"], f"a fresh repo is all stale: {stale}")
+    check(sorted(stale) == ["FFmpeg", "libass", "libmpv", "openssl"], f"a fresh repo is all stale: {stale}")
     run(repo, "verify", expect=1)
 
     publish(repo)

@@ -219,8 +219,9 @@ class BaseBuild {
             try? FileManager.default.removeItem(at: patchStateFile)
         }
 
-        // pull code from git
-        try Utility.launch(path: "/usr/bin/git", arguments: ["-c", "advice.detachedHead=false", "clone", "--recursive", "--depth", "1", "--branch", library.version, library.url, directoryURL.path])
+        // pull code from git; without submodules: no source build compiles one
+        // in, and OpenSSL's are test suites
+        try Utility.launch(path: "/usr/bin/git", arguments: ["-c", "advice.detachedHead=false", "clone", "--depth", "1", "--branch", library.ref, library.url, directoryURL.path])
 
         for patchFile in patchFiles {
             try Utility.launch(path: "/usr/bin/git", arguments: ["apply", patchFile.path], currentDirectoryURL: directoryURL)

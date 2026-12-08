@@ -22,7 +22,7 @@ do {
         ZipBaseBuild(library: .libbluray),
 
         // ffmpeg
-        ZipBaseBuild(library: .openssl),
+        BuildOpenSSL(),
         ZipBaseBuild(library: .libuavs3d),
         ZipBaseBuild(library: .libdovi),
         BuildVulkan(),
@@ -115,6 +115,14 @@ enum Library: String, CaseIterable {
 
     var url: String {
         Versions.pin(canonicalName).url
+    }
+
+    /// The git ref a source build clones.
+    var ref: String {
+        guard let ref = Versions.pin(canonicalName).ref else {
+            fatalError("versions.json pins \(canonicalName) without a ref")
+        }
+        return ref
     }
 
     /// The xcframework names this library publishes, in the order `Package.swift`
@@ -645,6 +653,62 @@ private class BuildASS: BaseBuild {
             "-Dcompare=disabled",
             "-Dfuzz=disabled",
         ]
+    }
+}
+
+private class BuildOpenSSL: BaseBuild {
+    init() {
+        super.init(library: .openssl)
+    }
+
+    override func frameworks() throws -> [String] {
+        ["libcrypto", "libssl"]
+    }
+
+    override func environment(platform: PlatformType, arch: ArchType) -> [String: String] {
+        var environment = super.environment(platform: platform, arch: arch)
+        // Configure takes CFLAGS from the environment in place of its target's
+        // own "-O3 -Wall", so the optimization level goes back in here.
+        environment["CFLAGS"]! += " -O3"
+        // OpenSSL stamps "built on: <date>" into libcrypto (OpenSSL_version),
+        // which FFmpeg links. Its buildinf.h generator takes SOURCE_DATE_EPOCH
+        // instead of the clock, so a rebuild of a published key reproduces its
+        // bytes; 2020-01-01 is every group's epoch.
+        environment["SOURCE_DATE_EPOCH"] = "1577836800"
+        return environment
+    }
+
+    override func build(platform: PlatformType, arch: ArchType) throws {
+        let buildURL = scratch(platform: platform, arch: arch)
+        try FileManager.default.createDirectory(at: buildURL, withIntermediateDirectories: true, attributes: nil)
+        let environment = environment(platform: platform, arch: arch)
+        // The darwin64 targets carry the environment's own `-arch`. arm64e has
+        // none, so it takes iphoneos-cross, which adds no `-arch` and no assembly.
+        let target: String
+        switch arch {
+        case .arm64:
+            target = "darwin64-arm64"
+        case .x86_64:
+            target = "darwin64-x86_64"
+        case .arm64e:
+            target = "iphoneos-cross"
+        }
+        // Static, no config file, modules, dlopen, apps or tests: FFmpeg's tls
+        // and dtls protocols and av_random_bytes are the only callers. The
+        // algorithm and protocol trims are android's and windows'
+        // (platforms/android/scripts/openssl.sh). no-async as OpenSSL's own iOS
+        // targets: its fibres need makecontext, which tvOS does not have.
+        try Utility.launch(executableURL: directoryURL + "Configure", arguments: [
+            target, "--prefix=\(thinDir(platform: platform, arch: arch).path)", "--libdir=lib", "--release",
+            "no-shared", "no-module", "no-legacy", "no-dso", "no-autoload-config", "no-async",
+            "no-apps", "no-tests", "no-docs", "no-filenames", "no-err",
+            "no-ssl3", "no-ssl3-method", "no-ocsp", "no-cms", "no-cmp", "no-srp", "no-dh", "no-dsa", "no-cmac",
+            "no-whirlpool", "no-rmd160", "no-md4", "no-mdc2",
+            "no-camellia", "no-aria", "no-seed", "no-idea", "no-cast", "no-bf", "no-rc2", "no-rc4",
+            "no-sm2", "no-sm3", "no-sm4",
+        ], currentDirectoryURL: buildURL, environment: environment)
+        try Utility.launch(path: "/usr/bin/make", arguments: ["-j8", "build_sw"], currentDirectoryURL: buildURL, environment: environment)
+        try Utility.launch(path: "/usr/bin/make", arguments: ["install_sw"], currentDirectoryURL: buildURL, environment: environment)
     }
 }
 

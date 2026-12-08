@@ -309,7 +309,7 @@ class Group:
 
 GROUPS = {
     "apple": Group(
-        self_built=("libass", "FFmpeg", "libmpv"),
+        self_built=("libass", "openssl", "FFmpeg", "libmpv"),
         platforms=("ios", "isimulator", "maccatalyst", "macos", "tvos", "tvsimulator"),
         asset_base=f"{DOWNLOAD_BASE}/binaries-apple",
         driver_sources=(
