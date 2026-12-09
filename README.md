@@ -82,6 +82,15 @@ MediaTek. Nothing on the device reports the lag, so the embedder sets
 `--vo-mediacodec-osd-vsync-delay=1` on those chips; from patch 0145 on, the
 delay no longer makes the video judder on Amlogic.
 
+On Linux, from the commit that pins mpv master (the render API's gpu-next
+backend) on, mpv's own Wayland window (`vo=gpu-next`/`gpu` with their Wayland
+context, not the render API) aborts on KWin 6.4 within a second of opening,
+"Tried to add event to destroyed queue": `get_compositor_preferred_description()`
+in `video/out/wayland_common.c` (new in mpv 0.42) stops waiting for the
+compositor's image description when a read brings only other events, and
+destroys the queue that description's events still go to. Embedders that
+render through the render API (`vo=libmpv`) never open that window.
+
 ## Updating
 
 1. A change lands on `main` (from a pull request; `ci.yml` runs the patch
