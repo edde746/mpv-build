@@ -41,6 +41,8 @@ fi
 #   libass         libfreetype-dev libfribidi-dev libharfbuzz-dev
 #                  libfontconfig-dev (host text stack; see toolchain/linux.txt)
 #   ffmpeg         libgnutls28-dev libva-dev
+#   wayland        libffi-dev libexpat1-dev (the libwayland and scanner
+#                  build.sh installs above the image's)
 #   mpv            libdisplay-info-dev libdrm-dev libwayland-dev
 #                  wayland-protocols libxkbcommon-dev libegl-dev libgl-dev
 #                  libgbm-dev libasound2-dev libpulse-dev libpipewire-0.3-dev
@@ -51,6 +53,7 @@ cmake meson ninja-build nasm autoconf automake libtool xz-utils zstd
 binutils zip
 libfreetype-dev libfribidi-dev libharfbuzz-dev libfontconfig-dev
 libgnutls28-dev libva-dev
+libffi-dev libexpat1-dev
 libdisplay-info-dev libdrm-dev libwayland-dev wayland-protocols
 libxkbcommon-dev libegl-dev libgl-dev libgbm-dev
 libasound2-dev libpulse-dev libpipewire-0.3-dev

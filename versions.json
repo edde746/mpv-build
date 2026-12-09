@@ -24,7 +24,14 @@
         "linux",
         "windows"
       ],
-      "overrides": {}
+      "overrides": {
+        "linux": {
+          "version": "master-2026-11-22",
+          "ref": "37d7b139af0a00027b46b2435fa7d108014c820f",
+          "commit": "37d7b139af0a00027b46b2435fa7d108014c820f",
+          "provenance": "Upstream master as it stood once PR #18845 (\"libmpv: use the gpu-next renderer by default in the render API\") landed on 2026-11-22; its last commit is this one, resolved 2026-12-09 in a clone of https://github.com/mpv-player/mpv and checked to be on master (`git merge-base --is-ancestor`). No release has the render API's gpu-next backend yet (v0.42.0 predates it by 219 commits), and the libmpv embedders on Linux render through that API, so the linux group alone moves off the shared v0.41.0 pin; it builds the whole series from series.linux (patches/mpv/series.linux says how it relates to series.common). It needs libplacebo >= 7.387.0 and wayland-client >= 1.23 (the libplacebo and wayland pins); its wayland-protocols >= 1.38 is the container's (noble-updates: 1.45). Fetched by commit, since no tag names it."
+        }
+      }
     },
     "ffmpeg": {
       "kind": "git",
@@ -114,6 +121,18 @@
       "platforms": [
         "linux",
         "windows"
+      ],
+      "overrides": {}
+    },
+    "wayland": {
+      "kind": "git",
+      "version": "1.23.1",
+      "url": "https://gitlab.freedesktop.org/wayland/wayland.git",
+      "ref": "1.23.1",
+      "commit": "a9fec8dd65977c57f4039ced34327204d9b9d779",
+      "provenance": "Upstream freedesktop.org annotated tag object cf2d615d2de6adf8f4d3eafc551238b33c8e59bc (1.23.1) dereferences to this root commit, resolved 2026-12-09 with `git ls-remote https://gitlab.freedesktop.org/wayland/wayland.git 'refs/tags/1.23.1*'`; no submodules. The linux mpv pin needs wayland-client, wayland-cursor and wayland-scanner >= 1.23.0, and the pinned container (noble, noble-updates included) has 1.22. Built into the prefix for mpv's configure and link only: libmpv keeps the host's libwayland-client.so.0 and libwayland-cursor.so.0 at run time (no BIND_NOW, so the one 1.23 function mpv calls, in its own Wayland windows, binds only there) and the tarball ships neither. The oldest release mpv accepts, so libmpv compiles against no libwayland API newer than mpv requires.",
+      "platforms": [
+        "linux"
       ],
       "overrides": {}
     },
@@ -497,12 +516,12 @@
         },
         "linux": {
           "kind": "git",
-          "version": "7.360.1",
+          "version": "7.387.0",
           "url": "https://code.videolan.org/videolan/libplacebo.git",
           "mirror": "https://github.com/haasn/libplacebo.git",
-          "ref": "v7.360.1",
-          "commit": "cee9b076f2c63104ccfd497fa79c39a867293ec4",
-          "provenance": "Same pin as overrides.android: official VideoLAN GitLab annotated tag object 719cc95244a1f1d648dd72459822e026e6530f22 (v7.360.1, PGP-signed by llyyr) dereferences to this root commit, and haasn/libplacebo reports the same tag object and commit. Gitlinks are identical to v7.360.0's. The mirror is consulted only after the primary fails, and the commit pin is verified identically either way. Brings the OpenGL sync-object leak fix (mpv#12708) to this GL-only build."
+          "ref": "v7.387.0",
+          "commit": "275f7dea27924cdd34ab2e6c20e448b6bc4fab65",
+          "provenance": "Official VideoLAN GitLab annotated tag object 451d8ea5661c868562725e6500deda7fdd4e9a1e (v7.387.0, tagged by llyyr) dereferences to this root commit; haasn/libplacebo reports the same tag object and commit (both resolved 2026-12-09 with `git ls-remote`). Against v7.360.1 only the 3rdparty/Vulkan-Headers gitlink moved, which this vulkan-disabled build clones but never compiles. The minimum of the linux mpv pin (upstream ad5877eda). The two fixes the render API's gpu-next backend needs on OpenGL, which no release has yet, are in series.linux. The mirror is consulted only after the primary fails, and the commit pin is verified identically either way."
         }
       }
     },

@@ -1,6 +1,53 @@
-# Linux patch series for mpv, applied after series.common to the shared
-# v0.41.0 pin. build.sh applies this series on every run, so a line added here
-# starts applying without touching the driver.
+# Linux patch series for mpv. The linux group pins upstream master at
+# 37d7b139a (versions.json overrides.linux: the render API's gpu-next
+# backend, PR #18845), not the shared v0.41.0 pin, so it resolves this series
+# alone, never series.common (scripts/patches.py). It carries series.common's
+# patches in their order: a pool file without a suffix applies to both trees
+# as it is; a -0.43-dev file is the port of the series.common patch of the
+# same name to this tree (upstream moved the code it changes: the ASS packer
+# into sub/packer.c, the deinterlace=auto rework, the image overlays). Left
+# out because this tree has them upstream: 0026 (1388a4539), 0210
+# (1ee945a7e), 0211 (d20d108d94), 0242 (f71da2a9a) and 0243 (b7b9ec2).
+0201-aspect-sub-video-rect-aspect-option.patch
+0027-ad-spdif-eac3-carrier-rate-from-codec-rate.patch
+0102-f-output-chain-wake-after-reset-harder.patch
+0034-player-drop-the-frame-held-for-the-old-ao-on-reload.patch
+0035-demux-dts-codec-profile-at-load-0.43-dev.patch
+0208-demux-keep-the-first-new-packet-after-a-refresh-seek.patch
+# Codec profile at load and the pending-vid property, for the per-file decode
+# routing an embedder decides before the decoder exists.
+0204-demux-codec-profile-from-avcc-and-hvcc-0.43-dev.patch
+0010-player-pending-vid-property-0.43-dev.patch
+# GLES renderers (Linux ARM boards). Desktop GL is untouched.
+0202-opengl-treat-gles-direct-rendering-as-slow.patch
+0203-vo-gpu-emulated-unorm16-on-gles-without-norm16.patch
+# The subtitle stack (series.common says what each part is).
+0205-sd-ass-render-threads.patch
+0206-sd-ass-fast-blur.patch
+0008-draw-bmp-fast-libass-blend.patch
+0009-sub-render-outside-the-osd-and-dec-sub-locks-0.43-dev.patch
+0011-sub-render-horizon-for-vo-prefetch-0.43-dev.patch
+0012-ass-mp-fresh-atlas-when-the-cached-one-is-shared-0.43-dev.patch
+0013-sd-ass-isolate-event-prefetch-renderer-0.43-dev.patch
+0014-ass-mp-compact-high-overdraw-atlases-0.43-dev.patch
+0031-vo-osd-ahead-shared-subtitle-render-pipeline.patch
+0214-osd-ahead-repeat-an-unchanged-frame-on-request.patch
+0207-f-auto-filters-inverse-telecine-deinterlace-mode-0.43-dev.patch
+0209-av-log-route-ffmpeg-lines-to-their-own-instance-0.43-dev.patch
+0212-player-periodic-refreshes-on-playbacks-own-wakeups.patch
+0213-demux-let-the-hysteresis-keep-the-demuxer-thread-asleep.patch
+0215-sub-keep-the-ass-atlas-when-only-positions-or-colors-change-0.43-dev.patch
+0232-vd-lavc-no-first-packet-probe-with-a-hardware-decoder.patch
+0233-av-log-turn-a-line-nobody-takes-away-before-the-lock.patch
+0234-sub-give-libass-bitmaps-an-id-for-their-pixels-0.43-dev.patch
+0240-demux-mkv-let-trailing-tags-wait-for-the-cues.patch
+0241-stream-lavf-keep-the-http-connection-across-seeks-0.43-dev.patch
+0244-demux-publish-the-bytes-a-low-level-seek-reads-0.43-dev.patch
+0245-player-stop-the-audio-device-listener-on-the-core-thread.patch
+0246-sub-add-sub-fallback-font-0.43-dev.patch
 # Every group but android: a MediaCodec that starts failing mid-stream rarely
 # recovers, and waiting out its error burst only delays the software fallback.
 0025-vd-lavc-recover-hwdec-after-decode-error-burst.patch
+# Fixes to the gpu-next renderer that landed upstream after the pin.
+0250-vo-gpu-next-map-queued-frames-again-when-the-reference-white-changes.patch
+0251-vo-gpu-next-render-the-blended-subtitles-again-after-a-screenshot.patch

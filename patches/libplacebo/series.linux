@@ -7,3 +7,11 @@
 # way an array too large for plain uniforms reaches the shader at all; desktop
 # GL is untouched.
 0002-opengl-enable-ubos-on-gles.patch
+#
+# The render API's gpu-next backend on OpenGL (mpv's linux pin), fixed
+# upstream after v7.387.0: subtitles and overlays uploaded through a buffer
+# that was created empty and written after (overlay glitches, mpv PR #18845's
+# review), and the format of every wrapped framebuffer leaked, one per
+# rendered frame.
+0003-gpu-utils-create-the-buffer-of-pl-tex-upload-pbo-with-its-data.patch
+0004-opengl-fix-leak-of-the-format-of-wrapped-framebuffers.patch

@@ -1,0 +1,27 @@
+From: Kacper Michajłow <kasper93@gmail.com>
+Date: Wed Nov 18 21:42:35 2026 +0100
+Subject: [PATCH] gpu/utils: create the buffer of pl_tex_upload_pbo with its data
+
+The buffer was created empty and then filled with pl_buf_write(), which
+is left from the time it came from a buffer pool. It is used for one
+upload only, so the data is now passed as initial_data and the backend
+fills the buffer when it creates it.
+
+Backport of upstream libplacebo 4610bf15af5751a7d194606602d3d94c62defbd9 (merge request !952), which no release has yet.
+
+diff --git a/src/gpu/utils.c b/src/gpu/utils.c
+index b81f70e..5c36e48 100644
+--- a/src/gpu/utils.c
++++ b/src/gpu/utils.c
+@@ -576,10 +576,10 @@ bool pl_tex_upload_pbo(pl_gpu gpu, const struct pl_tex_transfer_params *params)
+         fixed.buf = pl_buf_create(gpu, pl_buf_params(
+             .size = size,
+             .host_writable = true,
++            .initial_data = params->ptr,
+         ));
+         if (!fixed.buf)
+             return false;
+-        pl_buf_write(gpu, fixed.buf, 0, params->ptr, size);
+         if (params->callback)
+             params->callback(params->priv);
+         fixed.callback = NULL;

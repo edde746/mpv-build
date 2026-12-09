@@ -10,7 +10,7 @@
   ],
   "artifacts": {
     "libmpv-linux": {
-      "components": ["mpv", "ffmpeg", "libass", "libplacebo", "dav1d", "shaderc", "nv-codec-headers"],
+      "components": ["mpv", "ffmpeg", "libass", "libplacebo", "dav1d", "shaderc", "nv-codec-headers", "wayland"],
       "variants": ["x86_64", "aarch64"],
       "assetPattern": "libmpv-linux-{key}-{variant}.tar.zst",
       "symbolsPattern": "libmpv-linux-{key}-{variant}-symbols.zip"

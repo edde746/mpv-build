@@ -57,9 +57,10 @@ line per field, `\\n`-terminated, in this order:
 
 The key is the first 12 hex characters of the sha256 of that text. The patch
 series for `<component>` is `patches/<component>/series.common` followed by
-`patches/<component>/series.<group>` (blank lines and `#` comments ignored,
-order authoritative, a missing series file is empty), each entry naming a file
-in `patches/<component>/pool/`.
+`patches/<component>/series.<group>`, or that group series alone where the
+group pins its own source of the component (scripts/patches.py; blank lines
+and `#` comments ignored, order authoritative, a missing series file is
+empty), each entry naming a file in `patches/<component>/pool/`.
 
 Two artifact kinds per library:
 
@@ -508,9 +509,7 @@ def _series_entries(path: Path) -> list[str]:
 def patch_entries(root: Path, component: str, group: str) -> list[tuple[str, str]]:
     """(name, sha256) of every patch in the component's resolved series, in order."""
     directory = root / PATCHES_ROOT / component
-    names = _series_entries(directory / "series.common") + _series_entries(
-        directory / f"series.{group}"
-    )
+    names = [name for path in patches.series_files(component, group, root) for name in _series_entries(path)]
     entries = []
     for name in names:
         pool_file = directory / "pool" / name

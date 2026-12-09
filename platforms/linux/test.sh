@@ -63,6 +63,19 @@ if checkout_verified_ref "$unreachable" release "$approved_commit" "$checkout" "
 fi
 assert_absent "$checkout"
 
+# A pin on a commit no tag names (an upstream commit between releases) has the
+# commit as its ref: it is fetched by itself, and still answers to the pin.
+printf 'untagged\n' >"$repository/input.txt"
+git -C "$repository" commit --quiet -am untagged
+untagged_commit="$(git -C "$repository" rev-parse HEAD)"
+checkout_verified_ref "file://$repository" "$untagged_commit" "$untagged_commit" "$checkout"
+[ "$(git -C "$checkout" rev-parse HEAD)" = "$untagged_commit" ] ||
+  fail "a commit ref checked out the wrong commit"
+if checkout_verified_ref "file://$repository" "$untagged_commit" "$approved_commit" "$checkout"; then
+  fail "a commit ref that is not the pinned commit was accepted"
+fi
+assert_absent "$checkout"
+
 printf 'second\n' >"$repository/input.txt"
 git -C "$repository" commit --quiet -am second
 git -C "$repository" -c tag.gpgsign=false tag --force release >/dev/null
@@ -95,6 +108,7 @@ libplacebo_version="7.7.7"
 libass_version="4.4.4"
 mpv_version="8.8.8"
 nv_codec_headers_version="5.5.5"
+wayland_version="1.1.1"
 
 # Each stub records the vector it was called with, one argument per line, plus
 # the directory it ran in - which is what tells mpv's meson call apart from
@@ -201,6 +215,16 @@ git -C "$nv_codec_headers_repository" commit --quiet -m nv-codec-headers
 git -C "$nv_codec_headers_repository" -c tag.gpgsign=false tag release
 nv_codec_headers_commit="$(git -C "$nv_codec_headers_repository" rev-parse HEAD)"
 
+# wayland is a meson build the recording meson stub stands in for.
+wayland_repository="$temporary/wayland-source"
+init_repository "$wayland_repository"
+printf 'stub wayland\n' >"$wayland_repository/meson.build"
+git -C "$wayland_repository" add meson.build
+licence "$wayland_repository" COPYING
+git -C "$wayland_repository" commit --quiet -m wayland
+git -C "$wayland_repository" -c tag.gpgsign=false tag release
+wayland_commit="$(git -C "$wayland_repository" rev-parse HEAD)"
+
 # libass builds autotools-style out of its fork checkout: the committed
 # autogen.sh stands in for autoreconf and plants the recording configure stub,
 # which is exactly the sequence the real build runs.
@@ -269,6 +293,13 @@ cat >"$manifest" <<JSON
           "commit": "$libplacebo_commit"
         }
       }
+    },
+    "wayland": {
+      "kind": "git",
+      "version": "$wayland_version",
+      "url": "file://$wayland_repository",
+      "ref": "release",
+      "commit": "$wayland_commit"
     },
     "libass": {
       "kind": "git",
@@ -443,6 +474,12 @@ assert_argument "$dav1d_meson" "--default-library=static" "dav1d's meson setup"
 # it separately is what proves the directory above really discriminated.
 recorded_call meson "libplacebo-v$libplacebo_version" >/dev/null ||
   fail "the build plan never ran meson in the libplacebo source tree"
+
+# mpv's pin needs newer wayland headers and scanner than the container has;
+# they must land in the prefix mpv's meson resolves against.
+wayland_meson="$(recorded_call meson "wayland-$wayland_version")" ||
+  fail "the build plan never ran meson in the wayland source tree"
+assert_argument "$wayland_meson" "--prefix=$(realpath "$temporary/prefix")" "wayland's meson setup"
 
 # libass is the fork the whole platform set renders subtitles with, so the
 # build must configure OUR checkout - the directory pins that - and must pin

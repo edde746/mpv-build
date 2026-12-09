@@ -173,6 +173,13 @@ patches/<component>/series.common       applied on every platform, first
 patches/<component>/series.<platform>   applied after series.common
 ```
 
+series.common belongs to the component's base pin. A platform whose
+`overrides.<platform>` in versions.json pins a source of its own (another
+commit or sha256) builds its series.<platform> alone. The linux group does so
+for mpv: it pins upstream master at the render API's gpu-next backend (PR
+#18845), and patches/mpv/series.linux carries series.common's patches, ported
+where that tree needs it.
+
 ```bash
 python3 scripts/patches.py check                                 # pools, series and versions.json agree
 python3 scripts/patches.py resolve mpv apple                     # one platform's ordered series

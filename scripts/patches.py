@@ -7,6 +7,11 @@ Layout, relative to the repository root (the current working directory):
     patches/<component>/series.common       applied on every platform, first
     patches/<component>/series.<platform>   applied after series.common
 
+series.common is the series of the component's base pin in versions.json. A
+platform whose overrides.<platform> pins a source of its own (a commit or
+sha256 other than the base's) resolves its series.<platform> alone: the common
+patches are written against another tree.
+
 A series file lists one pool filename per line; `#` comments and blank lines
 are ignored. The order of lines is authoritative -- nothing is ever sorted. A
 missing series file is an empty series, and a component without a patches
@@ -102,10 +107,26 @@ def read_series(path):
     return entries
 
 
-def series_files(component, platform):
+def has_own_pin(component, platform, root=Path(".")):
+    """Whether overrides.<platform> pins the component to a source of its own.
+
+    A tree without versions.json (the regression tests' fixtures) pins nothing.
+    """
+    versions = root / VERSIONS_PATH
+    if not versions.is_file():
+        return False
+    entry = json.loads(versions.read_text(encoding="utf-8")).get("components", {}).get(component) or {}
+    override = (entry.get("overrides") or {}).get(platform) or {}
+    return any(key in override and override[key] != entry.get(key) for key in ("commit", "sha256"))
+
+
+def series_files(component, platform, root=Path(".")):
     """The series files that make up one resolved series, in order."""
-    root = PATCHES_DIR / component
-    return [root / "series.common", root / f"series.{platform}"]
+    directory = root / PATCHES_DIR / component
+    common = directory / "series.common"
+    if common.is_file() and has_own_pin(component, platform, root):
+        return [directory / f"series.{platform}"]
+    return [common, directory / f"series.{platform}"]
 
 
 def resolve(component, platform):

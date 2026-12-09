@@ -90,6 +90,35 @@ with tempfile.TemporaryDirectory() as tmp:
     run(tmp, "resolve", "widget", "macos", expect=1)
     print("resolve honors series order")
 
+# 1b. resolve: a platform that pins a source of its own (a commit or sha256 in
+# overrides.<platform> other than the base's) resolves its own series alone,
+# because series.common is written against the base pin's tree.
+with tempfile.TemporaryDirectory() as tmp:
+    make_tree(tmp)
+    def pin(overrides):
+        (Path(tmp) / "versions.json").write_text(json.dumps({"components": {"widget": {
+            "kind": "git", "version": "1", "url": "https://stub.invalid/widget",
+            "ref": "v1", "commit": "a" * 40, "overrides": overrides,
+        }}}), encoding="utf-8")
+    pin({"apple": {"ref": "b" * 40, "commit": "b" * 40}})
+    result = run(tmp, "resolve", "widget", "apple")
+    check(
+        result.stdout.split() == ["0002-zeta.patch", "0003-alpha.patch"],
+        f"a platform pinning its own commit must resolve its own series alone; got {result.stdout.split()}",
+    )
+    result = run(tmp, "resolve", "widget", "android")
+    check(
+        result.stdout.split() == ["0001-common.patch"],
+        "another platform's own pin must not take series.common from this one",
+    )
+    pin({"apple": {"version": "1-relabelled", "commit": "a" * 40}})
+    result = run(tmp, "resolve", "widget", "apple")
+    check(
+        result.stdout.split() == ["0001-common.patch", "0002-zeta.patch", "0003-alpha.patch"],
+        f"an override of the base commit itself keeps series.common; got {result.stdout.split()}",
+    )
+    print("resolve gives a platform with its own pin its own series alone")
+
 # 2. check: pass on a clean tree, fail on each contract violation.
 with tempfile.TemporaryDirectory() as tmp:
     component = make_tree(tmp)
@@ -409,15 +438,20 @@ print("fetch-pinned's archive strip accepts the source tree and refuses the rest
 # versions.json says it is.
 run(root, "check")
 # Every real component resolves for every platform to exactly series.common
-# followed by series.<platform>, in order, comments and blank lines dropped.
+# followed by series.<platform> (series.<platform> alone where the platform pins
+# its own source), in order, comments and blank lines dropped.
 # Running `resolve` at the default expect=0 only proves it did not crash:
 # cmd_resolve rejects an unknown platform and nothing else -- a missing series
 # file reads as empty -- so an empty or truncated resolution used to pass here.
+pins = json.loads((root / "versions.json").read_text(encoding="utf-8"))["components"]
 for component in sorted(p.name for p in (root / "patches").iterdir() if p.is_dir()):
     component_dir = root / "patches" / component
     for platform in ("apple", "android", "linux", "windows"):
+        base = pins.get(component, {})
+        override = (base.get("overrides") or {}).get(platform) or {}
+        own = any(key in override and override[key] != base.get(key) for key in ("commit", "sha256"))
         expected = []
-        for series_name in ("series.common", f"series.{platform}"):
+        for series_name in ([] if own else ["series.common"]) + [f"series.{platform}"]:
             series_file = component_dir / series_name
             if not series_file.is_file():
                 continue
@@ -430,8 +464,8 @@ for component in sorted(p.name for p in (root / "patches").iterdir() if p.is_dir
         resolved = [line.strip() for line in result.stdout.splitlines() if line.strip()]
         check(
             resolved == expected,
-            f"resolve {component} {platform} must return series.common then "
-            f"series.{platform}; got {resolved}, expected {expected}",
+            f"resolve {component} {platform} must return its series; got {resolved}, "
+            f"expected {expected}",
         )
 
 # A component a group's build consumes must declare that group in versions.json;
