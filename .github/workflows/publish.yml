@@ -660,9 +660,10 @@ jobs:
       # is otherwise absent from cold graphs and cascades a full rebuild on
       # its first warm appearance.
       # Correctness of reuse: dep sources can only move through the winbuild
-      # commit, and the three packages pin_packages.py rewrites get new step
-      # command lines whenever versions.json pins or the patch series change,
-      # which dirties exactly those packages; build.sh fullcleans mpv every
+      # commit and platforms/windows/packages.json, and build.sh resets every
+      # source pin_packages.py pins whose HEAD is not its pin, purging that
+      # package; the packages it rewrites get new step command lines whenever
+      # their pins or the patch series change; build.sh fullcleans mpv every
       # run (upstream's BUILDDATE naming dirties its packaging steps daily,
       # and libmpv must relink against whatever changed underneath it anyway)
       # and always runs the toolchain targets -- no-ops when clean -- which
@@ -677,9 +678,9 @@ jobs:
             build/windows/${{ matrix.arch }}
             build/windows/src
             build/windows/rustup
-          key: windows-ep2-${{ matrix.arch }}-${{ hashFiles('toolchain/windows.txt') }}-${{ steps.winbuild.outputs.commit }}-${{ hashFiles('versions.json', 'patches/**') }}-${{ github.run_id }}
+          key: windows-ep2-${{ matrix.arch }}-${{ hashFiles('toolchain/windows.txt') }}-${{ steps.winbuild.outputs.commit }}-${{ hashFiles('versions.json', 'patches/**', 'platforms/windows/packages.json') }}-${{ github.run_id }}
           restore-keys: |
-            windows-ep2-${{ matrix.arch }}-${{ hashFiles('toolchain/windows.txt') }}-${{ steps.winbuild.outputs.commit }}-${{ hashFiles('versions.json', 'patches/**') }}-
+            windows-ep2-${{ matrix.arch }}-${{ hashFiles('toolchain/windows.txt') }}-${{ steps.winbuild.outputs.commit }}-${{ hashFiles('versions.json', 'patches/**', 'platforms/windows/packages.json') }}-
             windows-ep2-${{ matrix.arch }}-${{ hashFiles('toolchain/windows.txt') }}-${{ steps.winbuild.outputs.commit }}-
             windows-ep2-${{ matrix.arch }}-${{ hashFiles('toolchain/windows.txt') }}-
 
@@ -708,7 +709,7 @@ jobs:
             build/windows/${{ matrix.arch }}
             build/windows/src
             build/windows/rustup
-          key: windows-ep2-${{ matrix.arch }}-${{ hashFiles('toolchain/windows.txt') }}-${{ steps.winbuild.outputs.commit }}-${{ hashFiles('versions.json', 'patches/**') }}-${{ github.run_id }}
+          key: windows-ep2-${{ matrix.arch }}-${{ hashFiles('toolchain/windows.txt') }}-${{ steps.winbuild.outputs.commit }}-${{ hashFiles('versions.json', 'patches/**', 'platforms/windows/packages.json') }}-${{ github.run_id }}
 
       - name: Upload platform build (${{ matrix.arch }})
         uses: actions/upload-artifact@v4

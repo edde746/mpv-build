@@ -18,6 +18,9 @@
 # 87e22100, packages/, fetched 2026-10-31). Moving the pin to 87e22100 on
 # 2026-10-13 changed none of the first eleven: all were re-fetched from
 # raw.githubusercontent.com at the new commit and hash as listed below.
+# zstd.cmake, x265.cmake, curl.cmake, lame.cmake and angle-headers.cmake
+# (packages/), rustup.cmake and cppwinrt.cmake (toolchain/): commit 87e22100,
+# copied from a clone checked out at the pin 2026-12-11.
 #
 # sha256 of each fixture as fetched:
 #   359c9c7da360f57d3a438e6fe117af6169cbd9aa3672751fd2bfc31e02be8fff  ffmpeg.cmake
@@ -33,6 +36,13 @@
 #   0a8183fbcb5eb2c9ed6eec17ffd3e47d33663c484f5834b5a32e235ae3d772a2  davs2.cmake
 #   a66502a1e55c8ba94f8d8ef9641e983e9da3e0832ffae287007cfd1cccae65c6  libaribcaption.cmake
 #   c20c10d75476bf1f99818e5dda7644c94ae157372b9fd396c09f1b2122b006aa  fontconfig.cmake
+#   84c3e98c148ab52579c99106ac5f1256e842d3dd51369ad222c1d9f71fb716cb  zstd.cmake
+#   1e85d352aeda1b77378f00e691b2dc8cd3c350f8f33968f6b147c062043a142a  x265.cmake
+#   6d62968ba70a837e3dd760d2cdbee3706e88aec47a685e25b989b63fc13d001a  curl.cmake
+#   2fc016fa58c3d768c9f872ca715309c7b94cf815a4c3352d325f4d25650c2fa3  lame.cmake
+#   9a1b2255f2811337e8b3ff7e05da3944969d98652ed722281589dc640f428b06  angle-headers.cmake
+#   5ec4d394c320716e66215f0c83d62733e603a2e5d2e97e2bed7ebc427e8cf57f  rustup.cmake
+#   b8d7b504b10c1e97e40304f5d06ed60500390a5b283889f423a8365fc6f02fea  cppwinrt.cmake
 #
 # mpv/ffmpeg/libass are the files pin_packages.py rewrites (pristine upstream:
 # no GIT_TAG, no GIT_RESET, no PATCH_COMMAND -- they track master).
@@ -47,7 +57,15 @@
 # upstream's own master-snapshot GIT_RESET, which the rewrite replaces).
 # ffmpeg.cmake is also the fixture for the aarch64 cuda gate rewrite.
 # mbedtls.cmake is upstream's own pinning idiom and is the reference the tests
-# compare the injected block's shape against; it is never rewritten.
+# compare the injected block's shape against; as a package packages.json pins
+# it is also rewritten, like the next ones.
+# zstd, x265, curl, lame, angle-headers, rustup and cppwinrt are the shapes the
+# packages.json lock meets (see pin_packages.load_lock): a branch GIT_TAG
+# (zstd's dev), five more ExternalProjects after the git one (x265), a git am
+# patch step it converts (curl), a script patch step it keeps (lame), a
+# branch GIT_TAG beside winbuild's own GIT_RESET (angle-headers), and the
+# nightly toolchain and master Windows.winmd its rewrites replace (rustup,
+# cppwinrt). The test plants a minimal file for every other locked package.
 # custom_steps.cmake carries the check-git step whose injection
 # pin_packages.neutralize_check_git suppresses for warm-cache correctness; the
 # tests assert the audited idiom still matches and that the rewrite converges.
@@ -55,5 +73,5 @@
 # with a rewrite of the build time davs2's version.sh reads from `date`.
 #
 # When bumping the mpv-winbuild-cmake pin in versions.json, refresh these
-# thirteen fixtures from the new commit and update the hashes above;
+# twenty fixtures from the new commit and update the hashes above;
 # test_pin_packages.py asserts them, so a stale fixture fails the suite.
