@@ -2,19 +2,22 @@ package com.edde746.mpv.engine.jvm
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.awt.ComposeWindow
 import com.edde746.mpv.engine.AudioChannels
+import com.edde746.mpv.engine.Downmix
 import com.edde746.mpv.engine.EngineError
 import com.edde746.mpv.engine.EngineState
 import com.edde746.mpv.engine.HardwareDecoder
+import com.edde746.mpv.engine.LOUDNESS_NORMALIZATION_FILTER
 import com.edde746.mpv.engine.LoadRequest
 import com.edde746.mpv.engine.PlaybackOptions
 import com.edde746.mpv.engine.PlayerEngineListener
+import com.edde746.mpv.engine.TrackKind
 import com.edde746.mpv.engine.jvm.core.MpvCore
 import com.edde746.mpv.engine.jvm.video.VideoHost
 import com.sun.net.httpserver.HttpServer
 import com.sun.net.httpserver.HttpsConfigurator
 import com.sun.net.httpserver.HttpsServer
+import java.awt.Window
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.nio.file.Path
@@ -106,7 +109,7 @@ class MpvPlayerEngineTest {
     @Test
     fun anHttpsServerUnderATrustedAuthorityGetsTheRequestForItsOwnNameOnly() {
         val certificates = TestCertificates(Files.createTempDirectory("tls"))
-        val options = WINDOWLESS.copy(tlsCaFile = { certificates.authority.toString() })
+        val options = WINDOWLESS.toBuilder().apply { tlsCaFile = certificates.authority }.build()
         val trusting = MpvPlayerEngine(options, WindowlessHost())
         try {
             assertTrue(httpsRequestArrives(trusting, certificates.server("localhost", "dns:localhost")), "its own name")
@@ -199,30 +202,38 @@ class MpvPlayerEngineTest {
     }
 
     /**
-     * A file value mpv refuses (here a negative demuxer cache, as a broken setting would give) fails that load with
-     * mpv's reason, and nothing opens: the player shows the error instead of playing the file without the value.
+     * A file value mpv refuses (here a negative demuxer cache, as a broken setting would give) refuses the load: it
+     * fails with mpv's reason, nothing opens, and the file playing is current again, with its id, frame and tracks.
      */
     @Test
-    fun aFileValueMpvRefusesFailsTheLoad() {
+    fun aFileValueMpvRefusesFailsTheLoadAndKeepsTheFilePlaying() {
         val file = silentAc3()
         try {
             val reports = CopyOnWriteArrayList<EngineState>()
+            val playing = CountDownLatch(1)
             val failed = CountDownLatch(1)
             engine.setListener(object : PlayerEngineListener {
                 override fun onState(state: EngineState) {
                     reports += state
+                    if (state.loaded && state.tracks.isNotEmpty()) playing.countDown()
                     if (state.error != null) failed.countDown()
                 }
             })
             engine.startWithoutWindow()
-            val options = OPTIONS.copy(demuxerMaxBytes = -1)
-            engine.load(LoadRequest(url = file.toString(), options = options))
+            val first = engine.load(LoadRequest(url = file.toString(), options = OPTIONS))
+            assertTrue(playing.await(20, TimeUnit.SECONDS), "never played: ${engine.currentState}")
+            val tracks = engine.currentState.tracks
+            val second = engine.load(LoadRequest(url = "$file.next", options = OPTIONS.copy(demuxerMaxBytes = -1)))
             assertTrue(failed.await(20, TimeUnit.SECONDS), "no error; last state ${engine.currentState}")
             // The mpv thread runs calls in order: once this read returns, anything the load set off has run.
             engine.properties(emptyList())
+            val failure = reports.first { it.error != null }
+            assertEquals(second, failure.loadId, "the refused load's failure: $failure")
             val s = engine.currentState
-            assertNotNull(s.error, "the state after the load: $s")
-            assertFalse(reports.any { it.loaded }, "the file opened: ${reports.firstOrNull { it.loaded }}")
+            assertEquals(first, s.loadId, "the state after the refusal: $s")
+            assertTrue(s.loaded, "the playing file's frame: $s")
+            assertEquals(tracks, s.tracks, "the playing file's tracks: $s")
+            assertEquals(null, s.error)
         } finally {
             Files.deleteIfExists(file)
         }
@@ -268,7 +279,7 @@ class MpvPlayerEngineTest {
     @Test
     fun passthroughFollowsTheFormatsOfTheOutput() {
         val formats = mapOf("auto" to listOf("ac3", "eac3"), "pipewire/hdmi" to listOf("ac3", "eac3", "dts", "truehd"))
-        val output = MpvPlayerEngine(WINDOWLESS.copy(passthroughCodecs = { formats[it].orEmpty() }), WindowlessHost())
+        val output = MpvPlayerEngine(WINDOWLESS.toBuilder().apply { passthroughCodecs = { formats[it].orEmpty() } }.build(), WindowlessHost())
         try {
             fun spdif() = output.properties(listOf("audio-spdif"))["audio-spdif"]
             output.setAudioPassthrough(true)
@@ -285,6 +296,32 @@ class MpvPlayerEngineTest {
     }
 
     /**
+     * The channel limit's fold and the loudness filter in mpv's properties: the stereo limit sets swresample's center
+     * mix level for the center boost and the fold's normalization, the 5.1 limit no center boost, the original resets
+     * both; normalization is the loudnorm chain in `af`, off an empty `af`.
+     */
+    @Test
+    fun theChannelLimitFoldAndTheLoudnessFilterLandInMpvsProperties() {
+        val names = listOf("audio-channels", "audio-swresample-o", "audio-normalize-downmix", "af")
+        engine.startWithoutWindow()
+        engine.setAudioChannels(AudioChannels.STEREO, Downmix(centerBoostDb = 9, normalize = true))
+        engine.setAudioNormalization(true)
+        val stereo = engine.properties(names)
+        println("stereo limit, normalized: $stereo")
+        assertEquals("stereo", stereo["audio-channels"])
+        assertEquals("center_mix_level=1.9953", stereo["audio-swresample-o"])
+        assertEquals("yes", stereo["audio-normalize-downmix"])
+        assertEquals(LOUDNESS_NORMALIZATION_FILTER, stereo["af"])
+        engine.setAudioChannels(AudioChannels.SURROUND_51, Downmix(centerBoostDb = 9, normalize = false))
+        engine.setAudioNormalization(false)
+        val surround = engine.properties(names)
+        println("5.1 limit: $surround")
+        assertEquals(mapOf("audio-channels" to "stereo,5.1", "audio-swresample-o" to "", "audio-normalize-downmix" to "no", "af" to ""), surround)
+        engine.setAudioChannels(AudioChannels.ORIGINAL, Downmix())
+        assertEquals("auto-safe", engine.properties(names)["audio-channels"])
+    }
+
+    /**
      * With the setting on, a Dolby Digital track plays on this machine's own audio output, whatever that takes: mpv
      * opens the output with the bitstream where it takes one, and decodes where it refuses it (no receiver), so the
      * playback goes on either way. The track is silent, the decoded audio muted; the output and its format are printed.
@@ -292,7 +329,7 @@ class MpvPlayerEngineTest {
     @Test
     fun aDolbyTrackPlaysOnThisMachinesOutputWithPassthroughOn() {
         val file = silentAc3()
-        val output = MpvPlayerEngine(MpvEngineOptions(extraOptions = mapOf("vo" to "null", "mute" to "yes")), WindowlessHost())
+        val output = MpvPlayerEngine(MpvEngineOptions { extraOptions = mapOf("vo" to "null", "mute" to "yes") }, WindowlessHost())
         try {
             val error = AtomicReference<EngineError?>()
             val played = CountDownLatch(1)
@@ -385,6 +422,103 @@ class MpvPlayerEngineTest {
         }
     }
 
+    /**
+     * An HLS stream's subtitle line shows once after a seek back to before it, which reads the line again. mpv tells a
+     * text line it decoded before by its byte position, which an HLS demuxer's packets don't carry, so each pass over
+     * the line added a copy (mpv-build's mpv carries the fix).
+     */
+    @Test
+    fun anHlsSubtitleLineShowsOnceAfterASeekBackOverIt() {
+        val dir = Files.createTempDirectory("hls")
+        val audio = silentAc3()
+        try {
+            Files.copy(audio, dir.resolve("audio.ac3"))
+            Files.writeString(dir.resolve("subs.vtt"), "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHello\n")
+            for ((name, segment) in listOf("audio" to "audio.ac3", "subs" to "subs.vtt")) {
+                Files.writeString(
+                    dir.resolve("$name.m3u8"),
+                    "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:5\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:4.8,\n$segment\n#EXT-X-ENDLIST\n",
+                )
+            }
+            val master = dir.resolve("master.m3u8")
+            Files.writeString(
+                master,
+                "#EXTM3U\n" +
+                    "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"English\",LANGUAGE=\"en\",DEFAULT=YES,AUTOSELECT=YES,URI=\"subs.m3u8\"\n" +
+                    "#EXT-X-STREAM-INF:BANDWIDTH=64000,CODECS=\"ac-3\",SUBTITLES=\"subs\"\naudio.m3u8\n",
+            )
+            val reports = Reports()
+            engine.setListener(reports)
+            engine.startWithoutWindow()
+            val id = engine.load(LoadRequest(url = master.toString(), options = OPTIONS))
+            val loaded = reports.await("the stream's subtitle track") { it.loadId == id && it.tracks.any { t -> t.kind == TrackKind.SUBTITLE } }
+            engine.selectTrack(TrackKind.SUBTITLE, loaded.tracks.first { it.kind == TrackKind.SUBTITLE }.id)
+            fun shown() = engine.properties(listOf("sub-text"))["sub-text"]
+            reports.await("on the line") { it.loadId == id && it.positionSeconds in 1.6..2.8 }
+            assertEquals("Hello", shown(), "the first pass")
+            reports.await("past the line") { it.loadId == id && it.positionSeconds >= 3.3 }
+            engine.seek(0.5, exact = true)
+            reports.await("back on the line") { it.loadId == id && it.positionSeconds in 1.6..2.8 }
+            assertEquals("Hello", shown(), "after the seek back")
+        } finally {
+            Files.deleteIfExists(audio)
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    /**
+     * The user's mpv.conf as mpv reads a config file: a flag, an inline comment, repeated shader lines (the app's
+     * shaders go after them and leave them there), and profiles applied only while their `profile-cond` holds.
+     */
+    @Test
+    fun theUsersMpvConfIsReadAsMpvReadsAConfigFile() {
+        val file = silentAc3()
+        val spaced = file.resolveSibling("conf shader.hook").toString()
+        val plain = file.resolveSibling("conf-shader.glsl").toString()
+        val app = file.resolveSibling("app-shader.glsl").toString()
+        val conf = listOf(
+            "deband=no",
+            "deband-iterations=4 # strong",
+            "no-sub-visibility",
+            "glsl-shader=\"$spaced\"",
+            "glsl-shader=$plain",
+            "",
+            "[Silent AC-3]",
+            "profile-cond=get(\"audio-codec-name\") == \"ac3\"",
+            "profile-restore=copy",
+            "deband=yes",
+            "",
+            "[Never]",
+            "profile-cond=false",
+            "deband-grain=7",
+        ).joinToString("\n")
+        val configured = MpvPlayerEngine(WINDOWLESS.toBuilder().apply { userConfig = conf }.build(), WindowlessHost())
+        try {
+            val reports = Reports()
+            configured.setListener(reports)
+            configured.startWithoutWindow()
+            val id = configured.load(LoadRequest(url = file.toString(), options = OPTIONS))
+            fun value(name: String) = configured.properties(listOf(name))[name]
+            reports.await("the profile its condition holds for applied") { it.loadId == id && value("deband") == "yes" }
+            assertEquals("4", value("deband-iterations"))
+            assertEquals("no", value("sub-visibility"))
+            assertTrue(value("deband-grain")?.toDouble() != 7.0, "the profile whose condition doesn't hold: ${value("deband-grain")}")
+            // The engine's thread takes the shaders before it reads the list.
+            configured.setShaders(listOf(app))
+            assertEquals(listOf(spaced, plain, app), shaders(value("glsl-shaders")))
+            configured.setShaders(emptyList())
+            assertEquals(listOf(spaced, plain), shaders(value("glsl-shaders")))
+        } finally {
+            configured.release()
+            configured.awaitReleased(10.seconds)
+            Files.deleteIfExists(file)
+        }
+    }
+
+    /** mpv's `glsl-shaders` as its paths: the list's separator is `;` on Windows, `:` elsewhere. */
+    private fun shaders(list: String?): List<String> =
+        list.orEmpty().split(if (System.getProperty("os.name").startsWith("Windows")) ';' else ':').filter { it.isNotEmpty() }
+
     /** Two loads in turn on an engine with [host], each failing. */
     private fun assertEveryLoadFails(host: WindowlessHost) {
         val failing = MpvPlayerEngine(WINDOWLESS, host)
@@ -467,7 +601,7 @@ class MpvPlayerEngineTest {
         override val hardwareDecoder = HardwareDecoder.LINUX
         @Volatile var onVideoReady: ((String?) -> Unit)? = null
 
-        override fun attach(window: ComposeWindow, onReady: () -> Unit): Boolean {
+        override fun attach(window: Window, onReady: () -> Unit): Boolean {
             onReady()
             return true
         }
@@ -493,7 +627,7 @@ class MpvPlayerEngineTest {
     }
 
     private companion object {
-        val WINDOWLESS = MpvEngineOptions(extraOptions = mapOf("vo" to "null", "ao" to "null"))
+        val WINDOWLESS = MpvEngineOptions { extraOptions = mapOf("vo" to "null", "ao" to "null") }
 
         /** A file's options with hardware decoding on and mpv's own cache. */
         val OPTIONS = PlaybackOptions.of(hardwareDecoding = true, cacheMegabytes = null, decoder = HardwareDecoder.LINUX)

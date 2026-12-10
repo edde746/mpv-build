@@ -26,6 +26,15 @@ class MpvCoreTest {
         }
     }
 
+    /** libmpv's own profile keeps the core idle without a file and takes no input of its own; nothing here undoes it. */
+    @Test
+    fun theCoreIdlesWithoutAFileAndTakesNoInputOfItsOwn() {
+        assertEquals("yes", core.getString("idle"))
+        assertEquals("no", core.getString("input-default-bindings"))
+        assertEquals("no", core.getString("input-vo-keyboard"))
+        assertEquals("no", core.getString("osc"))
+    }
+
     @Test
     fun noneOfMpvsScriptsRuns() {
         // A message reaches a client that exists: this handle's own, "main".

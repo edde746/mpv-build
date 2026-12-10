@@ -1,0 +1,1573 @@
+public final class com/edde746/mpv/engine/AmbientLightingShader {
+	public static final field INSTANCE Lcom/edde746/mpv/engine/AmbientLightingShader;
+	public final fun getSource ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/Anime4kMode : java/lang/Enum {
+	public static final field A Lcom/edde746/mpv/engine/Anime4kMode;
+	public static final field AA Lcom/edde746/mpv/engine/Anime4kMode;
+	public static final field B Lcom/edde746/mpv/engine/Anime4kMode;
+	public static final field BB Lcom/edde746/mpv/engine/Anime4kMode;
+	public static final field C Lcom/edde746/mpv/engine/Anime4kMode;
+	public static final field CA Lcom/edde746/mpv/engine/Anime4kMode;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getLabel ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Lcom/edde746/mpv/engine/Anime4kMode;
+	public static fun values ()[Lcom/edde746/mpv/engine/Anime4kMode;
+}
+
+public final class com/edde746/mpv/engine/Anime4kQuality : java/lang/Enum {
+	public static final field FAST Lcom/edde746/mpv/engine/Anime4kQuality;
+	public static final field HQ Lcom/edde746/mpv/engine/Anime4kQuality;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/edde746/mpv/engine/Anime4kQuality;
+	public static fun values ()[Lcom/edde746/mpv/engine/Anime4kQuality;
+}
+
+public final class com/edde746/mpv/engine/ArtCnnModel : java/lang/Enum {
+	public static final field C4F16 Lcom/edde746/mpv/engine/ArtCnnModel;
+	public static final field C4F32 Lcom/edde746/mpv/engine/ArtCnnModel;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getLabel ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Lcom/edde746/mpv/engine/ArtCnnModel;
+	public static fun values ()[Lcom/edde746/mpv/engine/ArtCnnModel;
+}
+
+public final class com/edde746/mpv/engine/ArtCnnVariant : java/lang/Enum {
+	public static final field DENOISE Lcom/edde746/mpv/engine/ArtCnnVariant;
+	public static final field DENOISE_SHARPEN Lcom/edde746/mpv/engine/ArtCnnVariant;
+	public static final field NEUTRAL Lcom/edde746/mpv/engine/ArtCnnVariant;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/edde746/mpv/engine/ArtCnnVariant;
+	public static fun values ()[Lcom/edde746/mpv/engine/ArtCnnVariant;
+}
+
+public final class com/edde746/mpv/engine/AudioChannels : java/lang/Enum {
+	public static final field Companion Lcom/edde746/mpv/engine/AudioChannels$Companion;
+	public static final field ORIGINAL Lcom/edde746/mpv/engine/AudioChannels;
+	public static final field STEREO Lcom/edde746/mpv/engine/AudioChannels;
+	public static final field SURROUND_51 Lcom/edde746/mpv/engine/AudioChannels;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getMpv ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Lcom/edde746/mpv/engine/AudioChannels;
+	public static fun values ()[Lcom/edde746/mpv/engine/AudioChannels;
+}
+
+public final class com/edde746/mpv/engine/AudioChannels$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class com/edde746/mpv/engine/AudioDevice {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;)Lcom/edde746/mpv/engine/AudioDevice;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/AudioDevice;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lcom/edde746/mpv/engine/AudioDevice;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDescription ()Ljava/lang/String;
+	public final fun getName ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public abstract interface class com/edde746/mpv/engine/AudioEvent {
+}
+
+public final class com/edde746/mpv/engine/AudioEvent$Buffering : com/edde746/mpv/engine/AudioEvent {
+	public fun <init> (Z)V
+	public final fun component1 ()Z
+	public final fun copy (Z)Lcom/edde746/mpv/engine/AudioEvent$Buffering;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/AudioEvent$Buffering;ZILjava/lang/Object;)Lcom/edde746/mpv/engine/AudioEvent$Buffering;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBuffering ()Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/AudioEvent$Completed : com/edde746/mpv/engine/AudioEvent {
+	public fun <init> (Z)V
+	public final fun component1 ()Z
+	public final fun copy (Z)Lcom/edde746/mpv/engine/AudioEvent$Completed;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/AudioEvent$Completed;ZILjava/lang/Object;)Lcom/edde746/mpv/engine/AudioEvent$Completed;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCompleted ()Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/AudioEvent$DurationChanged : com/edde746/mpv/engine/AudioEvent {
+	public synthetic fun <init> (JLkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1-UwyO8pc ()J
+	public final fun copy-LRDsOJo (J)Lcom/edde746/mpv/engine/AudioEvent$DurationChanged;
+	public static synthetic fun copy-LRDsOJo$default (Lcom/edde746/mpv/engine/AudioEvent$DurationChanged;JILjava/lang/Object;)Lcom/edde746/mpv/engine/AudioEvent$DurationChanged;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDuration-UwyO8pc ()J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/AudioEvent$Error : com/edde746/mpv/engine/AudioEvent {
+	public fun <init> (Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;)Lcom/edde746/mpv/engine/AudioEvent$Error;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/AudioEvent$Error;Ljava/lang/String;ILjava/lang/Object;)Lcom/edde746/mpv/engine/AudioEvent$Error;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getMessage ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/AudioEvent$PlayheadJump : com/edde746/mpv/engine/AudioEvent {
+	public synthetic fun <init> (Lkotlin/time/Duration;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1-FghU774 ()Lkotlin/time/Duration;
+	public final fun copy-BwNAW2A (Lkotlin/time/Duration;)Lcom/edde746/mpv/engine/AudioEvent$PlayheadJump;
+	public static synthetic fun copy-BwNAW2A$default (Lcom/edde746/mpv/engine/AudioEvent$PlayheadJump;Lkotlin/time/Duration;ILjava/lang/Object;)Lcom/edde746/mpv/engine/AudioEvent$PlayheadJump;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getPosition-FghU774 ()Lkotlin/time/Duration;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/AudioEvent$Playing : com/edde746/mpv/engine/AudioEvent {
+	public fun <init> (Z)V
+	public final fun component1 ()Z
+	public final fun copy (Z)Lcom/edde746/mpv/engine/AudioEvent$Playing;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/AudioEvent$Playing;ZILjava/lang/Object;)Lcom/edde746/mpv/engine/AudioEvent$Playing;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getPlaying ()Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/AudioEvent$Position : com/edde746/mpv/engine/AudioEvent {
+	public synthetic fun <init> (JLkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1-UwyO8pc ()J
+	public final fun copy-LRDsOJo (J)Lcom/edde746/mpv/engine/AudioEvent$Position;
+	public static synthetic fun copy-LRDsOJo$default (Lcom/edde746/mpv/engine/AudioEvent$Position;JILjava/lang/Object;)Lcom/edde746/mpv/engine/AudioEvent$Position;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getPosition-UwyO8pc ()J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/AudioEvent$TrackTransition : com/edde746/mpv/engine/AudioEvent {
+	public fun <init> (Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;)Lcom/edde746/mpv/engine/AudioEvent$TrackTransition;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/AudioEvent$TrackTransition;Ljava/lang/String;ILjava/lang/Object;)Lcom/edde746/mpv/engine/AudioEvent$TrackTransition;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getUri ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/AudioField : java/lang/Enum {
+	public static final field DOWNMIX Lcom/edde746/mpv/engine/AudioField;
+	public static final field NORMALIZATION Lcom/edde746/mpv/engine/AudioField;
+	public static final field PASSTHROUGH Lcom/edde746/mpv/engine/AudioField;
+	public static final field RATE Lcom/edde746/mpv/engine/AudioField;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/edde746/mpv/engine/AudioField;
+	public static fun values ()[Lcom/edde746/mpv/engine/AudioField;
+}
+
+public final class com/edde746/mpv/engine/AudioInfo {
+	public fun <init> (Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/Integer;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/Integer;
+	public final fun component3 ()Ljava/lang/Integer;
+	public final fun copy (Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/Integer;)Lcom/edde746/mpv/engine/AudioInfo;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/AudioInfo;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/Integer;ILjava/lang/Object;)Lcom/edde746/mpv/engine/AudioInfo;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getChannels ()Ljava/lang/Integer;
+	public final fun getCodec ()Ljava/lang/String;
+	public final fun getSampleRate ()Ljava/lang/Integer;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/AudioMedia {
+	public synthetic fun <init> (Ljava/lang/String;Ljava/util/Map;Lkotlin/time/Duration;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/util/Map;Lkotlin/time/Duration;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/util/Map;
+	public final fun component3-FghU774 ()Lkotlin/time/Duration;
+	public final fun copy-moChb0s (Ljava/lang/String;Ljava/util/Map;Lkotlin/time/Duration;)Lcom/edde746/mpv/engine/AudioMedia;
+	public static synthetic fun copy-moChb0s$default (Lcom/edde746/mpv/engine/AudioMedia;Ljava/lang/String;Ljava/util/Map;Lkotlin/time/Duration;ILjava/lang/Object;)Lcom/edde746/mpv/engine/AudioMedia;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getHeaders ()Ljava/util/Map;
+	public final fun getStart-FghU774 ()Lkotlin/time/Duration;
+	public final fun getUri ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/AudioOptionsKt {
+	public static final field ANDROID_LOUDNESS_NORMALIZATION_FILTER Ljava/lang/String;
+	public static final field LOUDNESS_NORMALIZATION_FILTER Ljava/lang/String;
+	public static final fun channelLimitWrites (Lcom/edde746/mpv/engine/AudioChannels;Lcom/edde746/mpv/engine/Downmix;)Ljava/util/List;
+}
+
+public abstract interface class com/edde746/mpv/engine/AudioPlayer {
+	public abstract fun dispose (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun getDisposed ()Z
+	public abstract fun getEvents ()Lkotlinx/coroutines/flow/Flow;
+	public abstract fun getOutgoingSourcePosition-FghU774 ()Lkotlin/time/Duration;
+	public abstract fun getState ()Lcom/edde746/mpv/engine/AudioPlayerState;
+	public abstract fun open (Lcom/edde746/mpv/engine/AudioMedia;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun open$default (Lcom/edde746/mpv/engine/AudioPlayer;Lcom/edde746/mpv/engine/AudioMedia;ZLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public abstract fun pause (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun play (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun seek-VtjQ1oo (JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun setAudioDevice (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun setAudioPassthrough (ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun setNext (Lcom/edde746/mpv/engine/AudioMedia;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun setVerboseLogging (ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun setVolume (DLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun stop (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class com/edde746/mpv/engine/AudioPlayer$DefaultImpls {
+	public static synthetic fun open$default (Lcom/edde746/mpv/engine/AudioPlayer;Lcom/edde746/mpv/engine/AudioMedia;ZLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+}
+
+public final class com/edde746/mpv/engine/AudioPlayerInitializationException : java/lang/IllegalStateException {
+	public fun <init> (Ljava/lang/String;)V
+}
+
+public final class com/edde746/mpv/engine/AudioPlayerState {
+	public fun <init> ()V
+	public synthetic fun <init> (ZZZJJILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public synthetic fun <init> (ZZZJJLkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Z
+	public final fun component2 ()Z
+	public final fun component3 ()Z
+	public final fun component4-UwyO8pc ()J
+	public final fun component5-UwyO8pc ()J
+	public final fun copy-J7AnP2E (ZZZJJ)Lcom/edde746/mpv/engine/AudioPlayerState;
+	public static synthetic fun copy-J7AnP2E$default (Lcom/edde746/mpv/engine/AudioPlayerState;ZZZJJILjava/lang/Object;)Lcom/edde746/mpv/engine/AudioPlayerState;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBuffering ()Z
+	public final fun getCompleted ()Z
+	public final fun getDuration-UwyO8pc ()J
+	public final fun getPlaying ()Z
+	public final fun getPosition-UwyO8pc ()J
+	public fun hashCode ()I
+	public final fun isActive ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/AudioRendering : java/lang/Enum {
+	public static final field DOLBY_ATMOS Lcom/edde746/mpv/engine/AudioRendering;
+	public static final field DOLBY_AUDIO Lcom/edde746/mpv/engine/AudioRendering;
+	public static final field SPATIAL_AUDIO Lcom/edde746/mpv/engine/AudioRendering;
+	public static final field STEREO Lcom/edde746/mpv/engine/AudioRendering;
+	public static final field SURROUND Lcom/edde746/mpv/engine/AudioRendering;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/edde746/mpv/engine/AudioRendering;
+	public static fun values ()[Lcom/edde746/mpv/engine/AudioRendering;
+}
+
+public final class com/edde746/mpv/engine/AudioState {
+	public fun <init> ()V
+	public fun <init> (ZZLcom/edde746/mpv/engine/AudioChannels;Lcom/edde746/mpv/engine/Downmix;D)V
+	public synthetic fun <init> (ZZLcom/edde746/mpv/engine/AudioChannels;Lcom/edde746/mpv/engine/Downmix;DILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Z
+	public final fun component2 ()Z
+	public final fun component3 ()Lcom/edde746/mpv/engine/AudioChannels;
+	public final fun component4 ()Lcom/edde746/mpv/engine/Downmix;
+	public final fun component5 ()D
+	public final fun copy (ZZLcom/edde746/mpv/engine/AudioChannels;Lcom/edde746/mpv/engine/Downmix;D)Lcom/edde746/mpv/engine/AudioState;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/AudioState;ZZLcom/edde746/mpv/engine/AudioChannels;Lcom/edde746/mpv/engine/Downmix;DILjava/lang/Object;)Lcom/edde746/mpv/engine/AudioState;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getChannels ()Lcom/edde746/mpv/engine/AudioChannels;
+	public final fun getDownmix ()Lcom/edde746/mpv/engine/Downmix;
+	public final fun getNormalization ()Z
+	public final fun getPassesThrough ()Z
+	public final fun getPassthrough ()Z
+	public final fun getRate ()D
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/AudioStateReconciler {
+	public fun <init> (Ljava/lang/String;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function2;Lcom/edde746/mpv/engine/MpvPropertyWriter;)V
+	public final fun getAccepted ()Lcom/edde746/mpv/engine/AudioState;
+	public final fun getActiveSpdif ()Ljava/lang/String;
+	public final fun getPassthroughActive ()Z
+	public final fun getRequested ()Lcom/edde746/mpv/engine/AudioState;
+	public final fun reconcile (Lcom/edde746/mpv/engine/AudioStateReconciler$Request;)V
+	public final fun requestAll ()Lcom/edde746/mpv/engine/AudioStateReconciler$Request;
+	public final fun requestChannels (Lcom/edde746/mpv/engine/AudioChannels;Lcom/edde746/mpv/engine/Downmix;)Lcom/edde746/mpv/engine/AudioStateReconciler$Request;
+	public final fun requestNormalization (Z)Lcom/edde746/mpv/engine/AudioStateReconciler$Request;
+	public final fun requestPassthrough (Z)Lcom/edde746/mpv/engine/AudioStateReconciler$Request;
+	public final fun requestRate (D)Lcom/edde746/mpv/engine/AudioStateReconciler$Request;
+}
+
+public final class com/edde746/mpv/engine/AudioStateReconciler$Request {
+}
+
+public abstract interface class com/edde746/mpv/engine/BundledShaders {
+}
+
+public final class com/edde746/mpv/engine/BundledShaders$Directory : com/edde746/mpv/engine/BundledShaders {
+	public fun <init> (Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;)Lcom/edde746/mpv/engine/BundledShaders$Directory;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/BundledShaders$Directory;Ljava/lang/String;ILjava/lang/Object;)Lcom/edde746/mpv/engine/BundledShaders$Directory;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getPath ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/BundledShaders$Packaged : com/edde746/mpv/engine/BundledShaders {
+	public fun <init> (Lkotlin/jvm/functions/Function1;)V
+	public final fun getRead ()Lkotlin/jvm/functions/Function1;
+}
+
+public final class com/edde746/mpv/engine/CaptionEdge : java/lang/Enum {
+	public static final field NONE Lcom/edde746/mpv/engine/CaptionEdge;
+	public static final field OUTLINE Lcom/edde746/mpv/engine/CaptionEdge;
+	public static final field SHADOW Lcom/edde746/mpv/engine/CaptionEdge;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/edde746/mpv/engine/CaptionEdge;
+	public static fun values ()[Lcom/edde746/mpv/engine/CaptionEdge;
+}
+
+public final class com/edde746/mpv/engine/Chapter {
+	public fun <init> (Ljava/lang/String;D)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()D
+	public final fun copy (Ljava/lang/String;D)Lcom/edde746/mpv/engine/Chapter;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/Chapter;Ljava/lang/String;DILjava/lang/Object;)Lcom/edde746/mpv/engine/Chapter;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getStartSeconds ()D
+	public final fun getTitle ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public abstract interface class com/edde746/mpv/engine/ContentFds {
+	public abstract fun close (I)V
+	public abstract fun open (Ljava/lang/String;)I
+}
+
+public final class com/edde746/mpv/engine/CustomShader {
+	public static final field Companion Lcom/edde746/mpv/engine/CustomShader$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lcom/edde746/mpv/engine/CustomShader;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/CustomShader;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lcom/edde746/mpv/engine/CustomShader;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getFileName ()Ljava/lang/String;
+	public final fun getId ()Ljava/lang/String;
+	public final fun getName ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class com/edde746/mpv/engine/CustomShader$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lcom/edde746/mpv/engine/CustomShader$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lcom/edde746/mpv/engine/CustomShader;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lcom/edde746/mpv/engine/CustomShader;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class com/edde746/mpv/engine/CustomShader$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public abstract interface class com/edde746/mpv/engine/DecoderHold {
+	public abstract fun release ()V
+	public abstract fun video (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class com/edde746/mpv/engine/DecoderOperatingRate {
+	public static final field CEILING_FPS I
+	public static final field FLOOR_FPS D
+	public static final field HEADROOM D
+	public static final field INSTANCE Lcom/edde746/mpv/engine/DecoderOperatingRate;
+	public final fun of (Ljava/lang/Double;DLjava/lang/Integer;)I
+}
+
+public final class com/edde746/mpv/engine/DeinterlaceMode : java/lang/Enum {
+	public static final field FILM Lcom/edde746/mpv/engine/DeinterlaceMode;
+	public static final field OFF Lcom/edde746/mpv/engine/DeinterlaceMode;
+	public static final field VIDEO Lcom/edde746/mpv/engine/DeinterlaceMode;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getMpv ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Lcom/edde746/mpv/engine/DeinterlaceMode;
+	public static fun values ()[Lcom/edde746/mpv/engine/DeinterlaceMode;
+}
+
+public final class com/edde746/mpv/engine/DolbyVisionConversion : java/lang/Enum {
+	public static final field AUTO Lcom/edde746/mpv/engine/DolbyVisionConversion;
+	public static final field DISABLED Lcom/edde746/mpv/engine/DolbyVisionConversion;
+	public static final field DV81 Lcom/edde746/mpv/engine/DolbyVisionConversion;
+	public static final field HEVC_STRIP Lcom/edde746/mpv/engine/DolbyVisionConversion;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getMpv ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Lcom/edde746/mpv/engine/DolbyVisionConversion;
+	public static fun values ()[Lcom/edde746/mpv/engine/DolbyVisionConversion;
+}
+
+public final class com/edde746/mpv/engine/DolbyVisionRoute : java/lang/Enum {
+	public static final field BASE_LAYER Lcom/edde746/mpv/engine/DolbyVisionRoute;
+	public static final field Companion Lcom/edde746/mpv/engine/DolbyVisionRoute$Companion;
+	public static final field DV_DECODER Lcom/edde746/mpv/engine/DolbyVisionRoute;
+	public static final field DV_DECODER_P81 Lcom/edde746/mpv/engine/DolbyVisionRoute;
+	public static final field RESHAPED Lcom/edde746/mpv/engine/DolbyVisionRoute;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getId ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Lcom/edde746/mpv/engine/DolbyVisionRoute;
+	public static fun values ()[Lcom/edde746/mpv/engine/DolbyVisionRoute;
+}
+
+public final class com/edde746/mpv/engine/DolbyVisionRoute$Companion {
+	public final fun of (Ljava/lang/String;)Lcom/edde746/mpv/engine/DolbyVisionRoute;
+}
+
+public final class com/edde746/mpv/engine/DolbyVisionStats {
+	public fun <init> ()V
+	public fun <init> (Ljava/lang/Integer;Lcom/edde746/mpv/engine/DolbyVisionRoute;)V
+	public synthetic fun <init> (Ljava/lang/Integer;Lcom/edde746/mpv/engine/DolbyVisionRoute;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/Integer;
+	public final fun component2 ()Lcom/edde746/mpv/engine/DolbyVisionRoute;
+	public final fun copy (Ljava/lang/Integer;Lcom/edde746/mpv/engine/DolbyVisionRoute;)Lcom/edde746/mpv/engine/DolbyVisionStats;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/DolbyVisionStats;Ljava/lang/Integer;Lcom/edde746/mpv/engine/DolbyVisionRoute;ILjava/lang/Object;)Lcom/edde746/mpv/engine/DolbyVisionStats;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getRoute ()Lcom/edde746/mpv/engine/DolbyVisionRoute;
+	public final fun getSourceProfile ()Ljava/lang/Integer;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/Downmix {
+	public static final field Companion Lcom/edde746/mpv/engine/Downmix$Companion;
+	public static final field MAX_CENTER_BOOST_DB I
+	public fun <init> ()V
+	public fun <init> (IZ)V
+	public synthetic fun <init> (IZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()I
+	public final fun component2 ()Z
+	public final fun copy (IZ)Lcom/edde746/mpv/engine/Downmix;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/Downmix;IZILjava/lang/Object;)Lcom/edde746/mpv/engine/Downmix;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCenterBoostDb ()I
+	public final fun getNormalize ()Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/Downmix$Companion {
+}
+
+public final class com/edde746/mpv/engine/DynamicRange : java/lang/Enum {
+	public static final field DOLBY_VISION Lcom/edde746/mpv/engine/DynamicRange;
+	public static final field HDR10 Lcom/edde746/mpv/engine/DynamicRange;
+	public static final field HLG Lcom/edde746/mpv/engine/DynamicRange;
+	public static final field SDR Lcom/edde746/mpv/engine/DynamicRange;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/edde746/mpv/engine/DynamicRange;
+	public static fun values ()[Lcom/edde746/mpv/engine/DynamicRange;
+}
+
+public final class com/edde746/mpv/engine/EngineError {
+	public fun <init> (Ljava/lang/String;Ljava/lang/Integer;Lcom/edde746/mpv/engine/EngineErrorKind;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/Integer;Lcom/edde746/mpv/engine/EngineErrorKind;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/Integer;
+	public final fun component3 ()Lcom/edde746/mpv/engine/EngineErrorKind;
+	public final fun copy (Ljava/lang/String;Ljava/lang/Integer;Lcom/edde746/mpv/engine/EngineErrorKind;)Lcom/edde746/mpv/engine/EngineError;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/EngineError;Ljava/lang/String;Ljava/lang/Integer;Lcom/edde746/mpv/engine/EngineErrorKind;ILjava/lang/Object;)Lcom/edde746/mpv/engine/EngineError;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getHttpStatus ()Ljava/lang/Integer;
+	public final fun getKind ()Lcom/edde746/mpv/engine/EngineErrorKind;
+	public final fun getMessage ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/EngineErrorKind : java/lang/Enum {
+	public static final field AUDIO_OUTPUT Lcom/edde746/mpv/engine/EngineErrorKind;
+	public static final field CUT_SHORT Lcom/edde746/mpv/engine/EngineErrorKind;
+	public static final field DECODE Lcom/edde746/mpv/engine/EngineErrorKind;
+	public static final field FORMAT Lcom/edde746/mpv/engine/EngineErrorKind;
+	public static final field OPEN Lcom/edde746/mpv/engine/EngineErrorKind;
+	public static final field OTHER Lcom/edde746/mpv/engine/EngineErrorKind;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/edde746/mpv/engine/EngineErrorKind;
+	public static fun values ()[Lcom/edde746/mpv/engine/EngineErrorKind;
+}
+
+public final class com/edde746/mpv/engine/EngineFeatures {
+	public fun <init> ()V
+	public fun <init> (ZZZ)V
+	public synthetic fun <init> (ZZZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Z
+	public final fun component2 ()Z
+	public final fun component3 ()Z
+	public final fun copy (ZZZ)Lcom/edde746/mpv/engine/EngineFeatures;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/EngineFeatures;ZZZILjava/lang/Object;)Lcom/edde746/mpv/engine/EngineFeatures;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAudioDevices ()Z
+	public final fun getDolbyVisionConversion ()Z
+	public final fun getHdrControl ()Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/EngineLog {
+	public fun <init> ()V
+	public fun <init> (Lcom/edde746/mpv/engine/EngineLogger;Lkotlin/jvm/functions/Function1;)V
+	public synthetic fun <init> (Lcom/edde746/mpv/engine/EngineLogger;Lkotlin/jvm/functions/Function1;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun d (Ljava/lang/String;Ljava/lang/Throwable;Lkotlin/jvm/functions/Function0;)V
+	public static synthetic fun d$default (Lcom/edde746/mpv/engine/EngineLog;Ljava/lang/String;Ljava/lang/Throwable;Lkotlin/jvm/functions/Function0;ILjava/lang/Object;)V
+	public final fun e (Ljava/lang/String;Ljava/lang/Throwable;Lkotlin/jvm/functions/Function0;)V
+	public static synthetic fun e$default (Lcom/edde746/mpv/engine/EngineLog;Ljava/lang/String;Ljava/lang/Throwable;Lkotlin/jvm/functions/Function0;ILjava/lang/Object;)V
+	public final fun i (Ljava/lang/String;Ljava/lang/Throwable;Lkotlin/jvm/functions/Function0;)V
+	public static synthetic fun i$default (Lcom/edde746/mpv/engine/EngineLog;Ljava/lang/String;Ljava/lang/Throwable;Lkotlin/jvm/functions/Function0;ILjava/lang/Object;)V
+	public final fun log (Lcom/edde746/mpv/engine/EngineLogger$Level;Ljava/lang/String;Ljava/lang/Throwable;Lkotlin/jvm/functions/Function0;)V
+	public final fun redact (Ljava/lang/String;)Ljava/lang/String;
+	public final fun w (Ljava/lang/String;Ljava/lang/Throwable;Lkotlin/jvm/functions/Function0;)V
+	public static synthetic fun w$default (Lcom/edde746/mpv/engine/EngineLog;Ljava/lang/String;Ljava/lang/Throwable;Lkotlin/jvm/functions/Function0;ILjava/lang/Object;)V
+}
+
+public abstract interface class com/edde746/mpv/engine/EngineLogger {
+	public static final field Companion Lcom/edde746/mpv/engine/EngineLogger$Companion;
+	public abstract fun log (Lcom/edde746/mpv/engine/EngineLogger$Level;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)V
+}
+
+public final class com/edde746/mpv/engine/EngineLogger$Companion {
+	public final fun getPLATFORM ()Lcom/edde746/mpv/engine/EngineLogger;
+}
+
+public final class com/edde746/mpv/engine/EngineLogger$Level : java/lang/Enum {
+	public static final field DEBUG Lcom/edde746/mpv/engine/EngineLogger$Level;
+	public static final field ERROR Lcom/edde746/mpv/engine/EngineLogger$Level;
+	public static final field INFO Lcom/edde746/mpv/engine/EngineLogger$Level;
+	public static final field WARN Lcom/edde746/mpv/engine/EngineLogger$Level;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/edde746/mpv/engine/EngineLogger$Level;
+	public static fun values ()[Lcom/edde746/mpv/engine/EngineLogger$Level;
+}
+
+public final class com/edde746/mpv/engine/EngineState {
+	public fun <init> ()V
+	public fun <init> (JDDZZLjava/lang/Double;Ljava/lang/Double;Ljava/lang/Long;Ljava/util/List;ZZLcom/edde746/mpv/engine/EngineError;DDDDZLcom/edde746/mpv/engine/VideoInfo;Lcom/edde746/mpv/engine/DynamicRange;Lcom/edde746/mpv/engine/AudioInfo;Ljava/lang/String;Ljava/util/List;Ljava/util/List;Ljava/lang/String;ZIZLcom/edde746/mpv/engine/PlaybackStats;Ljava/lang/Integer;Lcom/edde746/mpv/engine/AudioRendering;ZLjava/lang/Long;Ljava/lang/String;)V
+	public synthetic fun <init> (JDDZZLjava/lang/Double;Ljava/lang/Double;Ljava/lang/Long;Ljava/util/List;ZZLcom/edde746/mpv/engine/EngineError;DDDDZLcom/edde746/mpv/engine/VideoInfo;Lcom/edde746/mpv/engine/DynamicRange;Lcom/edde746/mpv/engine/AudioInfo;Ljava/lang/String;Ljava/util/List;Ljava/util/List;Ljava/lang/String;ZIZLcom/edde746/mpv/engine/PlaybackStats;Ljava/lang/Integer;Lcom/edde746/mpv/engine/AudioRendering;ZLjava/lang/Long;Ljava/lang/String;IILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()J
+	public final fun component10 ()Z
+	public final fun component11 ()Z
+	public final fun component12 ()Lcom/edde746/mpv/engine/EngineError;
+	public final fun component13 ()D
+	public final fun component14 ()D
+	public final fun component15 ()D
+	public final fun component16 ()D
+	public final fun component17 ()Z
+	public final fun component18 ()Lcom/edde746/mpv/engine/VideoInfo;
+	public final fun component19 ()Lcom/edde746/mpv/engine/DynamicRange;
+	public final fun component2 ()D
+	public final fun component20 ()Lcom/edde746/mpv/engine/AudioInfo;
+	public final fun component21 ()Ljava/lang/String;
+	public final fun component22 ()Ljava/util/List;
+	public final fun component23 ()Ljava/util/List;
+	public final fun component24 ()Ljava/lang/String;
+	public final fun component25 ()Z
+	public final fun component26 ()I
+	public final fun component27 ()Z
+	public final fun component28 ()Lcom/edde746/mpv/engine/PlaybackStats;
+	public final fun component29 ()Ljava/lang/Integer;
+	public final fun component3 ()D
+	public final fun component30 ()Lcom/edde746/mpv/engine/AudioRendering;
+	public final fun component31 ()Z
+	public final fun component32 ()Ljava/lang/Long;
+	public final fun component33 ()Ljava/lang/String;
+	public final fun component4 ()Z
+	public final fun component5 ()Z
+	public final fun component6 ()Ljava/lang/Double;
+	public final fun component7 ()Ljava/lang/Double;
+	public final fun component8 ()Ljava/lang/Long;
+	public final fun component9 ()Ljava/util/List;
+	public final fun copy (JDDZZLjava/lang/Double;Ljava/lang/Double;Ljava/lang/Long;Ljava/util/List;ZZLcom/edde746/mpv/engine/EngineError;DDDDZLcom/edde746/mpv/engine/VideoInfo;Lcom/edde746/mpv/engine/DynamicRange;Lcom/edde746/mpv/engine/AudioInfo;Ljava/lang/String;Ljava/util/List;Ljava/util/List;Ljava/lang/String;ZIZLcom/edde746/mpv/engine/PlaybackStats;Ljava/lang/Integer;Lcom/edde746/mpv/engine/AudioRendering;ZLjava/lang/Long;Ljava/lang/String;)Lcom/edde746/mpv/engine/EngineState;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/EngineState;JDDZZLjava/lang/Double;Ljava/lang/Double;Ljava/lang/Long;Ljava/util/List;ZZLcom/edde746/mpv/engine/EngineError;DDDDZLcom/edde746/mpv/engine/VideoInfo;Lcom/edde746/mpv/engine/DynamicRange;Lcom/edde746/mpv/engine/AudioInfo;Ljava/lang/String;Ljava/util/List;Ljava/util/List;Ljava/lang/String;ZIZLcom/edde746/mpv/engine/PlaybackStats;Ljava/lang/Integer;Lcom/edde746/mpv/engine/AudioRendering;ZLjava/lang/Long;Ljava/lang/String;IILjava/lang/Object;)Lcom/edde746/mpv/engine/EngineState;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAudio ()Lcom/edde746/mpv/engine/AudioInfo;
+	public final fun getAudioDelaySeconds ()D
+	public final fun getAudioDevice ()Ljava/lang/String;
+	public final fun getAudioDevices ()Ljava/util/List;
+	public final fun getAudioPassthrough ()Z
+	public final fun getAudioRendering ()Lcom/edde746/mpv/engine/AudioRendering;
+	public final fun getBuffering ()Z
+	public final fun getCacheEndSeconds ()Ljava/lang/Double;
+	public final fun getCacheStartSeconds ()Ljava/lang/Double;
+	public final fun getChapters ()Ljava/util/List;
+	public final fun getDurationSeconds ()D
+	public final fun getEof ()Z
+	public final fun getError ()Lcom/edde746/mpv/engine/EngineError;
+	public final fun getFileFormat ()Ljava/lang/String;
+	public final fun getFileSizeBytes ()Ljava/lang/Long;
+	public final fun getHttpErrorStatus ()Ljava/lang/Integer;
+	public final fun getHwdec ()Ljava/lang/String;
+	public final fun getInputBytes ()Ljava/lang/Long;
+	public final fun getLoadId ()J
+	public final fun getLoaded ()Z
+	public final fun getMuted ()Z
+	public final fun getOutputDynamicRange ()Lcom/edde746/mpv/engine/DynamicRange;
+	public final fun getPaused ()Z
+	public final fun getPlaybackRestarts ()I
+	public final fun getPositionSeconds ()D
+	public final fun getSeekable ()Z
+	public final fun getSpeed ()D
+	public final fun getStats ()Lcom/edde746/mpv/engine/PlaybackStats;
+	public final fun getSubtitleDelaySeconds ()D
+	public final fun getTracks ()Ljava/util/List;
+	public final fun getTransportFault ()Z
+	public final fun getVideo ()Lcom/edde746/mpv/engine/VideoInfo;
+	public final fun getVolume ()D
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/FontFace {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;)Lcom/edde746/mpv/engine/FontFace;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/FontFace;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lcom/edde746/mpv/engine/FontFace;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getFamily ()Ljava/lang/String;
+	public final fun getFullName ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/FontFaces {
+	public static final field INSTANCE Lcom/edde746/mpv/engine/FontFaces;
+	public final fun drawable (Ljava/util/Set;)Z
+	public final fun read (Lkotlin/jvm/functions/Function2;)Ljava/util/List;
+	public final fun read ([B)Ljava/util/List;
+}
+
+public final class com/edde746/mpv/engine/HardwareDecoder : java/lang/Enum {
+	public static final field ANDROID Lcom/edde746/mpv/engine/HardwareDecoder;
+	public static final field APPLE Lcom/edde746/mpv/engine/HardwareDecoder;
+	public static final field APPLE_SIMULATOR Lcom/edde746/mpv/engine/HardwareDecoder;
+	public static final field LINUX Lcom/edde746/mpv/engine/HardwareDecoder;
+	public static final field LINUX_EGL Lcom/edde746/mpv/engine/HardwareDecoder;
+	public static final field WINDOWS Lcom/edde746/mpv/engine/HardwareDecoder;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getHwdec ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Lcom/edde746/mpv/engine/HardwareDecoder;
+	public static fun values ()[Lcom/edde746/mpv/engine/HardwareDecoder;
+}
+
+public final class com/edde746/mpv/engine/ImportedSubtitleFont {
+	public fun <init> (Ljava/lang/String;Lcom/edde746/mpv/engine/FontFace;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Lcom/edde746/mpv/engine/FontFace;
+	public final fun copy (Ljava/lang/String;Lcom/edde746/mpv/engine/FontFace;)Lcom/edde746/mpv/engine/ImportedSubtitleFont;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/ImportedSubtitleFont;Ljava/lang/String;Lcom/edde746/mpv/engine/FontFace;ILjava/lang/Object;)Lcom/edde746/mpv/engine/ImportedSubtitleFont;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getFace ()Lcom/edde746/mpv/engine/FontFace;
+	public final fun getFileName ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/ImportedSubtitleFonts {
+	public fun <init> (Ljava/lang/String;)V
+	public final fun getDirectory ()Ljava/lang/String;
+	public final fun import ([BLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun list (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun remove (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class com/edde746/mpv/engine/LoadRequest {
+	public fun <init> (Ljava/lang/String;Lcom/edde746/mpv/engine/PlaybackOptions;Ljava/lang/String;Ljava/util/Map;DLjava/lang/String;Ljava/lang/Integer;ZLcom/edde746/mpv/engine/ServerStream;)V
+	public synthetic fun <init> (Ljava/lang/String;Lcom/edde746/mpv/engine/PlaybackOptions;Ljava/lang/String;Ljava/util/Map;DLjava/lang/String;Ljava/lang/Integer;ZLcom/edde746/mpv/engine/ServerStream;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Lcom/edde746/mpv/engine/PlaybackOptions;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/util/Map;
+	public final fun component5 ()D
+	public final fun component6 ()Ljava/lang/String;
+	public final fun component7 ()Ljava/lang/Integer;
+	public final fun component8 ()Z
+	public final fun component9 ()Lcom/edde746/mpv/engine/ServerStream;
+	public final fun copy (Ljava/lang/String;Lcom/edde746/mpv/engine/PlaybackOptions;Ljava/lang/String;Ljava/util/Map;DLjava/lang/String;Ljava/lang/Integer;ZLcom/edde746/mpv/engine/ServerStream;)Lcom/edde746/mpv/engine/LoadRequest;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/LoadRequest;Ljava/lang/String;Lcom/edde746/mpv/engine/PlaybackOptions;Ljava/lang/String;Ljava/util/Map;DLjava/lang/String;Ljava/lang/Integer;ZLcom/edde746/mpv/engine/ServerStream;ILjava/lang/Object;)Lcom/edde746/mpv/engine/LoadRequest;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDemuxerFormat ()Ljava/lang/String;
+	public final fun getHeaders ()Ljava/util/Map;
+	public final fun getLive ()Z
+	public final fun getLiveStartIndex ()Ljava/lang/Integer;
+	public final fun getOptions ()Lcom/edde746/mpv/engine/PlaybackOptions;
+	public final fun getServer ()Lcom/edde746/mpv/engine/ServerStream;
+	public final fun getStartSeconds ()D
+	public final fun getTitle ()Ljava/lang/String;
+	public final fun getUrl ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/MpvAmbientLighting {
+	public fun <init> (Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;Lcom/edde746/mpv/engine/EngineLog;)V
+	public synthetic fun <init> (Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;Lcom/edde746/mpv/engine/EngineLog;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun afterShadersRebuilt ()V
+	public final fun onVideoParams (Ljava/lang/Double;)V
+	public final fun set (Ljava/lang/String;)V
+}
+
+public abstract interface class com/edde746/mpv/engine/MpvAudioCore {
+	public abstract fun command (Ljava/util/List;Lkotlin/jvm/functions/Function1;)V
+	public abstract fun destroy ()V
+	public abstract fun getProperty (Ljava/lang/String;Lkotlin/jvm/functions/Function2;)V
+	public abstract fun setLogLevel (Ljava/lang/String;)V
+	public abstract fun setProperty (Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/functions/Function1;)V
+	public abstract fun start (Ljava/util/Map;Ljava/util/List;Lcom/edde746/mpv/engine/MpvAudioCoreListener;)Ljava/lang/String;
+}
+
+public abstract interface class com/edde746/mpv/engine/MpvAudioCoreListener {
+	public abstract fun onEndFile (Ljava/lang/String;)V
+	public abstract fun onFileLoaded ()V
+	public abstract fun onProperty (Ljava/lang/String;Ljava/lang/String;)V
+}
+
+public final class com/edde746/mpv/engine/MpvAudioPlayer : com/edde746/mpv/engine/AudioPlayer {
+	public static final field Companion Lcom/edde746/mpv/engine/MpvAudioPlayer$Companion;
+	public fun <init> (Lcom/edde746/mpv/engine/MpvAudioCore;Ljava/util/Map;Ljava/util/List;Lcom/edde746/mpv/engine/ContentFds;Lcom/edde746/mpv/engine/EngineLog;)V
+	public synthetic fun <init> (Lcom/edde746/mpv/engine/MpvAudioCore;Ljava/util/Map;Ljava/util/List;Lcom/edde746/mpv/engine/ContentFds;Lcom/edde746/mpv/engine/EngineLog;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun dispose (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun getDisposed ()Z
+	public fun getEvents ()Lkotlinx/coroutines/flow/Flow;
+	public fun getOutgoingSourcePosition-FghU774 ()Lkotlin/time/Duration;
+	public fun getState ()Lcom/edde746/mpv/engine/AudioPlayerState;
+	public fun open (Lcom/edde746/mpv/engine/AudioMedia;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun pause (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun play (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun seek-VtjQ1oo (JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun setAudioDevice (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun setAudioPassthrough (ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun setNext (Lcom/edde746/mpv/engine/AudioMedia;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun setVerboseLogging (ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun setVolume (DLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun stop (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class com/edde746/mpv/engine/MpvAudioPlayer$Companion {
+	public final fun getOBSERVED ()Ljava/util/List;
+	public final fun getOPTIONS ()Ljava/util/Map;
+}
+
+public final class com/edde746/mpv/engine/MpvLifecycle {
+	public static final field Companion Lcom/edde746/mpv/engine/MpvLifecycle$Companion;
+	public static final field POSITION_STEP D
+	public fun <init> ()V
+	public fun <init> (Lcom/edde746/mpv/engine/EngineLog;)V
+	public synthetic fun <init> (Lcom/edde746/mpv/engine/EngineLog;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun audioRendering (Lcom/edde746/mpv/engine/AudioRendering;)V
+	public final fun double (Ljava/lang/String;D)V
+	public final fun endFile (IILjava/lang/String;)V
+	public final fun endHold (Z)V
+	public final fun fail (Lcom/edde746/mpv/engine/EngineError;)V
+	public final fun fileLoaded ()V
+	public final fun flag (Ljava/lang/String;Z)V
+	public final fun getHeld ()Z
+	public final fun getState ()Lcom/edde746/mpv/engine/EngineState;
+	public final fun getTransfer ()Ljava/lang/String;
+	public final fun getVideoTracks ()Ljava/util/List;
+	public final fun hold (Z)V
+	public final fun isFileLoaded ()Z
+	public final fun keepOutgoing ()V
+	public final fun load (J)V
+	public final fun logLine (Ljava/lang/String;ZLjava/lang/String;Z)V
+	public static synthetic fun logLine$default (Lcom/edde746/mpv/engine/MpvLifecycle;Ljava/lang/String;ZLjava/lang/String;ZILjava/lang/Object;)V
+	public final fun nextLoadId ()J
+	public final fun outputRange (Lcom/edde746/mpv/engine/DynamicRange;)V
+	public final fun playbackRestart ()Z
+	public final fun publishable ()Lcom/edde746/mpv/engine/EngineState;
+	public final fun republish ()V
+	public final fun seekInPlace ()V
+	public final fun startFile ()V
+	public final fun stats (Lcom/edde746/mpv/engine/PlaybackStats;)V
+	public final fun text (Ljava/lang/String;Ljava/lang/String;)V
+	public final fun unavailable (Ljava/lang/String;)V
+}
+
+public final class com/edde746/mpv/engine/MpvLifecycle$Companion {
+	public final fun getAUDIO_DEVICE_TEXTS ()Ljava/util/List;
+	public final fun getDOUBLES ()Ljava/util/List;
+	public final fun getFLAGS ()Ljava/util/List;
+	public final fun getTEXTS ()Ljava/util/List;
+}
+
+public final class com/edde746/mpv/engine/MpvLoad {
+	public static final field DEFAULT_STREAM_BUFFER_BYTES J
+	public static final field INSTANCE Lcom/edde746/mpv/engine/MpvLoad;
+	public static final field LIVE_JOIN_SEGMENTS I
+	public static final field MAX_STREAM_BUFFER_BYTES J
+	public static final field MIN_STREAM_BUFFER_BYTES J
+	public final fun decodingOptions (Lcom/edde746/mpv/engine/PlaybackOptions;Z)Ljava/util/Map;
+	public final fun demuxerHysteresisSecs (Ljava/lang/String;Ljava/util/List;Z)Ljava/lang/String;
+	public final fun fileProperties (Lcom/edde746/mpv/engine/LoadRequest;JLjava/util/List;Z)Ljava/util/Map;
+	public static synthetic fun fileProperties$default (Lcom/edde746/mpv/engine/MpvLoad;Lcom/edde746/mpv/engine/LoadRequest;JLjava/util/List;ZILjava/lang/Object;)Ljava/util/Map;
+	public final fun getANDROID_UNCACHED_ROOTS ()Ljava/util/List;
+	public final fun getIOS_UNCACHED_ROOTS ()Ljava/util/List;
+	public final fun hdrSurfaceOptions (Ljava/lang/String;ZZ)Ljava/util/Map;
+	public final fun headerFields (Ljava/util/Map;)Ljava/lang/String;
+	public final fun refusalFailsLoad (Ljava/lang/String;)Z
+	public final fun streamBufferBytes (Ljava/lang/String;Ljava/lang/Integer;J)Ljava/lang/Long;
+	public static synthetic fun streamBufferBytes$default (Lcom/edde746/mpv/engine/MpvLoad;Ljava/lang/String;Ljava/lang/Integer;JILjava/lang/Object;)Ljava/lang/Long;
+}
+
+public final class com/edde746/mpv/engine/MpvOptionsKt {
+	public static final field MPV_DESKTOP_SCREENSHOT_DIRECTORY Ljava/lang/String;
+	public static final field MPV_STATS_INTERVAL_MS J
+	public static final field MPV_VOLUME_MAX D
+	public static final fun getCOMMON_MPV_OPTIONS ()Ljava/util/Map;
+}
+
+public abstract interface class com/edde746/mpv/engine/MpvPropertyWriter {
+	public abstract fun write (Ljava/lang/String;Ljava/lang/String;)V
+}
+
+public final class com/edde746/mpv/engine/MpvRedactor {
+	public static final field INSTANCE Lcom/edde746/mpv/engine/MpvRedactor;
+	public static final field MARK Ljava/lang/String;
+	public final fun redact (Ljava/lang/String;)Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/MpvShaderList {
+	public fun <init> (Lkotlin/jvm/functions/Function1;)V
+	public final fun set (Ljava/util/List;)V
+}
+
+public final class com/edde746/mpv/engine/MpvState {
+	public static final field INSTANCE Lcom/edde746/mpv/engine/MpvState;
+	public static final field IVTC_RATE_FACTOR D
+	public final fun androidOutputRange (Ljava/lang/String;Ljava/lang/String;ZLjava/util/Set;ZZ)Lcom/edde746/mpv/engine/DynamicRange;
+	public final fun audioPassthrough (Ljava/lang/String;)Z
+	public final fun displayAspect (Ljava/lang/String;)Ljava/lang/Double;
+	public final fun errorKind (I)Lcom/edde746/mpv/engine/EngineErrorKind;
+	public final fun getSTATS_NUMBER_PROPERTIES ()Ljava/util/List;
+	public final fun getSTATS_TEXT_PROPERTIES ()Ljava/util/List;
+	public final fun httpStatus (Ljava/lang/String;)Ljava/lang/Integer;
+	public final fun osdDimensions (Ljava/lang/String;)Lcom/edde746/mpv/engine/MpvState$OsdDimensions;
+	public final fun outputRange (Ljava/lang/String;)Lcom/edde746/mpv/engine/DynamicRange;
+	public final fun passthroughFormat (Ljava/lang/String;)Ljava/lang/String;
+	public final fun presentedRateFactor (Ljava/lang/Double;Ljava/lang/Double;ZZ)D
+	public final fun presentsFields (Ljava/lang/Double;Ljava/lang/Double;Z)Z
+	public final fun standardRate (Ljava/lang/Double;)Ljava/lang/Double;
+	public final fun stats (Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lcom/edde746/mpv/engine/MpvState$DisplayMode;Lcom/edde746/mpv/engine/AudioRendering;)Lcom/edde746/mpv/engine/PlaybackStats;
+	public static synthetic fun stats$default (Lcom/edde746/mpv/engine/MpvState;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lcom/edde746/mpv/engine/MpvState$DisplayMode;Lcom/edde746/mpv/engine/AudioRendering;ILjava/lang/Object;)Lcom/edde746/mpv/engine/PlaybackStats;
+	public final fun subtitleFrame (Ljava/lang/String;)Lcom/edde746/mpv/engine/SubtitleFrame;
+	public final fun surfaceAspect (Ljava/lang/String;)Ljava/lang/Double;
+	public final fun videoCache (Ljava/lang/String;)Lcom/edde746/mpv/engine/MpvState$VideoCache;
+	public final fun videoTracks (Ljava/lang/String;)Ljava/util/List;
+}
+
+public final class com/edde746/mpv/engine/MpvState$DisplayMode {
+	public fun <init> (Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Double;)V
+	public final fun component1 ()Ljava/lang/Integer;
+	public final fun component2 ()Ljava/lang/Integer;
+	public final fun component3 ()Ljava/lang/Double;
+	public final fun copy (Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Double;)Lcom/edde746/mpv/engine/MpvState$DisplayMode;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/MpvState$DisplayMode;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Double;ILjava/lang/Object;)Lcom/edde746/mpv/engine/MpvState$DisplayMode;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getHeight ()Ljava/lang/Integer;
+	public final fun getRefreshRate ()Ljava/lang/Double;
+	public final fun getWidth ()Ljava/lang/Integer;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/MpvState$OsdDimensions {
+	public fun <init> (DDDDDD)V
+	public final fun component1 ()D
+	public final fun component2 ()D
+	public final fun component3 ()D
+	public final fun component4 ()D
+	public final fun component5 ()D
+	public final fun component6 ()D
+	public final fun copy (DDDDDD)Lcom/edde746/mpv/engine/MpvState$OsdDimensions;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/MpvState$OsdDimensions;DDDDDDILjava/lang/Object;)Lcom/edde746/mpv/engine/MpvState$OsdDimensions;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBottom ()D
+	public final fun getHeight ()D
+	public final fun getLeft ()D
+	public final fun getRight ()D
+	public final fun getTop ()D
+	public final fun getWidth ()D
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/MpvState$VideoCache {
+	public fun <init> (DLjava/lang/Double;)V
+	public final fun component1 ()D
+	public final fun component2 ()Ljava/lang/Double;
+	public final fun copy (DLjava/lang/Double;)Lcom/edde746/mpv/engine/MpvState$VideoCache;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/MpvState$VideoCache;DLjava/lang/Double;ILjava/lang/Object;)Lcom/edde746/mpv/engine/MpvState$VideoCache;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getReaderPts ()Ljava/lang/Double;
+	public final fun getSeconds ()D
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/MpvState$VideoTrack {
+	public fun <init> (JZLjava/lang/String;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Double;Ljava/lang/Integer;Ljava/lang/Integer;)V
+	public synthetic fun <init> (JZLjava/lang/String;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Double;Ljava/lang/Integer;Ljava/lang/Integer;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()J
+	public final fun component2 ()Z
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Ljava/lang/Integer;
+	public final fun component6 ()Ljava/lang/Integer;
+	public final fun component7 ()Ljava/lang/Double;
+	public final fun component8 ()Ljava/lang/Integer;
+	public final fun component9 ()Ljava/lang/Integer;
+	public final fun copy (JZLjava/lang/String;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Double;Ljava/lang/Integer;Ljava/lang/Integer;)Lcom/edde746/mpv/engine/MpvState$VideoTrack;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/MpvState$VideoTrack;JZLjava/lang/String;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Double;Ljava/lang/Integer;Ljava/lang/Integer;ILjava/lang/Object;)Lcom/edde746/mpv/engine/MpvState$VideoTrack;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCodec ()Ljava/lang/String;
+	public final fun getCodecProfile ()Ljava/lang/String;
+	public final fun getDoviLevel ()Ljava/lang/Integer;
+	public final fun getDoviProfile ()Ljava/lang/Integer;
+	public final fun getFps ()Ljava/lang/Double;
+	public final fun getHeight ()Ljava/lang/Integer;
+	public final fun getId ()J
+	public final fun getSelected ()Z
+	public final fun getWidth ()Ljava/lang/Integer;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/MpvUserConfig {
+	public static final field Companion Lcom/edde746/mpv/engine/MpvUserConfig$Companion;
+	public static final field DECODER_OPTIONS Ljava/lang/String;
+	public final fun appWrites (Ljava/lang/String;)Z
+	public final fun decoderOptions (Ljava/lang/String;)Ljava/lang/String;
+	public final fun get (Ljava/lang/String;)Ljava/lang/String;
+	public final fun getKeys ()Ljava/util/Set;
+	public final fun getOptions ()Ljava/util/List;
+	public final fun yielding (Ljava/util/Map;)Ljava/util/Map;
+}
+
+public final class com/edde746/mpv/engine/MpvUserConfig$Companion {
+	public final fun getEMPTY ()Lcom/edde746/mpv/engine/MpvUserConfig;
+	public final fun getFILE_OWNED ()Ljava/util/Set;
+	public final fun of (Ljava/lang/String;Ljava/util/Map;Lcom/edde746/mpv/engine/EngineLog;)Lcom/edde746/mpv/engine/MpvUserConfig;
+	public static synthetic fun of$default (Lcom/edde746/mpv/engine/MpvUserConfig$Companion;Ljava/lang/String;Ljava/util/Map;Lcom/edde746/mpv/engine/EngineLog;ILjava/lang/Object;)Lcom/edde746/mpv/engine/MpvUserConfig;
+}
+
+public final class com/edde746/mpv/engine/NotAFontException : java/lang/Exception {
+	public fun <init> ()V
+}
+
+public final class com/edde746/mpv/engine/OpenFailureCause : java/lang/Enum {
+	public static final field AUDIO_OUTPUT Lcom/edde746/mpv/engine/OpenFailureCause;
+	public static final field STREAM_INIT Lcom/edde746/mpv/engine/OpenFailureCause;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/edde746/mpv/engine/OpenFailureCause;
+	public static fun values ()[Lcom/edde746/mpv/engine/OpenFailureCause;
+}
+
+public final class com/edde746/mpv/engine/OpenFailureLog {
+	public static final field INSTANCE Lcom/edde746/mpv/engine/OpenFailureLog;
+	public final fun cause (ZLjava/lang/String;Ljava/lang/String;)Lcom/edde746/mpv/engine/OpenFailureCause;
+	public final fun isTransportFault (ZLjava/lang/String;Ljava/lang/String;)Z
+}
+
+public final class com/edde746/mpv/engine/PlaybackOptions {
+	public static final field Companion Lcom/edde746/mpv/engine/PlaybackOptions$Companion;
+	public static final field DEFAULT_CACHE_MEGABYTES I
+	public static final field SOFTWARE Ljava/lang/String;
+	public fun <init> (Ljava/lang/String;JJZLcom/edde746/mpv/engine/DeinterlaceMode;)V
+	public synthetic fun <init> (Ljava/lang/String;JJZLcom/edde746/mpv/engine/DeinterlaceMode;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()J
+	public final fun component3 ()J
+	public final fun component4 ()Z
+	public final fun component5 ()Lcom/edde746/mpv/engine/DeinterlaceMode;
+	public final fun copy (Ljava/lang/String;JJZLcom/edde746/mpv/engine/DeinterlaceMode;)Lcom/edde746/mpv/engine/PlaybackOptions;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/PlaybackOptions;Ljava/lang/String;JJZLcom/edde746/mpv/engine/DeinterlaceMode;ILjava/lang/Object;)Lcom/edde746/mpv/engine/PlaybackOptions;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCacheAutomatic ()Z
+	public final fun getDeinterlace ()Lcom/edde746/mpv/engine/DeinterlaceMode;
+	public final fun getDemuxerMaxBackBytes ()J
+	public final fun getDemuxerMaxBytes ()J
+	public final fun getHwdec ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/PlaybackOptions$Companion {
+	public final fun of (ZLjava/lang/Integer;Lcom/edde746/mpv/engine/HardwareDecoder;Lcom/edde746/mpv/engine/DeinterlaceMode;)Lcom/edde746/mpv/engine/PlaybackOptions;
+	public static synthetic fun of$default (Lcom/edde746/mpv/engine/PlaybackOptions$Companion;ZLjava/lang/Integer;Lcom/edde746/mpv/engine/HardwareDecoder;Lcom/edde746/mpv/engine/DeinterlaceMode;ILjava/lang/Object;)Lcom/edde746/mpv/engine/PlaybackOptions;
+}
+
+public final class com/edde746/mpv/engine/PlaybackStats {
+	public fun <init> ()V
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Double;Ljava/lang/Double;Ljava/lang/Double;Ljava/lang/Double;Ljava/lang/Double;Ljava/lang/Double;Ljava/lang/Long;Ljava/lang/Long;Ljava/lang/Long;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Double;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcom/edde746/mpv/engine/AudioRendering;Ljava/lang/Long;Ljava/lang/Long;Ljava/lang/Integer;Ljava/lang/Double;Ljava/lang/String;Ljava/lang/Double;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Long;Ljava/lang/Long;Lcom/edde746/mpv/engine/DolbyVisionStats;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Double;Ljava/lang/Double;Ljava/lang/Double;Ljava/lang/Double;Ljava/lang/Double;Ljava/lang/Double;Ljava/lang/Long;Ljava/lang/Long;Ljava/lang/Long;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Double;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcom/edde746/mpv/engine/AudioRendering;Ljava/lang/Long;Ljava/lang/Long;Ljava/lang/Integer;Ljava/lang/Double;Ljava/lang/String;Ljava/lang/Double;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Long;Ljava/lang/Long;Lcom/edde746/mpv/engine/DolbyVisionStats;IILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component10 ()Ljava/lang/Double;
+	public final fun component11 ()Ljava/lang/Double;
+	public final fun component12 ()Ljava/lang/Double;
+	public final fun component13 ()Ljava/lang/Double;
+	public final fun component14 ()Ljava/lang/Double;
+	public final fun component15 ()Ljava/lang/Long;
+	public final fun component16 ()Ljava/lang/Long;
+	public final fun component17 ()Ljava/lang/Long;
+	public final fun component18 ()Ljava/lang/Integer;
+	public final fun component19 ()Ljava/lang/Integer;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component20 ()Ljava/lang/Double;
+	public final fun component21 ()Ljava/lang/String;
+	public final fun component22 ()Ljava/lang/String;
+	public final fun component23 ()Ljava/lang/String;
+	public final fun component24 ()Lcom/edde746/mpv/engine/AudioRendering;
+	public final fun component25 ()Ljava/lang/Long;
+	public final fun component26 ()Ljava/lang/Long;
+	public final fun component27 ()Ljava/lang/Integer;
+	public final fun component28 ()Ljava/lang/Double;
+	public final fun component29 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/Long;
+	public final fun component30 ()Ljava/lang/Double;
+	public final fun component31 ()Ljava/lang/Integer;
+	public final fun component32 ()Ljava/lang/Integer;
+	public final fun component33 ()Ljava/lang/Long;
+	public final fun component34 ()Ljava/lang/Long;
+	public final fun component35 ()Lcom/edde746/mpv/engine/DolbyVisionStats;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Ljava/lang/String;
+	public final fun component7 ()Ljava/lang/String;
+	public final fun component8 ()Ljava/lang/String;
+	public final fun component9 ()Ljava/lang/Double;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Double;Ljava/lang/Double;Ljava/lang/Double;Ljava/lang/Double;Ljava/lang/Double;Ljava/lang/Double;Ljava/lang/Long;Ljava/lang/Long;Ljava/lang/Long;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Double;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcom/edde746/mpv/engine/AudioRendering;Ljava/lang/Long;Ljava/lang/Long;Ljava/lang/Integer;Ljava/lang/Double;Ljava/lang/String;Ljava/lang/Double;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Long;Ljava/lang/Long;Lcom/edde746/mpv/engine/DolbyVisionStats;)Lcom/edde746/mpv/engine/PlaybackStats;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/PlaybackStats;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Double;Ljava/lang/Double;Ljava/lang/Double;Ljava/lang/Double;Ljava/lang/Double;Ljava/lang/Double;Ljava/lang/Long;Ljava/lang/Long;Ljava/lang/Long;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Double;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcom/edde746/mpv/engine/AudioRendering;Ljava/lang/Long;Ljava/lang/Long;Ljava/lang/Integer;Ljava/lang/Double;Ljava/lang/String;Ljava/lang/Double;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Long;Ljava/lang/Long;Lcom/edde746/mpv/engine/DolbyVisionStats;IILjava/lang/Object;)Lcom/edde746/mpv/engine/PlaybackStats;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAspectName ()Ljava/lang/String;
+	public final fun getAudioBitrate ()Ljava/lang/Double;
+	public final fun getAudioOutput ()Ljava/lang/String;
+	public final fun getAudioRendering ()Lcom/edde746/mpv/engine/AudioRendering;
+	public final fun getAvSyncChange ()Ljava/lang/Double;
+	public final fun getBufferingPercent ()Ljava/lang/Integer;
+	public final fun getCacheBytes ()Ljava/lang/Long;
+	public final fun getChannelLayout ()Ljava/lang/String;
+	public final fun getColorMatrix ()Ljava/lang/String;
+	public final fun getDecoderDroppedFrames ()Ljava/lang/Long;
+	public final fun getDelayedFrames ()Ljava/lang/Long;
+	public final fun getDemuxerMaxBackBytes ()Ljava/lang/Long;
+	public final fun getDemuxerMaxBytes ()Ljava/lang/Long;
+	public final fun getDisplayHeight ()Ljava/lang/Integer;
+	public final fun getDisplayRefreshRate ()Ljava/lang/Double;
+	public final fun getDisplayWidth ()Ljava/lang/Integer;
+	public final fun getDolbyVision ()Lcom/edde746/mpv/engine/DolbyVisionStats;
+	public final fun getDownloadBytesPerSecond ()Ljava/lang/Long;
+	public final fun getDroppedFrames ()Ljava/lang/Long;
+	public final fun getEstimatedFps ()Ljava/lang/Double;
+	public final fun getFileFormat ()Ljava/lang/String;
+	public final fun getFileName ()Ljava/lang/String;
+	public final fun getFileSizeBytes ()Ljava/lang/Long;
+	public final fun getHwPixelFormat ()Ljava/lang/String;
+	public final fun getMasteringMaxLuminance ()Ljava/lang/Double;
+	public final fun getMasteringMinLuminance ()Ljava/lang/Double;
+	public final fun getMaxCll ()Ljava/lang/Double;
+	public final fun getMaxFall ()Ljava/lang/Double;
+	public final fun getPassthroughFormat ()Ljava/lang/String;
+	public final fun getPixelFormat ()Ljava/lang/String;
+	public final fun getPrimaries ()Ljava/lang/String;
+	public final fun getSourceChannelCount ()Ljava/lang/Integer;
+	public final fun getSourceSampleRate ()Ljava/lang/Integer;
+	public final fun getTransfer ()Ljava/lang/String;
+	public final fun getVideoBitrate ()Ljava/lang/Double;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public abstract interface class com/edde746/mpv/engine/PlayerEngine {
+	public abstract fun addSubtitle (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+	public fun getFeatures ()Lcom/edde746/mpv/engine/EngineFeatures;
+	public abstract fun load (Lcom/edde746/mpv/engine/LoadRequest;)J
+	public abstract fun release ()V
+	public fun screenshot (Lkotlin/jvm/functions/Function1;)V
+	public abstract fun seek (DZ)V
+	public abstract fun selectSecondSubtitle (Ljava/lang/Long;)V
+	public abstract fun selectTrack (Lcom/edde746/mpv/engine/TrackKind;Ljava/lang/Long;)V
+	public fun setAmbientLighting (Ljava/lang/String;)V
+	public abstract fun setAudioChannels (Lcom/edde746/mpv/engine/AudioChannels;Lcom/edde746/mpv/engine/Downmix;)V
+	public static synthetic fun setAudioChannels$default (Lcom/edde746/mpv/engine/PlayerEngine;Lcom/edde746/mpv/engine/AudioChannels;Lcom/edde746/mpv/engine/Downmix;ILjava/lang/Object;)V
+	public abstract fun setAudioDelay (D)V
+	public abstract fun setAudioDevice (Ljava/lang/String;)V
+	public abstract fun setAudioNormalization (Z)V
+	public fun setDolbyVisionConversion (Lcom/edde746/mpv/engine/DolbyVisionConversion;)V
+	public fun setHdrOutput (ZLkotlin/jvm/functions/Function1;)V
+	public static synthetic fun setHdrOutput$default (Lcom/edde746/mpv/engine/PlayerEngine;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)V
+	public abstract fun setListener (Lcom/edde746/mpv/engine/PlayerEngineListener;)V
+	public abstract fun setMuted (Z)V
+	public abstract fun setPaused (Z)V
+	public abstract fun setShaders (Ljava/util/List;)V
+	public abstract fun setSpeed (D)V
+	public abstract fun setStatsWanted (Z)V
+	public abstract fun setSubtitleDelay (D)V
+	public abstract fun setSubtitleLift (D)V
+	public abstract fun setSubtitleStyle (Lcom/edde746/mpv/engine/SubtitleStyle;)V
+	public abstract fun setVideoLayout (Lcom/edde746/mpv/engine/VideoLayout;)V
+	public abstract fun setVolume (D)V
+	public abstract fun stop ()V
+	public fun subtitleSeek (Z)V
+}
+
+public final class com/edde746/mpv/engine/PlayerEngine$DefaultImpls {
+	public static fun getFeatures (Lcom/edde746/mpv/engine/PlayerEngine;)Lcom/edde746/mpv/engine/EngineFeatures;
+	public static fun screenshot (Lcom/edde746/mpv/engine/PlayerEngine;Lkotlin/jvm/functions/Function1;)V
+	public static fun setAmbientLighting (Lcom/edde746/mpv/engine/PlayerEngine;Ljava/lang/String;)V
+	public static synthetic fun setAudioChannels$default (Lcom/edde746/mpv/engine/PlayerEngine;Lcom/edde746/mpv/engine/AudioChannels;Lcom/edde746/mpv/engine/Downmix;ILjava/lang/Object;)V
+	public static fun setDolbyVisionConversion (Lcom/edde746/mpv/engine/PlayerEngine;Lcom/edde746/mpv/engine/DolbyVisionConversion;)V
+	public static fun setHdrOutput (Lcom/edde746/mpv/engine/PlayerEngine;ZLkotlin/jvm/functions/Function1;)V
+	public static synthetic fun setHdrOutput$default (Lcom/edde746/mpv/engine/PlayerEngine;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)V
+	public static fun subtitleSeek (Lcom/edde746/mpv/engine/PlayerEngine;Z)V
+}
+
+public abstract interface class com/edde746/mpv/engine/PlayerEngineListener {
+	public abstract fun onState (Lcom/edde746/mpv/engine/EngineState;)V
+}
+
+public final class com/edde746/mpv/engine/ServerStream {
+	public fun <init> (ZLjava/lang/String;Ljava/lang/Integer;Ljava/lang/Double;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/Integer;)V
+	public synthetic fun <init> (ZLjava/lang/String;Ljava/lang/Integer;Ljava/lang/Double;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/Integer;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Z
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/Integer;
+	public final fun component4 ()Ljava/lang/Double;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Ljava/lang/Integer;
+	public final fun component7 ()Ljava/lang/Integer;
+	public final fun copy (ZLjava/lang/String;Ljava/lang/Integer;Ljava/lang/Double;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/Integer;)Lcom/edde746/mpv/engine/ServerStream;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/ServerStream;ZLjava/lang/String;Ljava/lang/Integer;Ljava/lang/Double;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/Integer;ILjava/lang/Object;)Lcom/edde746/mpv/engine/ServerStream;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBitrateKbps ()Ljava/lang/Integer;
+	public final fun getColorTransfer ()Ljava/lang/String;
+	public final fun getContainer ()Ljava/lang/String;
+	public final fun getFrameRate ()Ljava/lang/Double;
+	public final fun getHeight ()Ljava/lang/Integer;
+	public final fun getTranscode ()Z
+	public final fun getWidth ()Ljava/lang/Integer;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/ShaderDirectories : com/edde746/mpv/engine/ShaderFiles {
+	public fun <init> (Lcom/edde746/mpv/engine/ShaderRenderer;Lcom/edde746/mpv/engine/BundledShaders;Ljava/lang/String;Ljava/lang/String;)V
+	public fun ambientLighting (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun delete (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun getRenderer ()Lcom/edde746/mpv/engine/ShaderRenderer;
+	public fun import (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun paths (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public abstract interface class com/edde746/mpv/engine/ShaderFile {
+}
+
+public final class com/edde746/mpv/engine/ShaderFile$Bundled : com/edde746/mpv/engine/ShaderFile {
+	public fun <init> (Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;)Lcom/edde746/mpv/engine/ShaderFile$Bundled;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/ShaderFile$Bundled;Ljava/lang/String;ILjava/lang/Object;)Lcom/edde746/mpv/engine/ShaderFile$Bundled;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getPath ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/ShaderFile$Custom : com/edde746/mpv/engine/ShaderFile {
+	public fun <init> (Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;)Lcom/edde746/mpv/engine/ShaderFile$Custom;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/ShaderFile$Custom;Ljava/lang/String;ILjava/lang/Object;)Lcom/edde746/mpv/engine/ShaderFile$Custom;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getFileName ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public abstract interface class com/edde746/mpv/engine/ShaderFiles {
+	public abstract fun ambientLighting (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun delete (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun getRenderer ()Lcom/edde746/mpv/engine/ShaderRenderer;
+	public abstract fun import (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun paths (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public abstract interface class com/edde746/mpv/engine/ShaderPreset {
+	public static final field Companion Lcom/edde746/mpv/engine/ShaderPreset$Companion;
+	public abstract fun getId ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/ShaderPreset$Anime4k : com/edde746/mpv/engine/ShaderPreset {
+	public fun <init> (Lcom/edde746/mpv/engine/Anime4kQuality;Lcom/edde746/mpv/engine/Anime4kMode;)V
+	public final fun component1 ()Lcom/edde746/mpv/engine/Anime4kQuality;
+	public final fun component2 ()Lcom/edde746/mpv/engine/Anime4kMode;
+	public final fun copy (Lcom/edde746/mpv/engine/Anime4kQuality;Lcom/edde746/mpv/engine/Anime4kMode;)Lcom/edde746/mpv/engine/ShaderPreset$Anime4k;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/ShaderPreset$Anime4k;Lcom/edde746/mpv/engine/Anime4kQuality;Lcom/edde746/mpv/engine/Anime4kMode;ILjava/lang/Object;)Lcom/edde746/mpv/engine/ShaderPreset$Anime4k;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun getId ()Ljava/lang/String;
+	public final fun getMode ()Lcom/edde746/mpv/engine/Anime4kMode;
+	public final fun getQuality ()Lcom/edde746/mpv/engine/Anime4kQuality;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/ShaderPreset$ArtCnn : com/edde746/mpv/engine/ShaderPreset {
+	public fun <init> (Lcom/edde746/mpv/engine/ArtCnnModel;Lcom/edde746/mpv/engine/ArtCnnVariant;)V
+	public final fun component1 ()Lcom/edde746/mpv/engine/ArtCnnModel;
+	public final fun component2 ()Lcom/edde746/mpv/engine/ArtCnnVariant;
+	public final fun copy (Lcom/edde746/mpv/engine/ArtCnnModel;Lcom/edde746/mpv/engine/ArtCnnVariant;)Lcom/edde746/mpv/engine/ShaderPreset$ArtCnn;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/ShaderPreset$ArtCnn;Lcom/edde746/mpv/engine/ArtCnnModel;Lcom/edde746/mpv/engine/ArtCnnVariant;ILjava/lang/Object;)Lcom/edde746/mpv/engine/ShaderPreset$ArtCnn;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun getId ()Ljava/lang/String;
+	public final fun getModel ()Lcom/edde746/mpv/engine/ArtCnnModel;
+	public final fun getVariant ()Lcom/edde746/mpv/engine/ArtCnnVariant;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/ShaderPreset$Companion {
+	public final fun available (Lcom/edde746/mpv/engine/ShaderRenderer;Ljava/util/List;)Ljava/util/List;
+	public final fun getBuiltIn ()Ljava/util/List;
+	public final fun of (Ljava/lang/String;Ljava/util/List;)Lcom/edde746/mpv/engine/ShaderPreset;
+	public final fun toggled (Lcom/edde746/mpv/engine/ShaderPreset;Lcom/edde746/mpv/engine/ShaderPreset;Ljava/util/List;)Lcom/edde746/mpv/engine/ShaderPreset;
+}
+
+public final class com/edde746/mpv/engine/ShaderPreset$Custom : com/edde746/mpv/engine/ShaderPreset {
+	public fun <init> (Lcom/edde746/mpv/engine/CustomShader;)V
+	public final fun component1 ()Lcom/edde746/mpv/engine/CustomShader;
+	public final fun copy (Lcom/edde746/mpv/engine/CustomShader;)Lcom/edde746/mpv/engine/ShaderPreset$Custom;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/ShaderPreset$Custom;Lcom/edde746/mpv/engine/CustomShader;ILjava/lang/Object;)Lcom/edde746/mpv/engine/ShaderPreset$Custom;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun getId ()Ljava/lang/String;
+	public final fun getShader ()Lcom/edde746/mpv/engine/CustomShader;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/ShaderPreset$NvScaler : com/edde746/mpv/engine/ShaderPreset {
+	public static final field INSTANCE Lcom/edde746/mpv/engine/ShaderPreset$NvScaler;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun getId ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/ShaderPreset$Off : com/edde746/mpv/engine/ShaderPreset {
+	public static final field INSTANCE Lcom/edde746/mpv/engine/ShaderPreset$Off;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun getId ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/ShaderRenderer : java/lang/Enum {
+	public static final field LIBPLACEBO Lcom/edde746/mpv/engine/ShaderRenderer;
+	public static final field OPENGL Lcom/edde746/mpv/engine/ShaderRenderer;
+	public static final field OPENGL_ES Lcom/edde746/mpv/engine/ShaderRenderer;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/edde746/mpv/engine/ShaderRenderer;
+	public static fun values ()[Lcom/edde746/mpv/engine/ShaderRenderer;
+}
+
+public final class com/edde746/mpv/engine/ShadersKt {
+	public static final fun files (Lcom/edde746/mpv/engine/ShaderPreset;Lcom/edde746/mpv/engine/DynamicRange;)Ljava/util/List;
+	public static final fun getRunsCustomShaders (Lcom/edde746/mpv/engine/ShaderRenderer;)Z
+	public static final fun isCustomShaderFileName (Ljava/lang/String;)Z
+	public static final fun runsOn (Lcom/edde746/mpv/engine/ShaderPreset;Lcom/edde746/mpv/engine/ShaderRenderer;)Z
+}
+
+public final class com/edde746/mpv/engine/SkipKind : java/lang/Enum {
+	public static final field CREDITS Lcom/edde746/mpv/engine/SkipKind;
+	public static final field INTRO Lcom/edde746/mpv/engine/SkipKind;
+	public static final field PREVIEW Lcom/edde746/mpv/engine/SkipKind;
+	public static final field RECAP Lcom/edde746/mpv/engine/SkipKind;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/edde746/mpv/engine/SkipKind;
+	public static fun values ()[Lcom/edde746/mpv/engine/SkipKind;
+}
+
+public final class com/edde746/mpv/engine/SkipSegment {
+	public fun <init> (Lcom/edde746/mpv/engine/SkipKind;DDZ)V
+	public synthetic fun <init> (Lcom/edde746/mpv/engine/SkipKind;DDZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Lcom/edde746/mpv/engine/SkipKind;
+	public final fun component2 ()D
+	public final fun component3 ()D
+	public final fun component4 ()Z
+	public final fun copy (Lcom/edde746/mpv/engine/SkipKind;DDZ)Lcom/edde746/mpv/engine/SkipSegment;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/SkipSegment;Lcom/edde746/mpv/engine/SkipKind;DDZILjava/lang/Object;)Lcom/edde746/mpv/engine/SkipSegment;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getEndSeconds ()D
+	public final fun getKind ()Lcom/edde746/mpv/engine/SkipKind;
+	public final fun getLengthSeconds ()D
+	public final fun getStartSeconds ()D
+	public final fun getToEnd ()Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/SkipSegments {
+	public static final field INSTANCE Lcom/edde746/mpv/engine/SkipSegments;
+	public static final field MAX_OPENING_SECONDS D
+	public static final field MIN_SECONDS D
+	public final fun creditsStart (Ljava/util/List;)Ljava/lang/Double;
+	public final fun kindOf (Ljava/lang/String;)Lcom/edde746/mpv/engine/SkipKind;
+	public final fun of (Ljava/util/List;D)Ljava/util/List;
+}
+
+public abstract interface class com/edde746/mpv/engine/SubtitleFonts {
+	public abstract fun getImported ()Lcom/edde746/mpv/engine/ImportedSubtitleFonts;
+	public abstract fun systemFamilies (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class com/edde746/mpv/engine/SubtitleFrame {
+	public static final field Companion Lcom/edde746/mpv/engine/SubtitleFrame$Companion;
+	public fun <init> (DDD)V
+	public final fun component1 ()D
+	public final fun component2 ()D
+	public final fun component3 ()D
+	public final fun copy (DDD)Lcom/edde746/mpv/engine/SubtitleFrame;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/SubtitleFrame;DDDILjava/lang/Object;)Lcom/edde746/mpv/engine/SubtitleFrame;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBottom ()D
+	public final fun getHeight ()D
+	public final fun getTop ()D
+	public fun hashCode ()I
+	public final fun lift (D)D
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/SubtitleFrame$Companion {
+	public final fun getSCREEN ()Lcom/edde746/mpv/engine/SubtitleFrame;
+	public final fun picture (DDD)Lcom/edde746/mpv/engine/SubtitleFrame;
+}
+
+public final class com/edde746/mpv/engine/SubtitleStyle {
+	public static final field ASS_FORCE Ljava/lang/String;
+	public static final field ASS_KEEP Ljava/lang/String;
+	public static final field ASS_NONE Ljava/lang/String;
+	public static final field BACKGROUND_BOX Ljava/lang/String;
+	public static final field BOX_MARGIN D
+	public static final field Companion Lcom/edde746/mpv/engine/SubtitleStyle$Companion;
+	public static final field DEFAULT_BACK_COLOR Ljava/lang/String;
+	public static final field FONT_SIZE D
+	public static final field MARGIN_Y D
+	public static final field OUTLINE Ljava/lang/String;
+	public static final field SCALED_HEIGHT D
+	public static final field SHADOW_OFFSET D
+	public static final field THIN_OUTLINE D
+	public fun <init> (DLjava/lang/String;DLjava/lang/String;Ljava/lang/String;Ljava/lang/String;DZDLjava/lang/String;ZZLjava/lang/String;)V
+	public synthetic fun <init> (DLjava/lang/String;DLjava/lang/String;Ljava/lang/String;Ljava/lang/String;DZDLjava/lang/String;ZZLjava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()D
+	public final fun component10 ()Ljava/lang/String;
+	public final fun component11 ()Z
+	public final fun component12 ()Z
+	public final fun component13 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()D
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Ljava/lang/String;
+	public final fun component7 ()D
+	public final fun component8 ()Z
+	public final fun component9 ()D
+	public final fun copy (DLjava/lang/String;DLjava/lang/String;Ljava/lang/String;Ljava/lang/String;DZDLjava/lang/String;ZZLjava/lang/String;)Lcom/edde746/mpv/engine/SubtitleStyle;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/SubtitleStyle;DLjava/lang/String;DLjava/lang/String;Ljava/lang/String;Ljava/lang/String;DZDLjava/lang/String;ZZLjava/lang/String;ILjava/lang/Object;)Lcom/edde746/mpv/engine/SubtitleStyle;
+	public final fun drawnAs (Lcom/edde746/mpv/engine/SystemCaptionStyle;)Lcom/edde746/mpv/engine/SubtitleStyle;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAssOverride ()Ljava/lang/String;
+	public final fun getBackColor ()Ljava/lang/String;
+	public final fun getBold ()Z
+	public final fun getBorderStyle ()Ljava/lang/String;
+	public final fun getColor ()Ljava/lang/String;
+	public final fun getFont ()Ljava/lang/String;
+	public final fun getFontSize ()D
+	public final fun getItalic ()Z
+	public final fun getLift ()D
+	public final fun getOutlineColor ()Ljava/lang/String;
+	public final fun getOutlineSize ()D
+	public final fun getShadowOffset ()D
+	public final fun getUseMargins ()Z
+	public fun hashCode ()I
+	public final fun position (DLcom/edde746/mpv/engine/SubtitleFrame;Ljava/lang/String;)D
+	public static synthetic fun position$default (Lcom/edde746/mpv/engine/SubtitleStyle;DLcom/edde746/mpv/engine/SubtitleFrame;Ljava/lang/String;ILjava/lang/Object;)D
+	public final fun properties (Ljava/lang/String;)Ljava/util/Map;
+	public static synthetic fun properties$default (Lcom/edde746/mpv/engine/SubtitleStyle;Ljava/lang/String;ILjava/lang/Object;)Ljava/util/Map;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/SubtitleStyle$Companion {
+	public final fun color (Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+	public final fun getDEFAULT ()Lcom/edde746/mpv/engine/SubtitleStyle;
+}
+
+public final class com/edde746/mpv/engine/SystemCaptionStyle {
+	public fun <init> ()V
+	public fun <init> (DLjava/lang/Integer;Ljava/lang/Integer;Lcom/edde746/mpv/engine/CaptionEdge;Ljava/lang/Integer;Ljava/lang/String;)V
+	public synthetic fun <init> (DLjava/lang/Integer;Ljava/lang/Integer;Lcom/edde746/mpv/engine/CaptionEdge;Ljava/lang/Integer;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()D
+	public final fun component2 ()Ljava/lang/Integer;
+	public final fun component3 ()Ljava/lang/Integer;
+	public final fun component4 ()Lcom/edde746/mpv/engine/CaptionEdge;
+	public final fun component5 ()Ljava/lang/Integer;
+	public final fun component6 ()Ljava/lang/String;
+	public final fun copy (DLjava/lang/Integer;Ljava/lang/Integer;Lcom/edde746/mpv/engine/CaptionEdge;Ljava/lang/Integer;Ljava/lang/String;)Lcom/edde746/mpv/engine/SystemCaptionStyle;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/SystemCaptionStyle;DLjava/lang/Integer;Ljava/lang/Integer;Lcom/edde746/mpv/engine/CaptionEdge;Ljava/lang/Integer;Ljava/lang/String;ILjava/lang/Object;)Lcom/edde746/mpv/engine/SystemCaptionStyle;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBackgroundColor ()Ljava/lang/Integer;
+	public final fun getEdge ()Lcom/edde746/mpv/engine/CaptionEdge;
+	public final fun getEdgeColor ()Ljava/lang/Integer;
+	public final fun getFont ()Ljava/lang/String;
+	public final fun getTextColor ()Ljava/lang/Integer;
+	public final fun getTextScale ()D
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/Track {
+	public fun <init> (JLcom/edde746/mpv/engine/TrackKind;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZZZZLjava/lang/Integer;Ljava/lang/String;ZLjava/lang/Integer;Ljava/lang/String;)V
+	public synthetic fun <init> (JLcom/edde746/mpv/engine/TrackKind;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZZZZLjava/lang/Integer;Ljava/lang/String;ZLjava/lang/Integer;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()J
+	public final fun component10 ()Z
+	public final fun component11 ()Z
+	public final fun component12 ()Ljava/lang/Integer;
+	public final fun component13 ()Ljava/lang/String;
+	public final fun component14 ()Z
+	public final fun component15 ()Ljava/lang/Integer;
+	public final fun component16 ()Ljava/lang/String;
+	public final fun component2 ()Lcom/edde746/mpv/engine/TrackKind;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Z
+	public final fun component7 ()Z
+	public final fun component8 ()Z
+	public final fun component9 ()Z
+	public final fun copy (JLcom/edde746/mpv/engine/TrackKind;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZZZZLjava/lang/Integer;Ljava/lang/String;ZLjava/lang/Integer;Ljava/lang/String;)Lcom/edde746/mpv/engine/Track;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/Track;JLcom/edde746/mpv/engine/TrackKind;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZZZZLjava/lang/Integer;Ljava/lang/String;ZLjava/lang/Integer;Ljava/lang/String;ILjava/lang/Object;)Lcom/edde746/mpv/engine/Track;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getChannels ()Ljava/lang/Integer;
+	public final fun getCodec ()Ljava/lang/String;
+	public final fun getCodecProfile ()Ljava/lang/String;
+	public final fun getExternal ()Z
+	public final fun getExternalFilename ()Ljava/lang/String;
+	public final fun getForced ()Z
+	public final fun getHearingImpaired ()Z
+	public final fun getId ()J
+	public final fun getKind ()Lcom/edde746/mpv/engine/TrackKind;
+	public final fun getLanguage ()Ljava/lang/String;
+	public final fun getSampleRate ()Ljava/lang/Integer;
+	public final fun getSecondary ()Z
+	public final fun getSelected ()Z
+	public final fun getTitle ()Ljava/lang/String;
+	public final fun getVisualImpaired ()Z
+	public fun hashCode ()I
+	public final fun isDefault ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/TrackKind : java/lang/Enum {
+	public static final field AUDIO Lcom/edde746/mpv/engine/TrackKind;
+	public static final field SUBTITLE Lcom/edde746/mpv/engine/TrackKind;
+	public static final field VIDEO Lcom/edde746/mpv/engine/TrackKind;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/edde746/mpv/engine/TrackKind;
+	public static fun values ()[Lcom/edde746/mpv/engine/TrackKind;
+}
+
+public final class com/edde746/mpv/engine/VideoFit : java/lang/Enum {
+	public static final field CONTAIN Lcom/edde746/mpv/engine/VideoFit;
+	public static final field COVER Lcom/edde746/mpv/engine/VideoFit;
+	public static final field Companion Lcom/edde746/mpv/engine/VideoFit$Companion;
+	public static final field FILL Lcom/edde746/mpv/engine/VideoFit;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/edde746/mpv/engine/VideoFit;
+	public static fun values ()[Lcom/edde746/mpv/engine/VideoFit;
+}
+
+public final class com/edde746/mpv/engine/VideoFit$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class com/edde746/mpv/engine/VideoInfo {
+	public static final field Companion Lcom/edde746/mpv/engine/VideoInfo$Companion;
+	public fun <init> (IILjava/lang/String;Ljava/lang/Double;Lcom/edde746/mpv/engine/DynamicRange;Ljava/lang/Integer;ILjava/lang/Double;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+	public synthetic fun <init> (IILjava/lang/String;Ljava/lang/Double;Lcom/edde746/mpv/engine/DynamicRange;Ljava/lang/Integer;ILjava/lang/Double;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()I
+	public final fun component10 ()Ljava/lang/String;
+	public final fun component11 ()Ljava/lang/String;
+	public final fun component2 ()I
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/Double;
+	public final fun component5 ()Lcom/edde746/mpv/engine/DynamicRange;
+	public final fun component6 ()Ljava/lang/Integer;
+	public final fun component7 ()I
+	public final fun component8 ()Ljava/lang/Double;
+	public final fun component9 ()Ljava/lang/String;
+	public final fun copy (IILjava/lang/String;Ljava/lang/Double;Lcom/edde746/mpv/engine/DynamicRange;Ljava/lang/Integer;ILjava/lang/Double;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lcom/edde746/mpv/engine/VideoInfo;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/VideoInfo;IILjava/lang/String;Ljava/lang/Double;Lcom/edde746/mpv/engine/DynamicRange;Ljava/lang/Integer;ILjava/lang/Double;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lcom/edde746/mpv/engine/VideoInfo;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCodec ()Ljava/lang/String;
+	public final fun getColorMatrix ()Ljava/lang/String;
+	public final fun getDoviProfile ()Ljava/lang/Integer;
+	public final fun getDynamicRange ()Lcom/edde746/mpv/engine/DynamicRange;
+	public final fun getFps ()Ljava/lang/Double;
+	public final fun getGamma ()Ljava/lang/String;
+	public final fun getHeight ()I
+	public final fun getPrimaries ()Ljava/lang/String;
+	public final fun getRotation ()I
+	public final fun getSigPeak ()Ljava/lang/Double;
+	public final fun getTall ()Z
+	public final fun getWidth ()I
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/VideoInfo$Companion {
+	public final fun isTall (III)Z
+}
+
+public final class com/edde746/mpv/engine/VideoLayout {
+	public static final field Companion Lcom/edde746/mpv/engine/VideoLayout$Companion;
+	public static final field MAX_ZOOM D
+	public static final field MIN_ZOOM D
+	public fun <init> ()V
+	public fun <init> (Lcom/edde746/mpv/engine/VideoFit;D)V
+	public synthetic fun <init> (Lcom/edde746/mpv/engine/VideoFit;DILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Lcom/edde746/mpv/engine/VideoFit;
+	public final fun component2 ()D
+	public final fun copy (Lcom/edde746/mpv/engine/VideoFit;D)Lcom/edde746/mpv/engine/VideoLayout;
+	public static synthetic fun copy$default (Lcom/edde746/mpv/engine/VideoLayout;Lcom/edde746/mpv/engine/VideoFit;DILjava/lang/Object;)Lcom/edde746/mpv/engine/VideoLayout;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getFit ()Lcom/edde746/mpv/engine/VideoFit;
+	public final fun getOverflows ()Z
+	public final fun getVideoZoom ()D
+	public final fun getZoom ()D
+	public fun hashCode ()I
+	public final fun properties (Ljava/lang/Double;)Ljava/util/Map;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/edde746/mpv/engine/VideoLayout$Companion {
+	public final fun getDEFAULT ()Lcom/edde746/mpv/engine/VideoLayout;
+	public final fun normalizeZoom (D)D
+	public final fun percent (D)I
+}
+

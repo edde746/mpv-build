@@ -448,9 +448,8 @@ public class MpvPlayerEngine internal constructor(
     }
 
     /**
-     * Who tone-maps HDR shown as HDR where the video output decides it: mpv, to the display's peak ([player]), or the
-     * display's compositor. Neither of this release's video outputs (mpv's own window on Windows, the Skia image on
-     * Linux) leaves the choice to the compositor, so it changes nothing there.
+     * Who tone-maps HDR shown as HDR on Linux's video plane: mpv, to the display's peak ([player]), or the compositor
+     * (the default). Any thread. Windows' output always has mpv tone-map, so it changes nothing there.
      */
     public fun setHdrToneMapping(player: Boolean) {
         host.setToneMapping(player)
@@ -541,8 +540,8 @@ public class MpvPlayerEngine internal constructor(
 
     /**
      * Waits until [release] has finished (mpv_terminate_destroy returned, or the core was left alive); false on timeout.
-     * An app disposes the player's window only after this: the Linux video output frees mpv's render context in a draw
-     * of the window.
+     * An app disposes the player's window only after this: the video output lets go of the window and of mpv's core
+     * until then.
      */
     public fun awaitReleased(timeout: Duration): Boolean = terminated.await(timeout.inWholeMilliseconds, TimeUnit.MILLISECONDS)
 
