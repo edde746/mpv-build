@@ -207,10 +207,17 @@ release ended (`ReleaseOutcome`):
 - `RELEASED`: mpv's core is destroyed and the video output let go of the
   window. Dispose the window now.
 - `ABANDONED`: a native call (a video driver's, typically) never returned, so
-  the video output, and maybe mpv's core, are left alive on the window. Never
-  dispose it: hide it and keep it, or leak it deliberately, and log it.
+  the video output, and maybe mpv's core, are left alive on the window. The
+  window's native side must outlive them for the rest of the process; log it.
+  - Linux (Wayland): keep the window displayable and showing. Never
+    `dispose()` it, nor `hide()` / `setVisible(false)`, nor remove its peer:
+    each destroys the `wl_surface` the video plane is attached to. Cover the
+    video with the app's own UI, or minimize the window
+    (`extendedState = Frame.ICONIFIED` keeps the surface; only the user can
+    restore it), or end the process.
+  - Windows: never `dispose()` it. Hiding it is fine, or end the process.
 - `PENDING`: not finished within `timeout` (mpv's own teardown can wait on the
-  network). Wait again, or keep the window as for `ABANDONED`.
+  network). Wait again, or treat the window as for `ABANDONED`.
 
 #### Changes from the engine's earlier, app-internal form
 

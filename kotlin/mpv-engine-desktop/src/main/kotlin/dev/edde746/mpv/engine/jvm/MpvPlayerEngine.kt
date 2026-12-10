@@ -542,8 +542,9 @@ public class MpvPlayerEngine internal constructor(
     /**
      * Waits at most [timeout] for [release] to finish, and says how it ended: [ReleaseOutcome.PENDING] while it hasn't.
      * The video output holds the player's window until then, so an app disposes that window only on
-     * [ReleaseOutcome.RELEASED]; on [ReleaseOutcome.ABANDONED] a native call never returned, the video output is left
-     * on the window, and the app keeps the window (hidden) or leaks it deliberately, and logs it.
+     * [ReleaseOutcome.RELEASED]. On [ReleaseOutcome.ABANDONED] a native call never returned and the video output is
+     * left on the window: the app keeps the window's native side alive as [ReleaseOutcome.ABANDONED] says for each
+     * platform (on Wayland, displayable and showing: never hidden, nor disposed), and logs it.
      */
     public fun awaitReleased(timeout: Duration): ReleaseOutcome {
         terminated.await(timeout.inWholeMilliseconds, TimeUnit.MILLISECONDS)
