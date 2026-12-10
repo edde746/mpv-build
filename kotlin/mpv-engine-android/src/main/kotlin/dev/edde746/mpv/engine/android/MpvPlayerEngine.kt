@@ -9,6 +9,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.Display
 import android.view.Surface
+import com.edde746.mpv.EndFileReason
 import com.edde746.mpv.GlCapabilities
 import com.edde746.mpv.GpuVoPolicy
 import com.edde746.mpv.LogLevel
@@ -241,6 +242,10 @@ public class MpvPlayerEngine(
 
     /** The output's hold on the next file's video decoder ([holdDecoder]). */
     private val decoderHolds = DecoderHoldGate()
+
+    /** The load each of mpv's playlist entries belongs to: what mpv's file events and hooks count for. */
+    private val loadEntries = LoadEntries()
+
     private val decoderHoldTokens = AtomicLong()
 
     /** The device's memory (`ActivityManager.MemoryInfo.totalMem`), 0 where unknown. */
@@ -553,8 +558,13 @@ public class MpvPlayerEngine(
             for ((name, value) in fileProperties) {
                 if (MpvLoad.refusalFailsLoad(name)) p.setAppProperty(name, value) else mpvCall(name) { it.setAppProperty(name, value) }
             }
-            decoderHolds.onLoadfile(id)
-            p.command("loadfile", if (fd != null) "fdclose://$fd" else request.url, "replace")
+            loadEntries.issuing()
+            var entry: Long? = null
+            try {
+                entry = p.command("loadfile", if (fd != null) "fdclose://$fd" else request.url, "replace")
+            } finally {
+                loadEntries.issued(id, entry)
+            }
         } catch (e: Exception) {
             // mpv never took the descriptor.
             fd?.let(contentFds::close)
@@ -2045,14 +2055,23 @@ public class MpvPlayerEngine(
             }
         }
 
+        /**
+         * The playlist entry of the last `start-file` delivered: the file a hook that follows it is for (mpv hands its
+         * client hooks in order with its events). Listener-thread confined.
+         */
+        private var startedEntry: Long? = null
+
+        /**
+         * mpv's file events count for the load their playlist entry belongs to ([LoadEntries]) and only while that
+         * load is current: one of a replaced file delivered after the next load went out is not that load's. What
+         * mpv itself does per file (its video route, the decode stall watch) follows every file.
+         */
         override fun onEvent(event: MpvEvent) {
             when (event) {
                 is MpvEvent.StartFile -> {
-                    decoderHolds.onFileStarted()
-                    publish {
-                        startFile()
-                        hdrTransferSeen = false
-                    }
+                    startedEntry = event.sourceId
+                    val load = loadEntries.loadOf(event.sourceId)
+                    publish { if (startFileOf(load)) hdrTransferSeen = false }
                     // All of these are per file; give the plane and hardware decoding back to the next one.
                     submit("per-file video route reset") {
                         player?.let {
@@ -2065,25 +2084,28 @@ public class MpvPlayerEngine(
                     }
                 }
                 is MpvEvent.FileLoaded -> {
+                    val load = loadEntries.loadOf(event.sourceId)
                     var opened: Long? = null
-                    publish { if (fileLoaded()) opened = state.loadId }
+                    publish { if (fileLoadedOf(load)) opened = load }
                     opened?.let { id -> event("file opened") { it.onFileOpened(id) } }
                     submit("decode stall watch") { watchDecodeStall() }
                 }
                 is MpvEvent.PlaybackRestart -> {
+                    val load = loadEntries.loadOf(event.sourceId)
                     var first = false
-                    publish { first = playbackRestart() }
+                    publish { first = playbackRestartOf(load) }
                     if (first) event("playing") { it.onPlaying() }
                 }
                 is MpvEvent.EndFile -> {
-                    decoderHolds.onFileEnded()
+                    val load = loadEntries.loadOf(event.sourceId)
+                    decoderHolds.onFileEnded(load, redirect = event.reason == EndFileReason.Redirect)
                     submit("decode stall watch end") { stopDecodeStallWatch() }
                     // mpv-android names every reason client.h has; one it doesn't name is an mpv newer than it.
                     val reason = event.reason
                     if (reason == null) {
                         log.w(TAG) { "end-file with a reason mpv-android doesn't name: $event" }
                     } else {
-                        publish { endFile(reason.id, event.error?.code ?: 0, event.errorMessage ?: "playback error") }
+                        publish { endFileOf(load, reason.id, event.error?.code ?: 0, event.errorMessage ?: "playback error") }
                     }
                 }
                 is MpvEvent.LogMessage -> onLogMessage(event)
@@ -2116,12 +2138,14 @@ public class MpvPlayerEngine(
 
         /**
          * mpv waits on [name] until [MpvPlayer.continueHook]. At `on_preloaded` the file's decode is routed, and a
-         * decoder hold armed for it ([holdDecoder]) keeps the hook waiting while the display switches (the hold is taken
-         * first, so an arm never outlives its file whatever the routing does).
+         * decoder hold armed for the load the file belongs to ([holdDecoder], [startedEntry]) keeps the hook waiting
+         * while the display switches (the hold is taken first, so an arm never outlives its file whatever the routing
+         * does).
          */
         override fun onHook(player: MpvPlayer, name: String, id: Long) {
+            val load = if (name == "on_preloaded") loadEntries.loadOf(startedEntry) else null
             val queued = submit("hook $name") {
-                val hold = if (name == "on_preloaded") decoderHolds.take() else null
+                val hold = if (name == "on_preloaded") decoderHolds.take(load) else null
                 var held = false
                 try {
                     val track = if (name == "on_preloaded") applyDecodeRouting(player) else null

@@ -9,17 +9,16 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * The video decoder waits at `on_preloaded` only for the open that armed the hold, and only until that open's release:
- * a hold that leaks into another open delays its picture by the whole hold timeout.
+ * The video decoder waits at `on_preloaded` only for the load that armed the hold, and only until that load's release:
+ * a hold that leaks into another load delays its picture by the whole hold timeout.
  */
 class DecoderHoldGateTest {
     private val answers = mutableListOf<Pair<Long, VideoInfo?>>()
 
-    /** Arms [token] for load [token], whose loadfile went to mpv. */
+    /** Arms [token] for load [token]. */
     private fun DecoderHoldGate.armRecording(token: Long) {
         armOnly(token)
         onLoad(token)
-        onLoadfile(token)
     }
 
     private fun DecoderHoldGate.armOnly(token: Long) = arm(token) { answers += token to it }
@@ -30,9 +29,8 @@ class DecoderHoldGateTest {
     fun aHeldDecoderWaitsForItsOwnTokensRelease() {
         val gate = DecoderHoldGate()
         gate.armRecording(1)
-        gate.onFileStarted()
 
-        val hold = gate.take()!!
+        val hold = gate.take(1)!!
         hold.answer(video)
         assertEquals(listOf<Pair<Long, VideoInfo?>>(1L to video), answers)
 
@@ -40,8 +38,17 @@ class DecoderHoldGateTest {
         assertFalse(hold.released.isCompleted)
         gate.release(1)
         assertTrue(hold.released.isCompleted)
-        // Taken once: the next file of the same open is not held.
-        assertNull(gate.take())
+        // Taken once: the next file of the same load is not held.
+        assertNull(gate.take(1))
+    }
+
+    @Test
+    fun anotherLoadsHookNeverTakesTheHold() {
+        val gate = DecoderHoldGate()
+        gate.armRecording(2)
+        assertNull(gate.take(1), "the replaced load's file")
+        assertNull(gate.take(null), "a file of no load")
+        assertEquals(2L, gate.take(2)!!.token)
     }
 
     @Test
@@ -51,24 +58,25 @@ class DecoderHoldGateTest {
         gate.armRecording(2)
         assertEquals(listOf<Pair<Long, VideoInfo?>>(1L to null), answers)
 
-        // The superseded open's late release must not cancel the newer arm.
+        // The superseded load's late release must not cancel the newer arm.
         gate.release(1)
-        assertEquals(2L, gate.take()!!.token)
+        assertEquals(2L, gate.take(2)!!.token)
     }
 
     @Test
-    fun anArmIsCancelledByItsOwnFileEndingNotThePreviousOnes() {
+    fun anArmIsCancelledByItsOwnLoadsFileEndingNotAnotherLoads() {
         val gate = DecoderHoldGate()
-        gate.armRecording(1)
-        // The file the open replaces ends before the armed file starts.
-        gate.onFileEnded()
+        gate.armRecording(2)
+        // The file load 2 replaces ends.
+        gate.onFileEnded(1, redirect = false)
+        // A redirect goes on to the playlist's files, which are load 2's.
+        gate.onFileEnded(2, redirect = true)
         assertTrue(answers.isEmpty())
 
-        gate.onFileStarted()
-        // The armed file failed before its hook.
-        gate.onFileEnded()
-        assertEquals(listOf<Pair<Long, VideoInfo?>>(1L to null), answers)
-        assertNull(gate.take())
+        // Load 2's file failed before its hook.
+        gate.onFileEnded(2, redirect = false)
+        assertEquals(listOf<Pair<Long, VideoInfo?>>(2L to null), answers)
+        assertNull(gate.take(2))
     }
 
     @Test
@@ -79,21 +87,10 @@ class DecoderHoldGateTest {
         // Another load's failure is not this one's.
         gate.onLoadRefused(9)
         assertTrue(answers.isEmpty())
-        // A document that didn't open, or an option mpv refused: no loadfile went.
+        // A document that didn't open, an option or a loadfile mpv refused.
         gate.onLoadRefused(10)
         assertEquals(listOf<Pair<Long, VideoInfo?>>(1L to null), answers)
-        assertNull(gate.take())
-    }
-
-    @Test
-    fun aLoadfileMpvRefusedAnswersItsArm() {
-        val gate = DecoderHoldGate()
-        gate.armOnly(1)
-        gate.onLoad(10)
-        gate.onLoadfile(10)
-        gate.onLoadRefused(10)
-        assertEquals(listOf<Pair<Long, VideoInfo?>>(1L to null), answers)
-        assertNull(gate.take())
+        assertNull(gate.take(10))
     }
 
     @Test
@@ -104,33 +101,15 @@ class DecoderHoldGateTest {
         // Load 10 waits (for the host's Surface) and load 11, armed for by nobody, replaces it.
         gate.onLoad(11)
         assertEquals(listOf<Pair<Long, VideoInfo?>>(1L to null), answers)
-        gate.onLoadfile(11)
-        gate.onFileStarted()
-        assertNull(gate.take())
-    }
-
-    @Test
-    fun theHookOfAFileBeforeTheLoadfileLeavesTheArmToItsLoad() {
-        val gate = DecoderHoldGate()
-        gate.armOnly(1)
-        gate.onLoad(10)
-        // The playing file's playlist opens its next entry before load 10's loadfile runs.
-        gate.onFileStarted()
-        assertNull(gate.take())
-        gate.onFileEnded()
-        assertTrue(answers.isEmpty())
-
-        gate.onLoadfile(10)
-        gate.onFileStarted()
-        assertEquals(1L, gate.take()!!.token)
+        assertNull(gate.take(11))
     }
 
     @Test
     fun anArmNoLoadOwnsIsNeverTaken() {
         val gate = DecoderHoldGate()
         gate.armOnly(1)
-        gate.onFileStarted()
-        assertNull(gate.take())
+        assertNull(gate.take(null))
+        assertNull(gate.take(1))
     }
 
     @Test
@@ -139,14 +118,14 @@ class DecoderHoldGateTest {
         gate.armRecording(1)
         gate.release(1)
         assertEquals(listOf<Pair<Long, VideoInfo?>>(1L to null), answers)
-        assertNull(gate.take())
+        assertNull(gate.take(1))
     }
 
     @Test
     fun closeAnswersTheArmLetsTheHeldDecoderGoAndRefusesNewArms() {
         val gate = DecoderHoldGate()
         gate.armRecording(1)
-        val held = gate.take()!!
+        val held = gate.take(1)!!
         gate.armRecording(2)
 
         gate.close()
@@ -155,17 +134,17 @@ class DecoderHoldGateTest {
 
         gate.armRecording(3)
         assertEquals(listOf<Pair<Long, VideoInfo?>>(2L to null, 3L to null), answers)
-        assertNull(gate.take())
+        assertNull(gate.take(3))
     }
 
     @Test
     fun aFinishedHoldIgnoresItsLateRelease() {
         val gate = DecoderHoldGate()
         gate.armRecording(1)
-        val first = gate.take()!!
+        val first = gate.take(1)!!
         gate.finish(first)
         gate.armRecording(2)
-        val second = gate.take()!!
+        val second = gate.take(2)!!
 
         gate.release(1)
         assertFalse(second.released.isCompleted)
