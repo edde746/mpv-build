@@ -6,7 +6,7 @@ repository's libmpv, and of the Android library they run on:
 | Module | Coordinates | Targets | Holds |
 | --- | --- | --- | --- |
 | `mpv-engine-core` | `dev.edde746:mpv-engine-core` | JVM, Android, iOS and tvOS (arm64 and the simulators), macOS (arm64 and x86_64) | The engine contract (`PlayerEngine`, `PlayerEngineListener`, `EngineState`), mpv's state machine (`MpvState`, `MpvLifecycle`), the `loadfile` builder (`MpvLoad`), the options every platform sets (`MpvOptions`, `AudioOptions`, `PlaybackOptions`), subtitle style, video layout, skip segments, chapter markers and shader presets |
-| `mpv-engine-desktop` | `dev.edde746:mpv-engine-desktop` | JVM (JDK 25) | The Windows and Linux engine: libmpv over the FFM API (jextract bindings), the Win32 child window and the X11/OpenGL render path under Compose |
+| `mpv-engine-desktop` | `dev.edde746:mpv-engine-desktop` | JVM (JDK 25) | The Windows and Linux engine: libmpv over the FFM API (jextract bindings), the Win32 child window and the Linux Wayland video plane under Compose |
 | `mpv-engine-android` | `dev.edde746:mpv-engine-android` | Android (minSdk 25) | The Android engine on the `mpv-android` AAR (`vo=mediacodec` with an OSD surface, `vo=gpu` fallback) |
 | `mpv-android` | `dev.edde746:mpv-android` | Android (minSdk 25) | The Android engine's native runtime: this repository's `mpv-android` AAR as `artifacts.json` pins it, republished unchanged (libmpv, FFmpeg and their JNI glue for every ABI, [docs/android.md](android.md)). No public API: apps use `mpv-engine-android`, and the AAR's classes (`com.edde746.mpv`) may change in any release |
 
@@ -289,9 +289,12 @@ The workflows rely on these settings of the GitHub repository:
   so no other workflow can read them.
 - **Tag ruleset** on `kotlin/v*` and `gradle-plugin/v*`: only maintainers may
   create them; nobody may update or delete them.
-- **Branch ruleset** on `main`: changes through pull requests, with the
-  Libraries workflow's jobs (`Kotlin engine`, `Desktop engine on libmpv
-  (Linux)`, `Gradle plugin`, `Swift MpvEngine`) required to pass.
+- **Branch ruleset** on `main`: no deletion and no force push, nothing more.
+  `main` can't require pull requests or status checks: `publish.yml` commits
+  the binaries' manifest to `main` as the GitHub Actions bot, and a personal
+  repository can't list that app as a bypass. The release gate is the `verify`
+  job instead: it publishes only a `main` commit the Libraries workflow passed
+  on.
 
 ## Gradle plugin
 
