@@ -42,6 +42,11 @@ jobs:
       - name: Check the pinned Android libraries against this commit
         working-directory: .
         run: python3 scripts/keys.py verify --platform-group android
+      # MpvUserConfig's copy of mpv's built-in profiles against etc/builtin.conf of each platform's pinned mpv, with its
+      # patch series: a pin or series move that changes a profile fails here until the table follows.
+      - name: Check the built-in profile table against the pinned mpv
+        working-directory: .
+        run: python3 scripts/builtin_profiles.py
       # Tests, ABI dumps (checkKotlinAbi), the AAR's sha256 (verifyAar), lint.
       - run: ./gradlew build
       - run: ./gradlew publishAllPublicationsToStagingRepository

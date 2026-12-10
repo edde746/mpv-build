@@ -145,39 +145,42 @@ public class MpvUserConfig private constructor(
         private val ACTIONS = listOf("add", "append", "clr", "del", "pre", "set", "toggle", "remove", "help")
 
         /**
-         * The options mpv's built-in profiles set (`etc/builtin.conf` at the pinned mpv revisions, the Linux one's
-         * additions included), a profile they apply followed: what `profile=<name>` sets.
+         * The options mpv's built-in profiles set, a profile they apply followed: what `profile=<name>` sets. It is
+         * `etc/builtin.conf` of every platform's mpv as versions.json pins it, with its patch series applied: v0.41.0
+         * (`41f6a645068483470267271e1d09966ca3b9f413`) on apple, android and windows, android's series adding the
+         * libmpv profile's `load-*` options, and `37d7b139af0a00027b46b2435fa7d108014c820f` on linux. A profile's options
+         * are the union over those platforms. `scripts/builtin_profiles.py` checks this table against them (the
+         * Libraries workflow runs it): keep each entry a plain list of names, which the script reads.
          */
-        private val BUILTIN_PROFILES: Map<String, List<String>> = run {
-            val osdBox = listOf("osd-border-style", "osd-outline-size", "osd-shadow-offset", "script-opt")
-            val subBox = listOf("sub-border-style", "sub-outline-size", "sub-shadow-offset")
-            val highQuality = listOf("scale", "scale-antiring", "hdr-peak-percentile", "hdr-contrast-recovery")
-            mapOf(
-                "pseudo-gui" to listOf("player-operation-mode"),
-                "builtin-pseudo-gui" to listOf("terminal", "force-window", "idle", "screenshot-dir"),
-                "libmpv" to listOf(
-                    "config", "idle", "terminal", "input-terminal", "osc", "input-default-bindings", "input-vo-keyboard",
-                    "input-media-keys", "media-controls", "script-opt",
-                ),
-                "encoding" to listOf(
-                    "vo", "ao", "keep-open", "force-window", "gapless-audio", "resume-playback", "load-scripts", "osc", "framedrop",
-                ),
-                "fast" to listOf(
-                    "scale", "dscale", "dither", "correct-downscaling", "linear-downscaling", "sigmoid-upscaling",
-                    "hdr-compute-peak", "allow-delayed-peak-detect",
-                ),
-                "high-quality" to highQuality,
-                "gpu-hq" to highQuality,
-                "low-latency" to listOf(
-                    "audio-buffer", "vd-lavc-threads", "cache-pause", "demuxer-lavf-o-add", "demuxer-lavf-probe-info",
-                    "demuxer-lavf-analyzeduration", "video-sync", "interpolation", "video-latency-hacks", "stream-buffer-size",
-                ),
-                "sw-fast" to listOf("sws-scaler", "sws-fast", "zimg-scaler", "zimg-dither"),
-                "osd-box" to osdBox,
-                "sub-box" to subBox,
-                "box" to osdBox + subBox,
-            )
-        }
+        private val BUILTIN_PROFILES: Map<String, List<String>> = mapOf(
+            "pseudo-gui" to listOf("player-operation-mode"),
+            "builtin-pseudo-gui" to listOf("terminal", "force-window", "idle", "screenshot-dir"),
+            "libmpv" to listOf(
+                "config", "idle", "terminal", "input-terminal", "osc", "input-default-bindings", "input-vo-keyboard",
+                "input-media-keys", "media-controls", "script-opt", "load-stats-overlay", "load-console",
+                "load-auto-profiles", "load-select", "load-positioning", "load-commands", "load-context-menu",
+            ),
+            "encoding" to listOf(
+                "vo", "ao", "keep-open", "force-window", "gapless-audio", "resume-playback", "load-scripts", "osc", "framedrop",
+            ),
+            "fast" to listOf(
+                "scale", "dscale", "dither", "correct-downscaling", "linear-downscaling", "sigmoid-upscaling",
+                "hdr-compute-peak", "allow-delayed-peak-detect",
+            ),
+            "high-quality" to listOf("scale", "scale-antiring", "hdr-peak-percentile", "hdr-contrast-recovery"),
+            "gpu-hq" to listOf("scale", "scale-antiring", "hdr-peak-percentile", "hdr-contrast-recovery"),
+            "low-latency" to listOf(
+                "audio-buffer", "vd-lavc-threads", "cache-pause", "demuxer-lavf-o-add", "demuxer-lavf-probe-info",
+                "demuxer-lavf-analyzeduration", "video-sync", "interpolation", "video-latency-hacks", "stream-buffer-size",
+            ),
+            "sw-fast" to listOf("sws-scaler", "sws-fast", "zimg-scaler", "zimg-dither"),
+            "osd-box" to listOf("osd-border-style", "osd-outline-size", "osd-shadow-offset", "script-opt"),
+            "sub-box" to listOf("sub-border-style", "sub-outline-size", "sub-shadow-offset"),
+            "box" to listOf(
+                "osd-border-style", "osd-outline-size", "osd-shadow-offset", "script-opt", "sub-border-style",
+                "sub-outline-size", "sub-shadow-offset",
+            ),
+        )
 
         /** One line of the config as mpv's parser reads it (its `m_config_parse`). */
         private sealed interface ConfigLine {
