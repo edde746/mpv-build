@@ -341,6 +341,20 @@ class MpvPlayerEngineDeviceTest {
     }
 
     /**
+     * An Automatic cache whose size mpv refuses (a negative one, where the device's memory sets no budget of its own)
+     * fails only its own load: the next load's budget isn't narrowed to it, so that file plays.
+     */
+    @Test
+    fun aRefusedCacheSizeFailsOnlyItsOwnLoad() {
+        engine.load(LoadRequest(url = url, options = OPTIONS.copy(demuxerMaxBytes = -1)))
+        // The executor is serial: once this read returns, the load has run.
+        engine.properties(emptyList(), timeoutMs = 10_000)
+        val id = engine.load(LoadRequest(url = url, options = OPTIONS))
+        // The refused load's error stays until this load's first report; a refused load would keep the old file's id.
+        await("the next load to play", failOnError = false) { it.loadId == id && it.loaded && it.positionSeconds > 0.5 }
+    }
+
+    /**
      * A file option mpv refuses (here a negative demuxer cache, as a broken cache setting would give) refuses that
      * load: it fails with mpv's reason at once, then the file playing is current again, with its id, frame and tracks.
      */

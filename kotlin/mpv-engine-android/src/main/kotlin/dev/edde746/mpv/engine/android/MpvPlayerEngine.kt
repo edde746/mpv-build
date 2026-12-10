@@ -571,16 +571,16 @@ public class MpvPlayerEngine(
     /**
      * The file's decoding and cache options ([MpvLoad.decodingOptions]), written before its loadfile and each only when
      * it changes: a `hwdec` write re-creates the playing file's decoder. An Automatic cache is the session's budget
-     * ([appliedBudget]). An [extraOptions] entry of the same name wins, and so does a mpv.conf line. While a per-file
-     * hold keeps `hwdec` at `no`, the file's value is parked for the hold to give back.
+     * ([appliedBudget]), recorded once mpv took the writes: a budget mpv refuses (a negative size) fails its load and
+     * leaves the session's as it was, instead of narrowing every later file's to it, which mpv would refuse too. An
+     * [extraOptions] entry of the same name wins, and so does a mpv.conf line. While a per-file hold keeps `hwdec` at
+     * `no`, the file's value is parked for the hold to give back.
      */
     private fun applyFileOptions(p: MpvPlayer, options: PlaybackOptions, live: Boolean) {
         val hwdec = extraOptions["hwdec"] ?: userConfig["hwdec"] ?: options.hwdec
         requestedHwdec = hwdec
         val steady = if (options.cacheAutomatic) deviceBudget ?: DemuxerBudget(options.demuxerMaxBytes, options.demuxerMaxBackBytes) else null
-        steadyBudget = steady
         val budget = steady?.let { appliedBudget?.narrowedTo(it) ?: it }
-        appliedBudget = budget
         val decoding = MpvLoad.decodingOptions(options, live) + if (budget != null) budgetOptions(budget) else emptyMap()
         for ((name, value) in decoding) {
             when {
@@ -589,6 +589,8 @@ public class MpvPlayerEngine(
                 p.getString(name) != value -> p.setAppProperty(name, value)
             }
         }
+        steadyBudget = steady
+        appliedBudget = budget
         log.i(TAG) {
             "File options: hwdec=$hwdec demuxer-max-bytes=${decoding["demuxer-max-bytes"]} " +
                 "demuxer-max-back-bytes=${decoding["demuxer-max-back-bytes"]} deinterlace=${decoding["deinterlace"]}"
