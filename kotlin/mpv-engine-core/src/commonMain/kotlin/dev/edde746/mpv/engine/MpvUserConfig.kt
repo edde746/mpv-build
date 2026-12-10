@@ -11,8 +11,9 @@ package dev.edde746.mpv.engine
  * reads, each with a warning naming why (a video host that renders through `vo=libmpv` keeps `vo`, `gpu-context` and
  * `gpu-api`: a windowed vo would open a window of its own). A reserved name goes in every form mpv takes it: its `no-`
  * flag, its list actions (`vo-add`, `vo-pre`, `vo-clr`, …), and in a profile's section as in the default one. While a
- * name is reserved, so is what would set it past these lines: an `include` of another file, and a `profile` line
- * naming one of mpv's built-in profiles that sets it (`profile=encoding` sets `vo`).
+ * name is reserved, so is what would set it past these lines, unseen: an `include` of another file (whose lines the
+ * user puts in the config itself instead), and a `profile` line naming one of mpv's built-in profiles that sets it
+ * (`profile=encoding` sets `vo`).
  */
 public class MpvUserConfig private constructor(
     /**
@@ -49,7 +50,8 @@ public class MpvUserConfig private constructor(
     /**
      * This config with [reserved]'s names left out too, each line skipped logged to [log] with why, as [of] skips
      * them: an engine adds the names it keeps for itself (the desktop's video host's `vo`, `wid`, …) to a config an
-     * app built with the names it keeps.
+     * app built with the names it keeps. With any name reserved, the config's `include` lines are left out as well
+     * (an included file could set a reserved name unseen; its lines belong in the config itself).
      */
     public fun reserving(reserved: Map<String, String>, log: EngineLog = EngineLog()): MpvUserConfig = of(text, reserved, log)
 

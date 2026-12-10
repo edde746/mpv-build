@@ -216,6 +216,14 @@ engine skips their lines and logs a warning naming why:
   own), and `target-trc`, `target-prim`, `target-peak` and `tone-mapping`,
   which the plane sets from the HDR output it describes to the compositor.
 
+Since every desktop host keeps at least one name, the engine also skips the
+config's `include` lines on the desktop, with the same warning: a file mpv
+includes could set a kept name without the engine ever seeing the line. A user
+who keeps options in another file puts those lines in mpv.conf itself. For the
+same reason a `profile` line naming one of mpv's built-in profiles that sets a
+kept name is skipped (`profile=encoding` sets `vo`); the config's own profiles
+are checked line by line and still apply.
+
 An app that must set one of the output's names anyway passes it in
 `MpvEngineOptions.extraOptions`, applied after the host's options. The Wayland
 plane's colour names can't be overridden: it rewrites them as the output

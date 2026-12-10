@@ -61,6 +61,10 @@ public class MpvEngineOptions private constructor(builder: Builder) {
      *   would open a window of its own), and `target-trc`, `target-prim`, `target-peak` and `tone-mapping`, which the
      *   plane sets from the HDR output it describes to the compositor.
      *
+     * Every host keeps at least one name, so the engine also skips the config's `include` lines, with the same warning:
+     * an included file could set a kept name unseen. A user puts such a file's lines in the mpv.conf itself. So too a
+     * `profile` line naming a built-in profile of mpv's that sets a kept name (`profile=encoding` sets `vo`).
+     *
      * An app that must set one of the output's names anyway passes it in [extraOptions], applied after the host's
      * options; the Wayland plane rewrites its colour names as the output changes, so those can't be overridden. None by
      * default.
