@@ -28,7 +28,6 @@ import java.awt.geom.AffineTransform
 import java.lang.foreign.MemorySegment
 import java.util.WeakHashMap
 import java.util.concurrent.CopyOnWriteArrayList
-import javax.swing.JComponent
 import javax.swing.JFrame
 import javax.swing.JPanel
 import javax.swing.RepaintManager
@@ -80,8 +79,6 @@ public class WaylandWindow(
     /** Compose's GPU drawing while it runs (UI thread). */
     private var gpu: GlComposeLayer? = null
     private var gpuTried = false
-    /** The repaint manager [gpu] replaced, put back when it stops. */
-    private var swingRepaints: RepaintManager? = null
 
     /** Where the video plane is, in the window's coordinates; null while it shows none. */
     @Volatile internal var videoHole: Rectangle? = null
@@ -191,8 +188,8 @@ public class WaylandWindow(
             return null
         }
         gpu = started
-        swingRepaints = RepaintManager.currentManager(this)
-        RepaintManager.setCurrentManager(GpuRepaints(started))
+        // Swing's repaints of Compose's components are the layer's frames from now on.
+        GpuRepaintRouter.register(compose, started::requestFrame)
         log.i(TAG) { "Compose draws on the GPU: ${started.renderer}" }
         // Whatever Compose drew in software before goes: the window's surface keeps only the background and the hole.
         repaint()
@@ -203,8 +200,7 @@ public class WaylandWindow(
     private fun stopGpu(failure: Throwable?) {
         val layer = gpu ?: return
         gpu = null
-        swingRepaints?.let(RepaintManager::setCurrentManager)
-        swingRepaints = null
+        GpuRepaintRouter.unregister(compose)
         if (failure != null) log.e(TAG, failure) { "Compose's GPU drawing failed; it draws in software from now on" }
         layer.destroy()
         repaint()
@@ -243,17 +239,6 @@ public class WaylandWindow(
             "paints" to count, "meanMs" to if (count == 0L) 0.0 else total / count / 1e6, "maxMs" to longest / 1e6,
             "renderer" to (gpu?.let { "gpu: ${it.renderer}" } ?: "software"),
         )
-    }
-
-    /** Swing's repaint manager while Compose draws on the GPU: repaints of Compose's components are [gpu]'s frames. */
-    private inner class GpuRepaints(private val layer: GlComposeLayer) : RepaintManager() {
-        init {
-            isDoubleBufferingEnabled = false
-        }
-
-        override fun addDirtyRegion(c: JComponent, x: Int, y: Int, w: Int, h: Int) {
-            if (SwingUtilities.isDescendingFrom(c, compose)) layer.requestFrame() else super.addDirtyRegion(c, x, y, w, h)
-        }
     }
 
     private companion object {
