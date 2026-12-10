@@ -4,6 +4,7 @@ plugins {
 
 kotlin {
     macosArm64 { binaries.executable() }
+    macosX64 { binaries.executable() }
     iosSimulatorArm64 { binaries.executable() }
 
     sourceSets {

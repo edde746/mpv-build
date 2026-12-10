@@ -8,7 +8,7 @@
 #     one name fail it) and `run` loads the engine's classes from it;
 #   - android/: compiles against the Android engine and packages an APK (AGP's AAR metadata and duplicate class checks),
 #     which must hold mpv-android's libmpv.so;
-#   - apple/ (on a Mac): links a macOS and an iOS simulator program against the engine API's klibs.
+#   - apple/ (on a Mac): links macOS (arm64 and x86_64) and iOS simulator programs against the engine API's klibs.
 #
 # Usage: kotlin/consumer-check/run.sh [<repo>]
 #   <repo>: a Maven repository holding the publication, by default kotlin/build/staging-repo
@@ -46,6 +46,7 @@ for abi in arm64-v8a armeabi-v7a x86 x86_64; do
   grep -qx "lib/$abi/libmpv.so" <<< "$entries" || { echo "$apk has no lib/$abi/libmpv.so" >&2; exit 1; }
 done
 if [[ "$(uname -s)" == Darwin ]]; then
-  "$kotlin/gradlew" -p "$here/apple" "${args[@]}" linkDebugExecutableMacosArm64 linkDebugExecutableIosSimulatorArm64
+  "$kotlin/gradlew" -p "$here/apple" "${args[@]}" linkDebugExecutableMacosArm64 linkDebugExecutableMacosX64 \
+    linkDebugExecutableIosSimulatorArm64
 fi
 echo "the consumers build against $repo"
