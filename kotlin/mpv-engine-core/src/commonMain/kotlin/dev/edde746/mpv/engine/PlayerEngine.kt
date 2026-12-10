@@ -260,7 +260,7 @@ public data class LoadRequest(
     val server: ServerStream? = null,
 ) {
     override fun toString(): String =
-        "LoadRequest(url=${MpvRedactor.redact(url)}, options=$options, title=$title, headers=${headers.keys}, " +
+        "LoadRequest(url=${MpvRedactor.DEFAULT.redact(url)}, options=$options, title=$title, headers=${headers.keys}, " +
             "startSeconds=$startSeconds, demuxerFormat=$demuxerFormat, liveStartIndex=$liveStartIndex, live=$live, server=$server)"
 }
 
@@ -486,7 +486,8 @@ public data class Chapter(val title: String?, val startSeconds: Double)
 
 /**
  * Why the engine stopped the file. [kind] (or [httpStatus]) is what the app tells the user; [message] is the engine's
- * own English text (mpv's error string, a log line), redacted ([MpvRedactor]), for the log, never for the interface.
+ * own English text (mpv's error string, a log line), redacted by the engine's log ([EngineLog.redact]), for the log,
+ * never for the interface.
  */
 public data class EngineError(val message: String, val httpStatus: Int? = null, val kind: EngineErrorKind = EngineErrorKind.OTHER)
 

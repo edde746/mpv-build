@@ -8,7 +8,7 @@ import kotlin.time.Duration
  * that go with every request for this entry only (one server's credentials never ride another's), and where it starts.
  */
 public data class AudioMedia(val uri: String, val headers: Map<String, String> = emptyMap(), val start: Duration? = null) {
-    override fun toString(): String = "AudioMedia(uri=${MpvRedactor.redact(uri)}, headers=${headers.keys}, start=$start)"
+    override fun toString(): String = "AudioMedia(uri=${MpvRedactor.DEFAULT.redact(uri)}, headers=${headers.keys}, start=$start)"
 }
 
 /** What the audio player reports, in the order it happened, on one ordered stream ([AudioPlayer.events]). */

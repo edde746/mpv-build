@@ -138,7 +138,7 @@ public class MpvAudioPlayer internal constructor(
             expectOpenFileLoad = false
             throw e
         }
-        log.i(TAG) { "opened ${uriTail(media.uri)}" }
+        log.i(TAG) { "opened ${media.uri}" }
         opened = true
         prefetchHeaders = media.headers
         outgoingSourcePosition = null
@@ -194,7 +194,7 @@ public class MpvAudioPlayer internal constructor(
             if (fd != null) closeFd(fd)
             throw e
         }
-        log.i(TAG) { "armed next ${uriTail(media.uri)} (prefetch $prefetch)" }
+        log.i(TAG) { "armed next ${media.uri} (prefetch $prefetch)" }
     }
 
     override suspend fun setVolume(percent: Double): Unit = serial {
@@ -271,7 +271,7 @@ public class MpvAudioPlayer internal constructor(
         core.command(listOf("playlist-remove", "0")) { error ->
             if (error != null) log.w(TAG) { "spent playlist entry not removed: $error" }
         }
-        log.i(TAG) { "advanced gaplessly into ${uriTail(arm.uri)}" }
+        log.i(TAG) { "advanced gaplessly into ${arm.uri}" }
         emit(AudioEvent.TrackTransition(arm.uri))
     }
 
@@ -398,7 +398,7 @@ public class MpvAudioPlayer internal constructor(
     /** [uri] as mpv opens it, and the descriptor it holds; a `content://` URI that doesn't open throws. */
     private fun playableUri(uri: String): Pair<String, Int?> {
         if (!uri.startsWith("content://")) return uri to null
-        val fds = contentFds ?: throw IllegalStateException("no opener for ${uriTail(uri)}")
+        val fds = contentFds ?: throw IllegalStateException("no content descriptor opener")
         val fd = fds.open(uri)
         return "fdclose://$fd" to fd
     }
@@ -407,7 +407,7 @@ public class MpvAudioPlayer internal constructor(
     private fun playableUriOrRaw(uri: String): String = try {
         playableUri(uri).first
     } catch (e: Exception) {
-        log.w(TAG, e) { "content descriptor not opened for ${uriTail(uri)}" }
+        log.w(TAG, e) { "content descriptor not opened for $uri" }
         uri
     }
 
@@ -486,11 +486,5 @@ public class MpvAudioPlayer internal constructor(
         private fun fixedLengthQuote(value: String): String = "%${value.encodeToByteArray().size}%$value"
 
         private fun seconds(position: Duration): String = (position.inWholeMilliseconds / 1000.0).toString()
-
-        /** The query-free tail of [uri] for the log: the part's id stays, tokens don't. */
-        private fun uriTail(uri: String): String {
-            val path = uri.substringBefore('?')
-            return if (path.length <= 40) path else "…" + path.takeLast(40)
-        }
     }
 }

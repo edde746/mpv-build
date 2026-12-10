@@ -839,9 +839,17 @@ public abstract interface class dev/edde746/mpv/engine/MpvPropertyWriter {
 }
 
 public final class dev/edde746/mpv/engine/MpvRedactor {
-	public static final field INSTANCE Ldev/edde746/mpv/engine/MpvRedactor;
+	public static final field Companion Ldev/edde746/mpv/engine/MpvRedactor$Companion;
 	public static final field MARK Ljava/lang/String;
+	public fun <init> ()V
+	public fun <init> (Ljava/util/Set;)V
+	public synthetic fun <init> (Ljava/util/Set;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun redact (Ljava/lang/String;)Ljava/lang/String;
+}
+
+public final class dev/edde746/mpv/engine/MpvRedactor$Companion {
+	public final fun getDEFAULT ()Ldev/edde746/mpv/engine/MpvRedactor;
+	public final fun getSENSITIVE_HEADERS ()Ljava/util/Set;
 }
 
 public final class dev/edde746/mpv/engine/MpvShaderList {

@@ -172,7 +172,15 @@ public object MpvLoad {
     /** Three 2-s segments: the hold-back HLS asks of a client (RFC 8216, 6.3.3). */
     private const val LIVE_BUFFER_SECONDS = "6"
 
-    /** [headers] as mpv's `http-header-fields` value, in their order; empty for none, which clears the last file's. */
+    /**
+     * [headers] as mpv's `http-header-fields` value, in their order; empty for none, which clears the last file's.
+     *
+     * mpv logs the values as they are, whichever way they reach it: the property's write (`Set property:
+     * http-header-fields="…" -> 1`, level `v`), a loadfile's per-file option (`Setting option 'http-header-fields' =
+     * '…'`, `v`; the loadfile's arguments, `debug`), and FFmpeg's and curl's request traces, one header a line (`trace`).
+     * No way of handing mpv a header keeps it out of mpv's log, so the engines' logs redact every line
+     * ([MpvRedactor]): a credential header is one [MpvRedactor.SENSITIVE_HEADERS] names, or the app's redactor adds.
+     */
     public fun headerFields(headers: Map<String, String>): String =
         headers.entries.joinToString(STRING_LIST_SEPARATOR) { (name, value) -> "$name: $value".replace(STRING_LIST_SEPARATOR, "\\$STRING_LIST_SEPARATOR") }
 

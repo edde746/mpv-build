@@ -12,3 +12,7 @@ internal actual fun platformLogger(): EngineLogger = EngineLogger { level, tag, 
     }
     Log.println(priority, tag, if (error != null) message + "\n" + Log.getStackTraceString(error) else message)
 }
+
+internal actual fun Throwable.takeStackTraceOf(original: Throwable) {
+    stackTrace = original.stackTrace
+}

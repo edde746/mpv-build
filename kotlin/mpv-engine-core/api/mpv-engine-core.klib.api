@@ -1191,6 +1191,22 @@ final class dev.edde746.mpv.engine/MpvLifecycle { // dev.edde746.mpv.engine/MpvL
     }
 }
 
+final class dev.edde746.mpv.engine/MpvRedactor { // dev.edde746.mpv.engine/MpvRedactor|null[0]
+    constructor <init>(kotlin.collections/Set<kotlin/String> = ...) // dev.edde746.mpv.engine/MpvRedactor.<init>|<init>(kotlin.collections.Set<kotlin.String>){}[0]
+
+    final fun redact(kotlin/String): kotlin/String // dev.edde746.mpv.engine/MpvRedactor.redact|redact(kotlin.String){}[0]
+
+    final object Companion { // dev.edde746.mpv.engine/MpvRedactor.Companion|null[0]
+        final const val MARK // dev.edde746.mpv.engine/MpvRedactor.Companion.MARK|{}MARK[0]
+            final fun <get-MARK>(): kotlin/String // dev.edde746.mpv.engine/MpvRedactor.Companion.MARK.<get-MARK>|<get-MARK>(){}[0]
+
+        final val DEFAULT // dev.edde746.mpv.engine/MpvRedactor.Companion.DEFAULT|{}DEFAULT[0]
+            final fun <get-DEFAULT>(): dev.edde746.mpv.engine/MpvRedactor // dev.edde746.mpv.engine/MpvRedactor.Companion.DEFAULT.<get-DEFAULT>|<get-DEFAULT>(){}[0]
+        final val SENSITIVE_HEADERS // dev.edde746.mpv.engine/MpvRedactor.Companion.SENSITIVE_HEADERS|{}SENSITIVE_HEADERS[0]
+            final fun <get-SENSITIVE_HEADERS>(): kotlin.collections/Set<kotlin/String> // dev.edde746.mpv.engine/MpvRedactor.Companion.SENSITIVE_HEADERS.<get-SENSITIVE_HEADERS>|<get-SENSITIVE_HEADERS>(){}[0]
+    }
+}
+
 final class dev.edde746.mpv.engine/MpvShaderList { // dev.edde746.mpv.engine/MpvShaderList|null[0]
     constructor <init>(kotlin/Function1<kotlin.collections/List<kotlin/String>, kotlin/Boolean>) // dev.edde746.mpv.engine/MpvShaderList.<init>|<init>(kotlin.Function1<kotlin.collections.List<kotlin.String>,kotlin.Boolean>){}[0]
 
@@ -1765,13 +1781,6 @@ final object dev.edde746.mpv.engine/MpvLoad { // dev.edde746.mpv.engine/MpvLoad|
     final fun headerFields(kotlin.collections/Map<kotlin/String, kotlin/String>): kotlin/String // dev.edde746.mpv.engine/MpvLoad.headerFields|headerFields(kotlin.collections.Map<kotlin.String,kotlin.String>){}[0]
     final fun refusalFailsLoad(kotlin/String): kotlin/Boolean // dev.edde746.mpv.engine/MpvLoad.refusalFailsLoad|refusalFailsLoad(kotlin.String){}[0]
     final fun streamBufferBytes(kotlin/String?, kotlin/Int?, kotlin/Long = ...): kotlin/Long? // dev.edde746.mpv.engine/MpvLoad.streamBufferBytes|streamBufferBytes(kotlin.String?;kotlin.Int?;kotlin.Long){}[0]
-}
-
-final object dev.edde746.mpv.engine/MpvRedactor { // dev.edde746.mpv.engine/MpvRedactor|null[0]
-    final const val MARK // dev.edde746.mpv.engine/MpvRedactor.MARK|{}MARK[0]
-        final fun <get-MARK>(): kotlin/String // dev.edde746.mpv.engine/MpvRedactor.MARK.<get-MARK>|<get-MARK>(){}[0]
-
-    final fun redact(kotlin/String): kotlin/String // dev.edde746.mpv.engine/MpvRedactor.redact|redact(kotlin.String){}[0]
 }
 
 final object dev.edde746.mpv.engine/MpvState { // dev.edde746.mpv.engine/MpvState|null[0]

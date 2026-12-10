@@ -10,3 +10,6 @@ internal actual fun platformLogger(): EngineLogger = EngineLogger { level, tag, 
     val trace = if (error != null) "\n" + error.stackTraceToString() else ""
     NSLog("${level.name[0]}/$tag: $message$trace".replace("%", "%%"))
 }
+
+/** Kotlin/Native sets a throwable's trace where it is made, and only there. */
+internal actual fun Throwable.takeStackTraceOf(original: Throwable) = Unit

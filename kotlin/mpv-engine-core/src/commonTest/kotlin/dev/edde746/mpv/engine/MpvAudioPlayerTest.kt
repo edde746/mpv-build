@@ -51,9 +51,9 @@ class MpvAudioPlayerTest {
         }
     }
 
-    private fun run(core: FakeMpvAudioCore = FakeMpvAudioCore(), body: suspend Run.() -> Unit) = runTest {
+    private fun run(core: FakeMpvAudioCore = FakeMpvAudioCore(), log: EngineLog = EngineLog(), body: suspend Run.() -> Unit) = runTest {
         val fds = FakeContentFds()
-        val player = MpvAudioPlayer(core, emptyMap(), emptyList(), fds, EngineLog(), StandardTestDispatcher(testScheduler))
+        val player = MpvAudioPlayer(core, emptyMap(), emptyList(), fds, log, StandardTestDispatcher(testScheduler))
         val events = mutableListOf<AudioEvent>()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { player.events.collect { events += it } }
         val run = Run(core, fds, player, events, this)
@@ -62,6 +62,23 @@ class MpvAudioPlayerTest {
         } finally {
             player.dispose()
         }
+    }
+
+    // -- the log ------------------------------------------------------------------------------------------------------
+
+    /** A stream signed in its path keeps only its origin in the player's lines: the key is never cut loose from its URL. */
+    @Test
+    fun aPathSignedStreamKeepsOnlyItsOriginInTheLog() {
+        val lines = mutableListOf<String>()
+        run(log = EngineLog({ _, _, message, _ -> lines += message })) {
+            val signed = "https://cdn.example/sig/k3yZ9qWs1x/exp/1700000000/album/01-a-rather-long-track-name.flac"
+            openFirst(AudioMedia(signed))
+            player.setNext(AudioMedia("$signed?part=2"))
+            advance()
+        }
+        assertTrue(lines.isNotEmpty())
+        for (line in lines) assertTrue("k3yZ9qWs1x" !in line && "1700000000" !in line, line)
+        assertTrue(lines.any { "https://cdn.example/…" in it }, lines.toString())
     }
 
     // -- content:// arms ----------------------------------------------------------------------------------------------

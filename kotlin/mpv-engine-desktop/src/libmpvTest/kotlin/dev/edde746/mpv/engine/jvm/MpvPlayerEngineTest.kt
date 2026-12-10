@@ -5,6 +5,7 @@ import androidx.compose.ui.Modifier
 import dev.edde746.mpv.engine.AudioChannels
 import dev.edde746.mpv.engine.Downmix
 import dev.edde746.mpv.engine.EngineError
+import dev.edde746.mpv.engine.EngineLog
 import dev.edde746.mpv.engine.EngineState
 import dev.edde746.mpv.engine.HardwareDecoder
 import dev.edde746.mpv.engine.LOUDNESS_NORMALIZATION_FILTER
@@ -142,6 +143,65 @@ class MpvPlayerEngineTest {
         } finally {
             https.stop(0)
         }
+    }
+
+    /**
+     * mpv echoes a load's headers whole into its log: the `http-header-fields` write (`Set property: …`, level `v`), and
+     * the HTTP layer's trace of the request (FFmpeg's or curl's, a header a line) and of the response (`Set-Cookie`).
+     * At mpv's most verbose level, no credential reaches the app's log, the engine's mpv log file or the published
+     * error, while the server gets every one. The values are made to have no key's shape: only the header rule can
+     * catch them.
+     */
+    @Test
+    fun noCredentialHeaderReachesTheLogAtMpvsMostVerboseLevel() {
+        val secrets = listOf("pw4digest", "ck4cookie", "tk4plex", "dv4emby", "tk4emby", "tk4query", "ck4server")
+        val received = CopyOnWriteArrayList<String>()
+        server.createContext("/") { exchange ->
+            exchange.requestHeaders.forEach { (name, values) -> values.forEach { received += "$name: $it" } }
+            exchange.responseHeaders.add("Set-Cookie", "pref=ck4server; Path=/")
+            exchange.sendResponseHeaders(404, -1)
+            exchange.close()
+        }
+        server.start()
+        val lines = CopyOnWriteArrayList<String>()
+        val mpvLog = Files.createTempFile("mpv", ".log")
+        val options = WINDOWLESS.toBuilder().apply {
+            log = EngineLog({ _, _, message, error -> lines += message + error?.stackTraceToString().orEmpty() })
+            logLevel = "trace"
+            logFile = mpvLog
+        }.build()
+        val verbose = MpvPlayerEngine(options, WindowlessHost())
+        try {
+            val reports = Reports()
+            verbose.setListener(reports)
+            verbose.startWithoutWindow()
+            val headers = mapOf(
+                "Authorization" to "Digest username=\"u\", realm=\"media\", response=\"pw4digest\"",
+                "Cookie" to "pref=ck4cookie",
+                "X-Plex-Token" to "tk4plex",
+                "X-Emby-Authorization" to "MediaBrowser Device=\"dv4emby\", Token=\"tk4emby\"",
+            )
+            val url = "http://127.0.0.1:${server.address.port}/file.mkv?X-Plex-Token=tk4query"
+            val id = verbose.load(LoadRequest(url = url, options = OPTIONS, headers = headers))
+            val failed = reports.await("the load's error") { it.loadId == id && it.error != null }
+            for ((name, value) in headers) {
+                assertTrue(received.any { it.equals("$name: $value", ignoreCase = true) }, "the server got $name: $received")
+            }
+            assertTrue(lines.any { "http-header-fields" in it && "Cookie: …" in it }, "mpv's echo of the headers")
+            assertTrue(lines.any { it.endsWith("] Cookie: …") }, "the request's trace")
+
+            val leaked = lines.filter { line -> secrets.any { it in line } }
+            assertEquals(emptyList(), leaked, "lines that kept a credential")
+            assertFalse(secrets.any { it in failed.error!!.message }, "the error: ${failed.error}")
+        } finally {
+            verbose.release()
+            verbose.awaitReleased(10.seconds)
+        }
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while ("http-header-fields" !in Files.readString(mpvLog) && System.nanoTime() < deadline) Thread.sleep(50)
+        val file = Files.readString(mpvLog)
+        assertTrue("http-header-fields" in file, "mpv's log file has the echo")
+        assertEquals(emptyList(), file.lines().filter { line -> secrets.any { it in line } }, "log file lines that kept a credential")
     }
 
     /**
