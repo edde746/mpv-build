@@ -29,6 +29,7 @@ plugins {
     alias(libs.plugins.android.library) apply false
     alias(libs.plugins.android.kmp.library) apply false
     alias(libs.plugins.maven.publish) apply false
+    alias(libs.plugins.dokka) apply false
 }
 
 /**
@@ -108,6 +109,9 @@ subprojects {
                 else -> throw GradleException("${project.path}: no ABI validation for ${kotlin::class}")
             }
             tasks.named("check") { dependsOn(check) }
+            // The -javadoc.jar: the KDoc rendered by Dokka, which the publishing plugin picks up. (AGP renders an
+            // Android library's itself.)
+            pluginManager.apply("org.jetbrains.dokka")
         }
     }
     // An Android library: the same tasks and dump over its release classes.

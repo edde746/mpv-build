@@ -29,3 +29,4 @@ compose-multiplatform = { id = "org.jetbrains.compose", version.ref = "compose-m
 android-library = { id = "com.android.library", version.ref = "agp" }
 android-kmp-library = { id = "com.android.kotlin.multiplatform.library", version.ref = "agp" }
 maven-publish = { id = "com.vanniktech.maven.publish", version = "0.37.0" }
+dokka = { id = "org.jetbrains.dokka", version = "2.3.1" }
