@@ -94,7 +94,7 @@ class MpvArtifactsPluginTest {
         projectYml(APPLE_PIN)
         File(dir, "settings.gradle").writeText("")
         File(dir, "build.gradle").writeText(
-            "plugins { id 'edde746.mpv-artifacts' }\nmpvArtifacts.group.set('windows')\n" +
+            "plugins { id 'dev.edde746.mpv-artifacts' }\nmpvArtifacts.group.set('windows')\n" +
                 if (pinFile) "mpvArtifacts.applePinFile.set(file('apple/project.yml'))\n" else "",
         )
     }

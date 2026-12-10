@@ -5,8 +5,10 @@
 // declares where Gradle fetches it and names it `mpv.aar`).
 plugins {
     alias(libs.plugins.android.library)
-    `maven-publish`
+    alias(libs.plugins.maven.publish)
 }
+
+description = "The Android mpv engine on mpv-build's mpv-android library."
 
 android {
     namespace = "com.edde746.mpv.engine.android"
@@ -23,10 +25,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-
-    publishing {
-        singleVariant("release") { withSourcesJar() }
-    }
 }
 
 dependencies {
@@ -35,12 +33,4 @@ dependencies {
     testImplementation(kotlin("test-junit"))
     androidTestImplementation(kotlin("test-junit"))
     androidTestImplementation(libs.androidx.test.runner)
-}
-
-publishing {
-    publications {
-        create<MavenPublication>("release") {
-            afterEvaluate { from(components["release"]) }
-        }
-    }
 }

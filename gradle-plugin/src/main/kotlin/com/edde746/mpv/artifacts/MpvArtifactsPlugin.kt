@@ -48,7 +48,7 @@ import javax.inject.Inject
  *
  * Apply it and name the group:
  * ```
- * plugins { id("edde746.mpv-artifacts") }
+ * plugins { id("dev.edde746.mpv-artifacts") }
  * mpvArtifacts { group.set("linux") }
  * ```
  * It registers `fetchMpv<Variant>` per variant in the lock (e.g. `fetchMpvX8664`) plus `fetchMpv` for all of

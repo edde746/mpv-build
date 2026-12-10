@@ -8,8 +8,10 @@ plugins {
     alias(libs.plugins.kotlin.multiplatform)
     alias(libs.plugins.android.kmp.library)
     alias(libs.plugins.kotlin.serialization)
-    `maven-publish`
+    alias(libs.plugins.maven.publish)
 }
+
+description = "The mpv engine's API and mpv's state machine, shared by every platform's engine on libmpv."
 
 kotlin {
     jvmToolchain(25)
@@ -44,7 +46,7 @@ kotlin {
     }
 }
 
-// Consumers name only edde746:mpv-engine; its Gradle metadata leads each platform to the artifact of its target. Those
+// Consumers name only dev.edde746:mpv-engine; its Gradle metadata leads each platform to the artifact of its target. Those
 // are mpv-engine-<target>, but for the JVM and Android targets, whose default names are the desktop and Android
 // engines' own coordinates.
 publishing {

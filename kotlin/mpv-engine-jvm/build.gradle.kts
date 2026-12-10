@@ -6,24 +6,18 @@ plugins {
     alias(libs.plugins.kotlin.jvm)
     alias(libs.plugins.compose.multiplatform)
     alias(libs.plugins.kotlin.compose)
-    `maven-publish`
+    alias(libs.plugins.maven.publish)
 }
 
-kotlin { jvmToolchain(25) }
+description = "The Windows and Linux mpv engine: libmpv over the JDK's FFM API, drawn under Compose."
 
-java { withSourcesJar() }
+kotlin { jvmToolchain(25) }
 
 dependencies {
     api(project(":mpv-engine"))
     api(libs.compose.foundation)
     implementation(libs.kotlinx.coroutines.swing)
     testImplementation(kotlin("test-junit"))
-}
-
-publishing {
-    publications {
-        create<MavenPublication>("maven") { from(components["java"]) }
-    }
 }
 
 // -- libmpv: tests --

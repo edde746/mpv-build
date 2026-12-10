@@ -38,6 +38,7 @@ which take nothing new.
 | `Sources/MpvEngine/`, `Tests/MpvEngineTests/` | The `MpvEngine` Swift engine over libmpv and its tests (`swift test`); see [docs/apple.md](docs/apple.md#the-mpvengine-product). |
 | `platforms/<group>/` | The android, linux and windows drivers, each defined by its `group.json`. `platforms/android/lib/` is the mpv-android library. |
 | `kotlin/` | The Kotlin mpv engine: `mpv-engine` (multiplatform), `mpv-engine-jvm` (Windows, Linux) and `mpv-engine-android`; see [docs/kotlin.md](docs/kotlin.md). |
+| `gradle-plugin/` | The `dev.edde746.mpv-artifacts` Gradle plugin, which fetches the pinned desktop tarballs; see [docs/kotlin.md](docs/kotlin.md#gradle-plugin). |
 | `scripts/` | `patches.py` (series), `keys.py` (content keys and the publish gate), `licenses.py` (licence texts), `symbols.py` (debug symbols), `extract.py` (code slicing for tests), and the regression tests. |
 | `docs/` | [Apple](docs/apple.md), [Android](docs/android.md) and [Kotlin engine](docs/kotlin.md) details. |
 
@@ -53,10 +54,10 @@ Consumer notes (pkg-config, AVPlayer passthrough, spatial audio, MpvEngine):
 repository on the AAR's release URL; the key, sha256 and release come from
 `artifacts.json`. Setup, API and helpers: [docs/android.md](docs/android.md).
 
-**Kotlin engine.** `edde746:mpv-engine-jvm` (Windows, Linux) and
-`edde746:mpv-engine-android` play media with these binaries; both bring the
-multiplatform `edde746:mpv-engine`. Setup and tests:
-[docs/kotlin.md](docs/kotlin.md).
+**Kotlin engine.** `dev.edde746:mpv-engine-jvm` (Windows, Linux) and
+`dev.edde746:mpv-engine-android` on Maven Central play media with these
+binaries; both bring the multiplatform `dev.edde746:mpv-engine`. Setup and
+tests: [docs/kotlin.md](docs/kotlin.md).
 
 **Linux and Windows.** Download the asset named in `artifacts.json`
 (`platforms.<group>.libraries.libmpv-<group>.prebuilt.<arch>`) from its

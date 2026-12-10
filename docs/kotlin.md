@@ -5,19 +5,19 @@ repository's libmpv:
 
 | Module | Coordinates | Targets | Holds |
 | --- | --- | --- | --- |
-| `mpv-engine` | `edde746:mpv-engine` | JVM, Android, iOS, tvOS, macOS (arm64 and the simulators) | The engine contract (`PlayerEngine`, `PlayerEngineListener`, `EngineState`), mpv's state machine (`MpvState`, `MpvLifecycle`), the `loadfile` builder (`MpvLoad`), the options every platform sets (`MpvOptions`, `AudioOptions`, `PlaybackOptions`), subtitle style, video layout, skip segments, chapter markers and shader presets |
-| `mpv-engine-jvm` | `edde746:mpv-engine-jvm` | JVM (JDK 25) | The Windows and Linux engine: libmpv over the FFM API (jextract bindings), the Win32 child window and the X11/OpenGL render path under Compose |
-| `mpv-engine-android` | `edde746:mpv-engine-android` | Android (minSdk 26) | The Android engine on the `mpv-android` AAR (`vo=mediacodec` with an OSD surface, `vo=gpu` fallback) |
+| `mpv-engine` | `dev.edde746:mpv-engine` | JVM, Android, iOS, tvOS, macOS (arm64 and the simulators) | The engine contract (`PlayerEngine`, `PlayerEngineListener`, `EngineState`), mpv's state machine (`MpvState`, `MpvLifecycle`), the `loadfile` builder (`MpvLoad`), the options every platform sets (`MpvOptions`, `AudioOptions`, `PlaybackOptions`), subtitle style, video layout, skip segments, chapter markers and shader presets |
+| `mpv-engine-jvm` | `dev.edde746:mpv-engine-jvm` | JVM (JDK 25) | The Windows and Linux engine: libmpv over the FFM API (jextract bindings), the Win32 child window and the X11/OpenGL render path under Compose |
+| `mpv-engine-android` | `dev.edde746:mpv-engine-android` | Android (minSdk 26) | The Android engine on the `mpv-android` AAR (`vo=mediacodec` with an OSD surface, `vo=gpu` fallback) |
 
 The package is `com.edde746.mpv.engine` (`.jvm`, `.android` for the platform
 modules). Every module's version is `mpvEngine.version` in
-`kotlin/gradle.properties`.
+`kotlin/gradle.properties`. They are published on Maven Central.
 
 ## Using it
 
 Depend on `mpv-engine-jvm` or `mpv-engine-android`; both bring `mpv-engine`. A
 Kotlin Multiplatform app's shared code depends on `mpv-engine` and an Apple
-framework exports it (`export("edde746:mpv-engine:<version>")`) so Swift can
+framework exports it (`export("dev.edde746:mpv-engine:<version>")`) so Swift can
 drive `MpvState`, `MpvLifecycle` and `MpvLoad` around its own libmpv handle.
 
 The app passes in what is its own:
@@ -48,9 +48,37 @@ sonames). The JVM needs `--enable-native-access=ALL-UNNAMED`.
 ### Android natives
 
 `mpv-engine-android` depends on `edde746:mpv-android:<key>@aar`, the key
-`artifacts.json` pins. Its POM names the AAR, which is published on a GitHub
-release rather than a Maven repository: resolve it through an Ivy repository
-on the release URL, as `kotlin/settings.gradle.kts` does.
+`artifacts.json` pins at the commit its `kotlin/v<version>` tag names. Its POM
+names the AAR, which is not on Maven Central: it is an asset of one of this
+repository's GitHub releases. A consumer adds an Ivy repository on that
+release's URL beside Maven Central, as `kotlin/settings.gradle.kts` does:
+
+```kotlin
+// settings.gradle.kts. <assetBase>: platforms.android.libraries.mpv-android.assetBase
+// in that commit's artifacts.json, else platforms.android.assetBase, e.g.
+// https://github.com/edde746/mpv-build/releases/download/binaries-<commit>
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+        exclusiveContent {
+            forRepository {
+                ivy {
+                    name = "mpv-build"
+                    url = uri("<assetBase>")
+                    patternLayout { artifact("[artifact]-[revision].[ext]") }
+                    metadataSources { artifact() }
+                }
+            }
+            filter { includeModule("edde746", "mpv-android") }
+        }
+    }
+}
+```
+
+Gradle then resolves `mpv-android-<key>.aar` from that release. Put its sha256
+from `artifacts.json` in the app's dependency verification
+([docs/android.md](android.md)).
 
 ## Building and testing
 
@@ -77,7 +105,25 @@ The jextract bindings in `mpv-engine-jvm/src/main/java` are regenerated with
 
 ## Publishing
 
-`./gradlew publishAllPublicationsToDraftRepository` writes every module to the
-Maven repository in `../../maven`, relative to `kotlin/`. The multiplatform
-module's JVM and Android variants publish as `mpv-engine-common-jvm` and
-`mpv-engine-common-android`, so they don't clash with the platform engines.
+A tag `kotlin/v<version>` publishes every module to Maven Central
+(`.github/workflows/publish-kotlin.yml`): the tag's version must be
+`mpvEngine.version`, the build and its tests pass, then
+`./gradlew publishToMavenCentral` uploads, signs and releases, and the workflow
+waits until Central has published it. A version on Central can't be replaced
+or removed. `./gradlew publishToMavenLocal` builds the same publications
+unsigned into `~/.m2`.
+
+The multiplatform module's JVM and Android variants publish as
+`mpv-engine-common-jvm` and `mpv-engine-common-android`, so they don't clash
+with the platform engines.
+
+## Gradle plugin
+
+`gradle-plugin/` is `dev.edde746:mpv-artifacts-gradle-plugin`, the plugin
+`dev.edde746.mpv-artifacts`: it fetches the libmpv tarballs of one desktop
+group that a consumer's `mpv-build.lock.json` pins, verified against their
+sha256 (`MpvArtifactsPlugin`'s documentation has the setup). A tag
+`gradle-plugin/v<version>` publishes it to Maven Central
+(`.github/workflows/publish-gradle-plugin.yml`), its version being
+`gradle-plugin/build.gradle.kts`'s. `cd gradle-plugin && ./gradlew build` runs
+its tests.
