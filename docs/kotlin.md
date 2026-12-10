@@ -75,9 +75,14 @@ The app passes in what is its own:
   redaction only with one of your own. A logger that throws falls back to the
   platform's log instead of stopping the engine.
 - **TLS roots.** Streams are verified on every platform. On desktop see
-  [TLS](#tls) below. On Android, HTTPS verifies by default against the roots
-  the app's network security config trusts, which the engine exports to a PEM
-  in the app's cache; `AndroidEngineOptions.tlsCaFile` overrides it
+  [TLS](#tls) below. On Android, HTTPS verifies by default against the issuers
+  the app's trust manager accepts (its network security config's base trust:
+  system CAs, plus user CAs where the config trusts them), which the engine
+  exports to a PEM in the app's cache and writes again if the cache is
+  cleared. One PEM serves every host, so the engine trusts the union of those
+  issuers for every host: certificate pinning and per-domain network security
+  config rules don't apply to playback. An app that needs them supplies its
+  own file with `AndroidEngineOptions.tlsCaFile`
   (`MpvPlayerEngine(context, AndroidEngineOptions { … })`).
 - **Playback options.** `PlaybackOptions.of(hardwareDecoding, cacheMegabytes,
   decoder)` maps the app's settings to mpv options.
