@@ -1,6 +1,6 @@
 name: Publish Kotlin engine
 
-# Uploads kotlin/ to Maven Central (dev.edde746:mpv-engine with its platform variants, mpv-engine-jvm,
+# Uploads kotlin/ to Maven Central (dev.edde746:mpv-engine-core with its platform variants, mpv-engine-desktop,
 # mpv-engine-android and mpv-android) when a tag kotlin/v<version> is pushed, as one deployment that Central validates.
 # Nothing is public until the deployment is published from the Central Portal (Deployments, Publish); a version on
 # Central can't be replaced or removed.

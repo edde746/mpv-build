@@ -6,7 +6,7 @@ plugins {
 kotlin { jvmToolchain(25) }
 
 dependencies {
-    implementation("dev.edde746:mpv-engine-jvm:${providers.gradleProperty("mpvVersion").get()}")
+    implementation("dev.edde746:mpv-engine-desktop:${providers.gradleProperty("mpvVersion").get()}")
 }
 
 application {

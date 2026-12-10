@@ -8,7 +8,7 @@ kotlin {
 
     sourceSets {
         commonMain.dependencies {
-            implementation("dev.edde746:mpv-engine:${providers.gradleProperty("mpvVersion").get()}")
+            implementation("dev.edde746:mpv-engine-core:${providers.gradleProperty("mpvVersion").get()}")
         }
     }
 }

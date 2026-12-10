@@ -17,7 +17,7 @@ gradlePlugin {
     plugins {
         register("mpvArtifacts") {
             id = "dev.edde746.mpv-artifacts"
-            implementationClass = "com.edde746.mpv.artifacts.MpvArtifactsPlugin"
+            implementationClass = "dev.edde746.mpv.artifacts.MpvArtifactsPlugin"
             displayName = "mpv-build artifacts"
             description = project.description
         }

@@ -12,7 +12,7 @@ plugins {
 description = "The Android mpv engine on mpv-build's mpv-android library."
 
 android {
-    namespace = "com.edde746.mpv.engine.android"
+    namespace = "dev.edde746.mpv.engine.android"
     // The newest API the engine calls is 35 (the Surface's HDR headroom); mpv-android's AAR asks consumers for 36.
     compileSdk = 36
 
@@ -35,7 +35,7 @@ kotlin {
 }
 
 dependencies {
-    api(project(":mpv-engine"))
+    api(project(":mpv-engine-core"))
     implementation(project.extra["mpv.aar"] as String)
     implementation(libs.kotlinx.coroutines.core)
     testImplementation(kotlin("test-junit"))

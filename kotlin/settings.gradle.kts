@@ -1,6 +1,6 @@
-// The Kotlin mpv engine (docs/kotlin.md): the engine API and mpv's state machine every platform shares (mpv-engine,
-// Kotlin Multiplatform), the desktop engine on libmpv over the JDK's FFM API (mpv-engine-jvm) and the Android engine on
-// this repository's mpv-android library (mpv-engine-android).
+// The Kotlin mpv engine (docs/kotlin.md): the engine API and mpv's state machine every platform shares
+// (mpv-engine-core, Kotlin Multiplatform), the desktop engine on libmpv over the JDK's FFM API (mpv-engine-desktop) and
+// the Android engine on this repository's mpv-android library (mpv-engine-android).
 pluginManagement {
     repositories {
         google()
@@ -53,4 +53,4 @@ gradle.beforeProject {
 
 rootProject.name = "mpv-kotlin"
 
-include(":mpv-engine", ":mpv-engine-jvm", ":mpv-engine-android", ":mpv-android")
+include(":mpv-engine-core", ":mpv-engine-desktop", ":mpv-engine-android", ":mpv-android")

@@ -81,7 +81,7 @@ jobs:
           [[ -z "$missing" ]] || { echo "$missing"; exit 1; }
       - name: Run the desktop engine's libmpv tests
         working-directory: kotlin
-        run: ./gradlew :mpv-engine-jvm:libmpvTest -Pmpv.dir="$RUNNER_TEMP/libmpv"
+        run: ./gradlew :mpv-engine-desktop:libmpvTest -Pmpv.dir="$RUNNER_TEMP/libmpv"
 
   gradle-plugin:
     name: Gradle plugin

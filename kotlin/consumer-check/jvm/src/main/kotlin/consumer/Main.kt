@@ -1,7 +1,7 @@
 package consumer
 
-import com.edde746.mpv.engine.PlayerEngine
-import com.edde746.mpv.engine.jvm.MpvPlayerEngine
+import dev.edde746.mpv.engine.PlayerEngine
+import dev.edde746.mpv.engine.jvm.MpvPlayerEngine
 
 /** Loads the engine API's and the desktop engine's classes: both modules' jars are on the runtime classpath. */
 fun main() {

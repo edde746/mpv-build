@@ -5,12 +5,12 @@ repository's libmpv, and of the Android library they run on:
 
 | Module | Coordinates | Targets | Holds |
 | --- | --- | --- | --- |
-| `mpv-engine` | `dev.edde746:mpv-engine` | JVM, Android, iOS, tvOS, macOS (arm64 and the simulators) | The engine contract (`PlayerEngine`, `PlayerEngineListener`, `EngineState`), mpv's state machine (`MpvState`, `MpvLifecycle`), the `loadfile` builder (`MpvLoad`), the options every platform sets (`MpvOptions`, `AudioOptions`, `PlaybackOptions`), subtitle style, video layout, skip segments, chapter markers and shader presets |
-| `mpv-engine-jvm` | `dev.edde746:mpv-engine-jvm` | JVM (JDK 25) | The Windows and Linux engine: libmpv over the FFM API (jextract bindings), the Win32 child window and the X11/OpenGL render path under Compose |
+| `mpv-engine-core` | `dev.edde746:mpv-engine-core` | JVM, Android, iOS, tvOS, macOS (arm64 and the simulators) | The engine contract (`PlayerEngine`, `PlayerEngineListener`, `EngineState`), mpv's state machine (`MpvState`, `MpvLifecycle`), the `loadfile` builder (`MpvLoad`), the options every platform sets (`MpvOptions`, `AudioOptions`, `PlaybackOptions`), subtitle style, video layout, skip segments, chapter markers and shader presets |
+| `mpv-engine-desktop` | `dev.edde746:mpv-engine-desktop` | JVM (JDK 25) | The Windows and Linux engine: libmpv over the FFM API (jextract bindings), the Win32 child window and the X11/OpenGL render path under Compose |
 | `mpv-engine-android` | `dev.edde746:mpv-engine-android` | Android (minSdk 26) | The Android engine on the `mpv-android` AAR (`vo=mediacodec` with an OSD surface, `vo=gpu` fallback) |
 | `mpv-android` | `dev.edde746:mpv-android` | Android (minSdk 25) | This repository's `mpv-android` AAR as `artifacts.json` pins it, republished unchanged: libmpv, FFmpeg and their JNI glue for every ABI ([docs/android.md](android.md)) |
 
-The package is `com.edde746.mpv.engine` (`.jvm`, `.android` for the platform
+The package is `dev.edde746.mpv.engine` (`.jvm`, `.android` for the platform
 modules). Every module's version is `mpvEngine.version` in
 `kotlin/gradle.properties`. They are published on Maven Central, under the
 GPL-3.0 like the rest of this repository: an app that ships them is bound by its
@@ -18,11 +18,12 @@ terms.
 
 ## Using it
 
-Depend on `mpv-engine-jvm` or `mpv-engine-android`; both bring `mpv-engine`,
-and `mpv-engine-android` brings `mpv-android`. A Kotlin Multiplatform app's
-shared code depends on `mpv-engine` and an Apple framework exports it
-(`export("dev.edde746:mpv-engine:<version>")`) so Swift can drive `MpvState`,
-`MpvLifecycle` and `MpvLoad` around its own libmpv handle.
+Depend on `mpv-engine-desktop` or `mpv-engine-android`; both bring
+`mpv-engine-core`, and `mpv-engine-android` brings `mpv-android`. A Kotlin
+Multiplatform app's shared code depends on `mpv-engine-core` and an Apple
+framework exports it (`export("dev.edde746:mpv-engine-core:<version>")`) so
+Swift can drive `MpvState`, `MpvLifecycle` and `MpvLoad` around its own
+libmpv handle.
 
 ```kotlin
 // settings.gradle.kts
@@ -35,7 +36,7 @@ dependencyResolutionManagement {
 
 // build.gradle.kts of the app
 dependencies {
-    implementation("dev.edde746:mpv-engine-android:0.1.0") // or mpv-engine-jvm
+    implementation("dev.edde746:mpv-engine-android:0.1.0") // or mpv-engine-desktop
 }
 ```
 
@@ -57,10 +58,10 @@ dependencies {
 - **Desktop.** See [Desktop engine](#desktop-engine) below: JDK 25,
   Compose Multiplatform 1.12.1 exactly, and an mpv-build libmpv.
 - **Without Gradle** (Maven, Bazel, a plain classpath): Gradle's module
-  metadata is what leads a consumer of `dev.edde746:mpv-engine` to its JVM or
-  Android artifact, and nothing else reads it. Name the platform artifact
-  instead: `dev.edde746:mpv-engine-common-jvm` for the engine API on the JVM.
-  `mpv-engine-jvm`'s POM already names it.
+  metadata is what leads a consumer of `dev.edde746:mpv-engine-core` to its JVM
+  or Android artifact, and nothing else reads it. Name the platform artifact
+  instead: `dev.edde746:mpv-engine-core-jvm` for the engine API on the JVM.
+  `mpv-engine-desktop`'s POM already names it.
 
 The app passes in what is its own:
 
@@ -147,7 +148,7 @@ color-management-v1).
 
 #### libmpv
 
-`mpv-engine-jvm` doesn't bundle libmpv. It loads an extracted mpv-build
+`mpv-engine-desktop` doesn't bundle libmpv. It loads an extracted mpv-build
 `libmpv-windows` or `libmpv-linux` artifact (`artifacts.json`; the Gradle
 plugin below fetches one), chosen once per process: `MpvNatives.select(dir,
 preload = null)` before the first engine, or the system property
@@ -208,7 +209,7 @@ each module's public API against its dump (below) and the pinned `mpv-android`
 AAR against `artifacts.json`'s sha256. Two suites need more than a build
 machine:
 
-- `./gradlew :mpv-engine-jvm:libmpvTest -Pmpv.dir=<dir>` (or `MPV_DIR`) runs the
+- `./gradlew :mpv-engine-desktop:libmpvTest -Pmpv.dir=<dir>` (or `MPV_DIR`) runs the
   desktop engine windowless against an extracted libmpv, on Windows and Linux.
   On Linux set `MPV_PRELOAD` to the preload directory. The Libraries workflow
   runs it on Linux.
@@ -218,8 +219,8 @@ machine:
   `mediaUrl` (default `http://127.0.0.1:8765/sample.mkv`) and the `/matrix/`
   files and live stream `MpvPlayerEngineDeviceTest` names beside it.
 
-The jextract bindings in `mpv-engine-jvm/src/main/java` are regenerated with
-`mpv-engine-jvm/jextract/generate.sh` (`MPV_INCLUDE` names mpv's headers).
+The jextract bindings in `mpv-engine-desktop/src/main/java` are regenerated with
+`mpv-engine-desktop/jextract/generate.sh` (`MPV_INCLUDE` names mpv's headers).
 
 ### Public API
 
@@ -268,8 +269,9 @@ So: merge to `main`, wait for the Libraries workflow to pass, then push the tag
 on that commit. A dispatch of the workflow runs `verify` alone.
 
 The modules' artifacts carry this repository's `LICENSE` and `kotlin/NOTICE`
-under `META-INF/licenses/<module>/`. The multiplatform module's JVM and Android
-variants publish as `mpv-engine-common-jvm` and `mpv-engine-common-android`.
+under `META-INF/licenses/<module>/`. The multiplatform module's variants publish
+as `mpv-engine-core-<target>`: `mpv-engine-core-jvm`, `mpv-engine-core-android`,
+`mpv-engine-core-iosarm64` and so on.
 
 ### Repository settings
 
