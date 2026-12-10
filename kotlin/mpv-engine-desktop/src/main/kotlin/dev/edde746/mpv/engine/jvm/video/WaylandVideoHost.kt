@@ -49,6 +49,9 @@ internal class WaylandVideoHost(private val log: EngineLog) : VideoHost {
     @Volatile private var toneMapping = HdrToneMapping.COMPOSITOR
     private val parentPainted: () -> Unit = { plane?.parentFrame() }
 
+    /** The video's latest layout (UI thread), for a plane that starts after it ([attach]). */
+    private var laidOut: LayoutCoordinates? = null
+
     override fun attach(window: Window, onReady: () -> Unit): Boolean {
         if (this.window != null) return true
         val frame = window as? WaylandWindow
@@ -61,6 +64,8 @@ internal class WaylandVideoHost(private val log: EngineLog) : VideoHost {
                 it.setToneMapping(toneMapping)
             }
             frame.onPaint(parentPainted)
+            // The video's bounds may have been laid out before the plane existed, with no layout since.
+            laidOut?.takeIf { it.isAttached }?.let(::place)
         } catch (t: Throwable) {
             log.e(TAG, t) { "the video plane could not start" }
             planeError = t.message ?: t.toString()
@@ -175,6 +180,7 @@ internal class WaylandVideoHost(private val log: EngineLog) : VideoHost {
      * and the window's hole there, in AWT's units. The plane sizes its buffer itself ([VideoPlane.setRect]).
      */
     private fun place(coordinates: LayoutCoordinates) {
+        laidOut = coordinates
         val w = window ?: return
         val p = plane ?: return
         val scale = w.graphicsConfiguration.defaultTransform.scaleX
