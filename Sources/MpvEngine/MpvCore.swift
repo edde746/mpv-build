@@ -1,6 +1,7 @@
 import Foundation
 import Libmpv
 import QuartzCore
+import Security
 
 #if !compiler(>=6.2)
 #error("MpvEngine needs Swift 6.2 or later (Xcode 26): it builds against the iOS, tvOS and macOS 26 SDKs")
@@ -348,12 +349,20 @@ public final class MpvCore: @unchecked Sendable {
         )
     }
 
-    /// The roots file `start` refuses before libmpv reads it: unreadable, or without a PEM certificate.
+    /// The roots file `start` refuses before libmpv reads it: unreadable, without a PEM certificate, or with one that
+    /// doesn't parse (OpenSSL refuses the whole file then, and every HTTPS stream fails as it connects).
     private static func checkRoots(_ caFile: String) throws {
-        guard let pem = FileManager.default.contents(atPath: caFile),
-              pem.range(of: Data("-----BEGIN CERTIFICATE-----".utf8)) != nil
-        else {
-            throw MpvError(code: MPV_ERROR_OPTION_ERROR.rawValue, description: "tls-ca-file \(caFile): no PEM certificate to read")
+        func refuse(_ reason: String) -> MpvError {
+            MpvError(code: MPV_ERROR_OPTION_ERROR.rawValue, description: "tls-ca-file \(caFile): \(reason)")
+        }
+        guard let data = FileManager.default.contents(atPath: caFile) else { throw refuse("can't be read") }
+        let blocks = String(decoding: data, as: UTF8.self).components(separatedBy: "-----BEGIN CERTIFICATE-----").dropFirst()
+        guard !blocks.isEmpty else { throw refuse("holds no PEM certificate") }
+        for (index, block) in blocks.enumerated() {
+            guard let end = block.range(of: "-----END CERTIFICATE-----"),
+                  let der = Data(base64Encoded: String(block[..<end.lowerBound]), options: .ignoreUnknownCharacters),
+                  SecCertificateCreateWithData(nil, der as CFData) != nil
+            else { throw refuse("certificate \(index + 1) of \(blocks.count) doesn't parse") }
         }
     }
 

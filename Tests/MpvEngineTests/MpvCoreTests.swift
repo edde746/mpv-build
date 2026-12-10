@@ -198,14 +198,31 @@ final class MpvCoreTests: XCTestCase {
         let file = try temporaryFile("roots.pem", contents: "not a certificate\n")
         XCTAssertThrowsError(try start(tls: .verify(caFile: file))) { error in
             // The file's path as the redactor leaves it: the temporary directory's UUID goes.
-            XCTAssertEqual((error as? MpvError)?.description, "tls-ca-file \(MpvRedactor.standard.redact(file)): no PEM certificate to read")
+            XCTAssertEqual((error as? MpvError)?.description, "tls-ca-file \(MpvRedactor.standard.redact(file)): holds no PEM certificate")
+        }
+        XCTAssertFalse(core.queue.sync { core.isRunning })
+    }
+
+    /// A malformed certificate after a good one: OpenSSL would refuse the whole file as playback connects.
+    func testARootsFileWithACertificateThatDoesNotParseFailsTheStart() throws {
+        let roots = try String(contentsOfFile: systemRoots(), encoding: .utf8)
+        let good = try XCTUnwrap(roots.range(of: "-----BEGIN CERTIFICATE-----").flatMap { begin in
+            roots.range(of: "-----END CERTIFICATE-----", range: begin.upperBound..<roots.endIndex).map { roots[begin.lowerBound..<$0.upperBound] }
+        })
+        let file = try temporaryFile(
+            "roots.pem", contents: good + "\n-----BEGIN CERTIFICATE-----\nMIIBbm90IGEgY2VydGlmaWNhdGU=\n-----END CERTIFICATE-----\n"
+        )
+        XCTAssertThrowsError(try start(tls: .verify(caFile: file))) { error in
+            XCTAssertEqual(
+                (error as? MpvError)?.description, "tls-ca-file \(MpvRedactor.standard.redact(file)): certificate 2 of 2 doesn't parse"
+            )
         }
         XCTAssertFalse(core.queue.sync { core.isRunning })
     }
 
     func testAMissingRootsFileFailsTheStart() {
         XCTAssertThrowsError(try start(tls: .verify(caFile: "/no/such/roots.pem"))) { error in
-            XCTAssertEqual((error as? MpvError)?.description, "tls-ca-file /no/such/roots.pem: no PEM certificate to read")
+            XCTAssertEqual((error as? MpvError)?.description, "tls-ca-file /no/such/roots.pem: can't be read")
         }
     }
 

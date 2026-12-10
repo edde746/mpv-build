@@ -59,8 +59,9 @@ what to set, observe and show, and builds on these pieces.
   `tls-verify=yes` with a PEM of the roots to trust: mpv-build's FFmpeg uses
   OpenSSL, which reads neither the system's trust store nor the app's, so
   the app ships or writes that file (Mozilla's roots, as curl publishes them
-  in `cacert.pem`, with any it trusts besides). `start` fails when the file
-  holds no certificate. `.insecure` (`tls-verify=no`) is the explicit opt-out.
+  in `cacert.pem`, with any it trusts besides). `start` fails, naming why,
+  when the file can't be read, holds no PEM certificate, or holds one that
+  doesn't parse. `.insecure` (`tls-verify=no`) is the explicit opt-out.
   An option or a config file that changes either value fails the start.
 - **Redaction.** Every log line (`MpvEvent.logMessage`) and every error the
   core reports passes through `MpvCore(redact:)` first, `MpvRedactor`'s rules

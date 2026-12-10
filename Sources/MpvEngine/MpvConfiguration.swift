@@ -31,7 +31,8 @@ public struct MpvObservation: Equatable, Sendable {
 /// (curl's `cacert.pem`) with any the app trusts besides.
 public enum MpvTLS: Equatable, Sendable {
     /// Every server is checked against the roots in the PEM file at `caFile` (`tls-verify=yes`, `tls-ca-file`).
-    /// `MpvCore.start` fails when the file can't be read or holds no certificate.
+    /// `MpvCore.start` fails, naming why, when the file can't be read, holds no PEM certificate, or holds one that
+    /// doesn't parse.
     case verify(caFile: String)
     /// No server is checked (`tls-verify=no`, mpv's own default): an HTTPS stream's server may be anyone, and what the
     /// request carries (its headers, a token in its URL) goes to whoever answers.
