@@ -5,6 +5,8 @@ import org.jetbrains.kotlin.gradle.dsl.abi.ExperimentalAbiValidation
 plugins {
     `kotlin-dsl`
     id("com.vanniktech.maven.publish") version "0.37.0"
+    // The -javadoc.jar: the KDoc as javadoc (the publishing plugin picks Dokka up).
+    id("org.jetbrains.dokka-javadoc") version "2.3.1"
 }
 
 group = "dev.edde746"
@@ -41,9 +43,20 @@ kotlin {
 @OptIn(ExperimentalAbiValidation::class)
 tasks.named("check") { dependsOn(kotlin.abiValidation.checkTaskProvider) }
 
-// Every jar (the plugin, its sources and javadoc) carries the GPL's text and the notice.
-tasks.withType<Jar>().configureEach {
+// Every archive (the plugin's jar, its sources and javadoc jars) carries the GPL's text and the notice.
+tasks.withType<AbstractArchiveTask>().configureEach {
     from(files("../LICENSE", "NOTICE")) { into("META-INF/licenses/${project.name}") }
+}
+
+// `./gradlew publishAllPublicationsToStagingRepository`: the publication as Central would get it, in
+// build/staging-repo, for the consumer check (consumer-check/) before a release.
+publishing {
+    repositories {
+        maven {
+            name = "staging"
+            url = uri(layout.buildDirectory.dir("staging-repo"))
+        }
+    }
 }
 
 // Maven Central: `./gradlew publishToMavenCentral` uploads and signs the plugin and its marker
