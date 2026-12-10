@@ -1196,9 +1196,11 @@ final class dev.edde746.mpv.engine/MpvLifecycle { // dev.edde746.mpv.engine/MpvL
     final fun audioRendering(dev.edde746.mpv.engine/AudioRendering?) // dev.edde746.mpv.engine/MpvLifecycle.audioRendering|audioRendering(dev.edde746.mpv.engine.AudioRendering?){}[0]
     final fun double(kotlin/String, kotlin/Double) // dev.edde746.mpv.engine/MpvLifecycle.double|double(kotlin.String;kotlin.Double){}[0]
     final fun endFile(kotlin/Int, kotlin/Int, kotlin/String) // dev.edde746.mpv.engine/MpvLifecycle.endFile|endFile(kotlin.Int;kotlin.Int;kotlin.String){}[0]
+    final fun endFileOf(kotlin/Long?, kotlin/Int, kotlin/Int, kotlin/String) // dev.edde746.mpv.engine/MpvLifecycle.endFileOf|endFileOf(kotlin.Long?;kotlin.Int;kotlin.Int;kotlin.String){}[0]
     final fun endHold(kotlin/Boolean) // dev.edde746.mpv.engine/MpvLifecycle.endHold|endHold(kotlin.Boolean){}[0]
     final fun fail(dev.edde746.mpv.engine/EngineError) // dev.edde746.mpv.engine/MpvLifecycle.fail|fail(dev.edde746.mpv.engine.EngineError){}[0]
     final fun fileLoaded(): kotlin/Boolean // dev.edde746.mpv.engine/MpvLifecycle.fileLoaded|fileLoaded(){}[0]
+    final fun fileLoadedOf(kotlin/Long?): kotlin/Boolean // dev.edde746.mpv.engine/MpvLifecycle.fileLoadedOf|fileLoadedOf(kotlin.Long?){}[0]
     final fun flag(kotlin/String, kotlin/Boolean) // dev.edde746.mpv.engine/MpvLifecycle.flag|flag(kotlin.String;kotlin.Boolean){}[0]
     final fun hold(kotlin/Boolean) // dev.edde746.mpv.engine/MpvLifecycle.hold|hold(kotlin.Boolean){}[0]
     final fun keepOutgoing() // dev.edde746.mpv.engine/MpvLifecycle.keepOutgoing|keepOutgoing(){}[0]
@@ -1207,10 +1209,12 @@ final class dev.edde746.mpv.engine/MpvLifecycle { // dev.edde746.mpv.engine/MpvL
     final fun nextLoadId(): kotlin/Long // dev.edde746.mpv.engine/MpvLifecycle.nextLoadId|nextLoadId(){}[0]
     final fun outputRange(dev.edde746.mpv.engine/DynamicRange?) // dev.edde746.mpv.engine/MpvLifecycle.outputRange|outputRange(dev.edde746.mpv.engine.DynamicRange?){}[0]
     final fun playbackRestart(): kotlin/Boolean // dev.edde746.mpv.engine/MpvLifecycle.playbackRestart|playbackRestart(){}[0]
+    final fun playbackRestartOf(kotlin/Long?): kotlin/Boolean // dev.edde746.mpv.engine/MpvLifecycle.playbackRestartOf|playbackRestartOf(kotlin.Long?){}[0]
     final fun publishable(): dev.edde746.mpv.engine/EngineState? // dev.edde746.mpv.engine/MpvLifecycle.publishable|publishable(){}[0]
     final fun republish() // dev.edde746.mpv.engine/MpvLifecycle.republish|republish(){}[0]
     final fun seekInPlace() // dev.edde746.mpv.engine/MpvLifecycle.seekInPlace|seekInPlace(){}[0]
     final fun startFile() // dev.edde746.mpv.engine/MpvLifecycle.startFile|startFile(){}[0]
+    final fun startFileOf(kotlin/Long?): kotlin/Boolean // dev.edde746.mpv.engine/MpvLifecycle.startFileOf|startFileOf(kotlin.Long?){}[0]
     final fun stats(dev.edde746.mpv.engine/PlaybackStats?) // dev.edde746.mpv.engine/MpvLifecycle.stats|stats(dev.edde746.mpv.engine.PlaybackStats?){}[0]
     final fun text(kotlin/String, kotlin/String) // dev.edde746.mpv.engine/MpvLifecycle.text|text(kotlin.String;kotlin.String){}[0]
     final fun unavailable(kotlin/String) // dev.edde746.mpv.engine/MpvLifecycle.unavailable|unavailable(kotlin.String){}[0]
@@ -1228,6 +1232,16 @@ final class dev.edde746.mpv.engine/MpvLifecycle { // dev.edde746.mpv.engine/MpvL
         final val TEXTS // dev.edde746.mpv.engine/MpvLifecycle.Companion.TEXTS|{}TEXTS[0]
             final fun <get-TEXTS>(): kotlin.collections/List<kotlin/String> // dev.edde746.mpv.engine/MpvLifecycle.Companion.TEXTS.<get-TEXTS>|<get-TEXTS>(){}[0]
     }
+}
+
+final class dev.edde746.mpv.engine/MpvLoadEntries { // dev.edde746.mpv.engine/MpvLoadEntries|null[0]
+    constructor <init>() // dev.edde746.mpv.engine/MpvLoadEntries.<init>|<init>(){}[0]
+
+    final val newest // dev.edde746.mpv.engine/MpvLoadEntries.newest|{}newest[0]
+        final fun <get-newest>(): kotlin/Long? // dev.edde746.mpv.engine/MpvLoadEntries.newest.<get-newest>|<get-newest>(){}[0]
+
+    final fun issued(kotlin/Long, kotlin/Long) // dev.edde746.mpv.engine/MpvLoadEntries.issued|issued(kotlin.Long;kotlin.Long){}[0]
+    final fun loadOf(kotlin/Long?): kotlin/Long? // dev.edde746.mpv.engine/MpvLoadEntries.loadOf|loadOf(kotlin.Long?){}[0]
 }
 
 final class dev.edde746.mpv.engine/MpvRedactor { // dev.edde746.mpv.engine/MpvRedactor|null[0]

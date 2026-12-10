@@ -1,15 +1,11 @@
 package dev.edde746.mpv.engine.android
 
-import dev.edde746.mpv.engine.MpvLifecycle
+import dev.edde746.mpv.engine.MpvLoadEntries
 
 /**
- * Which load each of mpv's playlist entries (`playlist_entry_id`) belongs to, so that an event mpv delivers late never
- * counts for a newer load: mpv's listener thread and the engine's executor differ, and a replaced file's start-file,
- * file-loaded or hook can reach the engine after the next load went out.
- *
- * A load's `loadfile` creates one entry and returns its id ([issued]). The entries its file's playlist adds (a redirect
- * to a playlist's files) are created after it and before the next load's: mpv numbers entries in creation order, so an
- * entry belongs to the newest load whose own entry is not above it ([loadOf]).
+ * Which load each of mpv's playlist entries belongs to ([MpvLoadEntries]), for mpv's callbacks: mpv's listener thread
+ * and the engine's executor differ, and a replaced file's start-file, file-loaded or hook can reach the engine after
+ * the next load went out.
  *
  * While a `loadfile` runs, its entry is unknown and mpv may already deliver that entry's events: an entry above every
  * known one is then either the new load's or a playlist file of the one before. Such an event waits, without blocking
@@ -23,8 +19,8 @@ internal class LoadEntries(private val failed: (Exception) -> Unit) {
 
     private val lock = Any()
 
-    /** Load ids and the entries their `loadfile` created, oldest first; the last [KEPT]. Under [lock]. */
-    private val loads = ArrayDeque<Pair<Long, Long>>()
+    /** Load ids and the entries their `loadfile` created. Under [lock]. */
+    private val loads = MpvLoadEntries()
 
     /** `loadfile`s under way. Under [lock]. */
     private var issuing = 0
@@ -47,10 +43,7 @@ internal class LoadEntries(private val failed: (Exception) -> Unit) {
     fun issued(loadId: Long, entry: Long?) {
         synchronized(lock) {
             issuing--
-            if (entry != null) {
-                loads.addLast(loadId to entry)
-                if (loads.size > KEPT) loads.removeFirst()
-            }
+            if (entry != null) loads.issued(loadId, entry)
             if (draining || waiting.isEmpty()) return
             draining = true
         }
@@ -108,35 +101,9 @@ internal class LoadEntries(private val failed: (Exception) -> Unit) {
     private fun known(delivery: Delivery): Boolean {
         val entry = delivery.entry
         if (!delivery.attributed || entry == null || issuing == 0) return true
-        val newest = loads.lastOrNull()?.second ?: return false
+        val newest = loads.newest ?: return false
         return entry <= newest
     }
 
-    private fun ownerOf(entry: Long?): Long? {
-        if (entry == null) return null
-        return loads.lastOrNull { it.second <= entry }?.first
-    }
-
-    private companion object {
-        /** How many loads back an entry is still told apart: far more than mpv ever has events queued for. */
-        const val KEPT = 16
-    }
-}
-
-/** mpv's `start-file` of a file of [load] ([LoadEntries.loadOf]): the file starts only when [load] is the current load. */
-internal fun MpvLifecycle.startFileOf(load: Long?): Boolean {
-    if (load != state.loadId) return false
-    startFile()
-    return true
-}
-
-/** mpv's `file-loaded` of a file of [load]: true when it is the current load's file ([MpvLifecycle.fileLoaded]). */
-internal fun MpvLifecycle.fileLoadedOf(load: Long?): Boolean = load == state.loadId && fileLoaded()
-
-/** mpv's `playback-restart` of a file of [load]: true for the current load's file's first ([MpvLifecycle.playbackRestart]). */
-internal fun MpvLifecycle.playbackRestartOf(load: Long?): Boolean = load == state.loadId && playbackRestart()
-
-/** mpv's `end-file` of a file of [load]: ends the current load's file only ([MpvLifecycle.endFile]). */
-internal fun MpvLifecycle.endFileOf(load: Long?, reason: Int, error: Int, message: String) {
-    if (load == state.loadId) endFile(reason, error, message)
+    private fun ownerOf(entry: Long?): Long? = loads.loadOf(entry)
 }

@@ -806,9 +806,11 @@ public final class dev/edde746/mpv/engine/MpvLifecycle {
 	public final fun audioRendering (Ldev/edde746/mpv/engine/AudioRendering;)V
 	public final fun double (Ljava/lang/String;D)V
 	public final fun endFile (IILjava/lang/String;)V
+	public final fun endFileOf (Ljava/lang/Long;IILjava/lang/String;)V
 	public final fun endHold (Z)V
 	public final fun fail (Ldev/edde746/mpv/engine/EngineError;)V
 	public final fun fileLoaded ()Z
+	public final fun fileLoadedOf (Ljava/lang/Long;)Z
 	public final fun flag (Ljava/lang/String;Z)V
 	public final fun getHeld ()Z
 	public final fun getState ()Ldev/edde746/mpv/engine/EngineState;
@@ -823,10 +825,12 @@ public final class dev/edde746/mpv/engine/MpvLifecycle {
 	public final fun nextLoadId ()J
 	public final fun outputRange (Ldev/edde746/mpv/engine/DynamicRange;)V
 	public final fun playbackRestart ()Z
+	public final fun playbackRestartOf (Ljava/lang/Long;)Z
 	public final fun publishable ()Ldev/edde746/mpv/engine/EngineState;
 	public final fun republish ()V
 	public final fun seekInPlace ()V
 	public final fun startFile ()V
+	public final fun startFileOf (Ljava/lang/Long;)Z
 	public final fun stats (Ldev/edde746/mpv/engine/PlaybackStats;)V
 	public final fun text (Ljava/lang/String;Ljava/lang/String;)V
 	public final fun unavailable (Ljava/lang/String;)V
@@ -856,6 +860,13 @@ public final class dev/edde746/mpv/engine/MpvLoad {
 	public final fun refusalFailsLoad (Ljava/lang/String;)Z
 	public final fun streamBufferBytes (Ljava/lang/String;Ljava/lang/Integer;J)Ljava/lang/Long;
 	public static synthetic fun streamBufferBytes$default (Ldev/edde746/mpv/engine/MpvLoad;Ljava/lang/String;Ljava/lang/Integer;JILjava/lang/Object;)Ljava/lang/Long;
+}
+
+public final class dev/edde746/mpv/engine/MpvLoadEntries {
+	public fun <init> ()V
+	public final fun getNewest ()Ljava/lang/Long;
+	public final fun issued (JJ)V
+	public final fun loadOf (Ljava/lang/Long;)Ljava/lang/Long;
 }
 
 public final class dev/edde746/mpv/engine/MpvOptionsKt {

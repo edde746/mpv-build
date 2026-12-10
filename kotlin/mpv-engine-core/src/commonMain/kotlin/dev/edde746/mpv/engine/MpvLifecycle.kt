@@ -217,6 +217,30 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
         }
     }
 
+    /*
+     * mpv's file events of a file of `load`, the load its playlist entry belongs to ([MpvLoadEntries.loadOf]): they
+     * count only while that load is current, so a replaced file's event the engine reads after the next load went out
+     * neither starts, opens nor ends that load's file.
+     */
+
+    /** mpv's `start-file` of a file of [load]: the file starts ([startFile]) only when [load] is the current load. */
+    public fun startFileOf(load: Long?): Boolean {
+        if (load != state.loadId) return false
+        startFile()
+        return true
+    }
+
+    /** mpv's `file-loaded` of a file of [load]: true when it is the current load's file ([fileLoaded]). */
+    public fun fileLoadedOf(load: Long?): Boolean = load == state.loadId && fileLoaded()
+
+    /** mpv's `playback-restart` of a file of [load]: true for the current load's file's first ([playbackRestart]). */
+    public fun playbackRestartOf(load: Long?): Boolean = load == state.loadId && playbackRestart()
+
+    /** mpv's `end-file` of a file of [load]: ends the current load's file only ([endFile]). */
+    public fun endFileOf(load: Long?, reason: Int, error: Int, message: String) {
+        if (load == state.loadId) endFile(reason, error, message)
+    }
+
     /**
      * One of mpv's log lines, as mpv wrote it (URLs and all); [error] for an error or fatal one, [warning] for one at
      * warning level or worse (the engines ask mpv for those), [prefix] mpv's module prefix ("ffmpeg", "af", "cplayer";
