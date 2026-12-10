@@ -1,0 +1,8 @@
+mpv-artifacts-gradle-plugin (dev.edde746:mpv-artifacts-gradle-plugin, the Gradle plugin dev.edde746.mpv-artifacts)
+is part of mpv-build, https://github.com/edde746/mpv-build.
+
+It is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License
+version 3 as published by the Free Software Foundation. It is distributed WITHOUT ANY WARRANTY; without even the
+implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. LICENSE, beside this file, is the license's
+full text. The source code is at https://github.com/edde746/mpv-build (gradle-plugin/), and in the -sources.jar
+published beside this artifact.

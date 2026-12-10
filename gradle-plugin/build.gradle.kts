@@ -1,5 +1,6 @@
 import com.vanniktech.maven.publish.DeploymentValidation
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.dsl.abi.ExperimentalAbiValidation
 
 plugins {
     `kotlin-dsl`
@@ -21,19 +22,37 @@ gradlePlugin {
     }
 }
 
-// The oldest JVM Gradle 9 runs on.
+// The oldest JVM Gradle 9 runs on, against its class library (-Xjdk-release), not the build JDK's.
 java {
     sourceCompatibility = JavaVersion.VERSION_17
     targetCompatibility = JavaVersion.VERSION_17
 }
-kotlin { compilerOptions { jvmTarget = JvmTarget.JVM_17 } }
+tasks.withType<JavaCompile>().configureEach { options.release = 17 }
+kotlin {
+    explicitApi()
+    compilerOptions {
+        jvmTarget = JvmTarget.JVM_17
+        freeCompilerArgs.add("-Xjdk-release=17")
+    }
+    // The public API's dump, api/: `./gradlew updateKotlinAbi` rewrites it, `check` fails when the API differs.
+    @OptIn(ExperimentalAbiValidation::class)
+    abiValidation {}
+}
+@OptIn(ExperimentalAbiValidation::class)
+tasks.named("check") { dependsOn(kotlin.abiValidation.checkTaskProvider) }
 
-// Maven Central: `./gradlew publishToMavenCentral` uploads, signs and releases the plugin and its marker
-// (dev.edde746.mpv-artifacts:dev.edde746.mpv-artifacts.gradle.plugin), with the credentials and the signing key in
+// Every jar (the plugin, its sources and javadoc) carries the GPL's text and the notice.
+tasks.withType<Jar>().configureEach {
+    from(files("../LICENSE", "NOTICE")) { into("META-INF/licenses/${project.name}") }
+}
+
+// Maven Central: `./gradlew publishToMavenCentral` uploads and signs the plugin and its marker
+// (dev.edde746.mpv-artifacts:dev.edde746.mpv-artifacts.gradle.plugin) as one deployment and waits until Central has
+// validated it; it is released from the Central Portal (Deployments, Publish). The credentials and the signing key are
 // ORG_GRADLE_PROJECT_mavenCentralUsername, ..._mavenCentralPassword, ..._signingInMemoryKey and
-// ..._signingInMemoryKeyPassword (the publish-gradle-plugin workflow sets them from the repository's secrets).
+// ..._signingInMemoryKeyPassword (the publish-gradle-plugin workflow sets them from the `release` environment).
 mavenPublishing {
-    publishToMavenCentral(automaticRelease = true, validateDeployment = DeploymentValidation.PUBLISHED)
+    publishToMavenCentral(automaticRelease = false, validateDeployment = DeploymentValidation.VALIDATED)
     // Central needs every file signed; without a key (publishToMavenLocal, a local build) nothing is.
     if (providers.gradleProperty("signingInMemoryKey").isPresent) {
         signAllPublications()
@@ -46,7 +65,7 @@ mavenPublishing {
         inceptionYear = "2026"
         licenses {
             license {
-                name = "GPL-3.0"
+                name = "GPL-3.0-only"
                 url = "https://www.gnu.org/licenses/gpl-3.0.txt"
                 distribution = "repo"
             }

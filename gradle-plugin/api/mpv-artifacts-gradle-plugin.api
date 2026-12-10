@@ -1,0 +1,13 @@
+public abstract class com/edde746/mpv/artifacts/MpvArtifactsExtension {
+	public fun <init> ()V
+	public abstract fun getApplePinFile ()Lorg/gradle/api/file/RegularFileProperty;
+	public abstract fun getGroup ()Lorg/gradle/api/provider/Property;
+	public abstract fun getLockFile ()Lorg/gradle/api/file/RegularFileProperty;
+}
+
+public final class com/edde746/mpv/artifacts/MpvArtifactsPlugin : org/gradle/api/Plugin {
+	public fun <init> ()V
+	public synthetic fun apply (Ljava/lang/Object;)V
+	public fun apply (Lorg/gradle/api/Project;)V
+}
+
