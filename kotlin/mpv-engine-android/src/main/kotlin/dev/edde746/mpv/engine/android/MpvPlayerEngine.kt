@@ -470,6 +470,19 @@ public class MpvPlayerEngine(
         }
     }
 
+    /**
+     * Applies [request] ([audio]) and tells the app's events the state mpv took ([MpvEngineEvents.onAudioState]), the
+     * one kept when mpv refused a write, whose error goes on to the caller.
+     */
+    private fun reconcileAudio(request: AudioStateReconciler.Request) {
+        try {
+            audio.reconcile(request)
+        } finally {
+            val applied = audio.accepted
+            event("audio state") { it.onAudioState(applied) }
+        }
+    }
+
     // PlayerEngine
 
     /**
@@ -776,7 +789,7 @@ public class MpvPlayerEngine(
         if (!speed.isFinite()) return
         submit("speed") {
             val p = player ?: return@submit
-            audio.reconcile(audio.requestRate(speed.coerceIn(MIN_SPEED, MAX_SPEED)))
+            reconcileAudio(audio.requestRate(speed.coerceIn(MIN_SPEED, MAX_SPEED)))
             applyOperatingRate(p)
         }
     }
@@ -895,13 +908,13 @@ public class MpvPlayerEngine(
     /** [ANDROID_LOUDNESS_NORMALIZATION_FILTER] in mpv's `af` (empty for off), with passthrough out of its way. */
     override fun setAudioNormalization(enabled: Boolean) {
         submit("audio normalization") {
-            if (player != null) audio.reconcile(audio.requestNormalization(enabled))
+            if (player != null) reconcileAudio(audio.requestNormalization(enabled))
         }
     }
 
     override fun setAudioChannels(channels: AudioChannels, downmix: Downmix) {
         submit("audio channels") {
-            if (player != null) audio.reconcile(audio.requestChannels(channels, downmix))
+            if (player != null) reconcileAudio(audio.requestChannels(channels, downmix))
         }
     }
 
@@ -1101,7 +1114,7 @@ public class MpvPlayerEngine(
     public fun setAudioPassthrough(codecs: List<String>) {
         submit("audio passthrough") {
             passthroughCodecs = codecs
-            if (player != null) audio.reconcile(audio.requestPassthrough(codecs.isNotEmpty()))
+            if (player != null) reconcileAudio(audio.requestPassthrough(codecs.isNotEmpty()))
         }
     }
 
@@ -2050,7 +2063,9 @@ public class MpvPlayerEngine(
                     }
                 }
                 is MpvEvent.FileLoaded -> {
-                    publish { fileLoaded() }
+                    var opened: Long? = null
+                    publish { if (fileLoaded()) opened = state.loadId }
+                    opened?.let { id -> event("file opened") { it.onFileOpened(id) } }
                     submit("decode stall watch") { watchDecodeStall() }
                 }
                 is MpvEvent.PlaybackRestart -> {

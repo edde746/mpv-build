@@ -488,6 +488,18 @@ class MpvLifecycleTest {
     }
 
     @Test
+    fun aFileLoadedIsTheLoadsOwnOnlyOnceMpvStartedItsFile() {
+        mpv.load(1)
+        mpv.startFile()
+        assertTrue(mpv.fileLoaded(), "the load's file")
+        mpv.load(2)
+        assertFalse(mpv.fileLoaded(), "the replaced file's, before mpv starts the load's")
+        mpv.startFile()
+        assertTrue(mpv.fileLoaded())
+        assertEquals(2L, mpv.state.loadId)
+    }
+
+    @Test
     fun aLoadStoppedBeforeItsFileLoadedIsNoErrorWhateverItLogged() {
         mpv.load(1)
         mpv.startFile()

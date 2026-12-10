@@ -92,6 +92,8 @@ public final class dev/edde746/mpv/engine/android/HdrToSdr : java/lang/Enum {
 }
 
 public abstract interface class dev/edde746/mpv/engine/android/MpvEngineEvents {
+	public fun onAudioState (Ldev/edde746/mpv/engine/AudioState;)V
+	public fun onFileOpened (J)V
 	public fun onLoad ()V
 	public fun onLoadfile ()V
 	public fun onPlaying ()V
@@ -101,6 +103,8 @@ public abstract interface class dev/edde746/mpv/engine/android/MpvEngineEvents {
 }
 
 public final class dev/edde746/mpv/engine/android/MpvEngineEvents$DefaultImpls {
+	public static fun onAudioState (Ldev/edde746/mpv/engine/android/MpvEngineEvents;Ldev/edde746/mpv/engine/AudioState;)V
+	public static fun onFileOpened (Ldev/edde746/mpv/engine/android/MpvEngineEvents;J)V
 	public static fun onLoad (Ldev/edde746/mpv/engine/android/MpvEngineEvents;)V
 	public static fun onLoadfile (Ldev/edde746/mpv/engine/android/MpvEngineEvents;)V
 	public static fun onPlaying (Ldev/edde746/mpv/engine/android/MpvEngineEvents;)V

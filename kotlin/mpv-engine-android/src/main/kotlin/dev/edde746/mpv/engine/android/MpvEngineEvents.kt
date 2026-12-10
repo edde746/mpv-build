@@ -1,5 +1,7 @@
 package dev.edde746.mpv.engine.android
 
+import dev.edde746.mpv.engine.AudioState
+
 /**
  * Moments of an [MpvPlayerEngine]'s life an app may mark: performance marks, diagnostics, device tests. Every method
  * does nothing unless overridden. They are called on the thread the moment happens on (the caller's, the engine's
@@ -19,8 +21,21 @@ public interface MpvEngineEvents {
     /** A file's `loadfile` was issued to mpv; the engine's executor. */
     public fun onLoadfile() {}
 
+    /**
+     * mpv opened a file of the load [loadId] ([MpvPlayerEngine.load]'s id) after its `file-loaded`: its tracks,
+     * chapters and length are known. Each entry of a playlist the load opened tells it too; the delivery thread.
+     */
+    public fun onFileOpened(loadId: Long) {}
+
     /** A load's first playback restart: its first frame; the delivery thread. */
     public fun onPlaying() {}
+
+    /**
+     * The audio options the engine applied, after each change to them (passthrough, normalization, the channel limit
+     * and its fold, the speed): the [state] mpv took as a whole, which is the one kept where mpv refused a write; the
+     * engine's executor.
+     */
+    public fun onAudioState(state: AudioState) {}
 
     /** [MpvPlayerEngine.release] was called; the caller's thread. */
     public fun onReleased() {}

@@ -164,9 +164,13 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
         newFile(state)
     }
 
-    /** mpv's `file-loaded`. */
-    public fun fileLoaded() {
+    /**
+     * mpv's `file-loaded`; true when it is the current load's file ([EngineState.loadId]). One while a load waits for
+     * its file to start is the replaced file's.
+     */
+    public fun fileLoaded(): Boolean {
         isFileLoaded = true
+        return !startFilePending
     }
 
     /**

@@ -1198,7 +1198,7 @@ final class dev.edde746.mpv.engine/MpvLifecycle { // dev.edde746.mpv.engine/MpvL
     final fun endFile(kotlin/Int, kotlin/Int, kotlin/String) // dev.edde746.mpv.engine/MpvLifecycle.endFile|endFile(kotlin.Int;kotlin.Int;kotlin.String){}[0]
     final fun endHold(kotlin/Boolean) // dev.edde746.mpv.engine/MpvLifecycle.endHold|endHold(kotlin.Boolean){}[0]
     final fun fail(dev.edde746.mpv.engine/EngineError) // dev.edde746.mpv.engine/MpvLifecycle.fail|fail(dev.edde746.mpv.engine.EngineError){}[0]
-    final fun fileLoaded() // dev.edde746.mpv.engine/MpvLifecycle.fileLoaded|fileLoaded(){}[0]
+    final fun fileLoaded(): kotlin/Boolean // dev.edde746.mpv.engine/MpvLifecycle.fileLoaded|fileLoaded(){}[0]
     final fun flag(kotlin/String, kotlin/Boolean) // dev.edde746.mpv.engine/MpvLifecycle.flag|flag(kotlin.String;kotlin.Boolean){}[0]
     final fun hold(kotlin/Boolean) // dev.edde746.mpv.engine/MpvLifecycle.hold|hold(kotlin.Boolean){}[0]
     final fun keepOutgoing() // dev.edde746.mpv.engine/MpvLifecycle.keepOutgoing|keepOutgoing(){}[0]

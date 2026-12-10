@@ -17,6 +17,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.edde746.mpv.MediaCodecQuery
 import dev.edde746.mpv.engine.ANDROID_LOUDNESS_NORMALIZATION_FILTER
 import dev.edde746.mpv.engine.AudioChannels
+import dev.edde746.mpv.engine.AudioState
 import dev.edde746.mpv.engine.DeinterlaceMode
 import dev.edde746.mpv.engine.Downmix
 import dev.edde746.mpv.engine.EngineError
@@ -83,6 +84,10 @@ class MpvPlayerEngineDeviceTest {
     /** Where the engine's reports also go, set by a test. */
     private val reports = AtomicReference<MutableList<EngineState>?>()
 
+    /** The load ids the engine's file-opened events named, and the audio states it reported applied. */
+    private val opened = CopyOnWriteArrayList<Long>()
+    private val audioStates = CopyOnWriteArrayList<AudioState>()
+
     @Before
     fun start() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -94,6 +99,14 @@ class MpvPlayerEngineDeviceTest {
                 events = object : MpvEngineEvents {
                     override fun onTerminate() {
                         onTerminate.get()?.invoke()
+                    }
+
+                    override fun onFileOpened(loadId: Long) {
+                        opened += loadId
+                    }
+
+                    override fun onAudioState(state: AudioState) {
+                        audioStates += state
                     }
                 }
             },
@@ -131,6 +144,21 @@ class MpvPlayerEngineDeviceTest {
         assertTrue("go-noto-current-regular.ttf" in files && "go-noto-kurrent-hangul.ttf" in files, "the fonts directory holds $files")
         assertEquals(AndroidSubtitleFonts.BUNDLED_FAMILY, read["sub-font"])
         assertEquals(AndroidSubtitleFonts.BUNDLED_FAMILY, read["sub-fallback-font"])
+    }
+
+    /** The events name the file mpv opened by its load, and report the audio state the engine applied. */
+    @Test
+    fun theEventsTellTheFileOpenedAndTheAudioStateApplied() {
+        val id = engine.load(LoadRequest(url = url, options = OPTIONS))
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
+        while (id !in opened && System.nanoTime() < deadline) Thread.sleep(10)
+        assertEquals(2, opened.size, "a file opened per load: $opened")
+        assertEquals(id, opened.last(), "opened: $opened")
+        engine.setAudioNormalization(true)
+        engine.setSpeed(1.5)
+        // The executor is serial: once this read returns, both changes have run.
+        engine.properties(emptyList(), timeoutMs = 10_000)
+        assertEquals(AudioState(normalization = true, rate = 1.5), audioStates.last(), "the states reported: $audioStates")
     }
 
     @Test

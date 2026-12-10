@@ -808,7 +808,7 @@ public final class dev/edde746/mpv/engine/MpvLifecycle {
 	public final fun endFile (IILjava/lang/String;)V
 	public final fun endHold (Z)V
 	public final fun fail (Ldev/edde746/mpv/engine/EngineError;)V
-	public final fun fileLoaded ()V
+	public final fun fileLoaded ()Z
 	public final fun flag (Ljava/lang/String;Z)V
 	public final fun getHeld ()Z
 	public final fun getState ()Ldev/edde746/mpv/engine/EngineState;
