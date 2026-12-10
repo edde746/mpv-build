@@ -64,10 +64,15 @@ dependencies {
 
 The app passes in what is its own:
 
-- **Logging.** Set `EngineLog.logger` to an `EngineLogger` once at start-up. It
-  receives every engine log line and redacts text (URLs, tokens) before the
-  engine puts it into an error. The default prints to standard output and
-  redacts nothing.
+- **Logging.** Each engine takes an `EngineLog` (`MpvEngineOptions.log` on the
+  desktop, `AndroidEngineOptions.log` on Android). By default it writes to the
+  platform's log (`System.Logger`, logcat, `NSLog`) and passes every line
+  through `MpvRedactor`, which removes credentials: URLs beyond their host,
+  home directories, key-shaped values and tokens. This also covers mpv's own
+  lines, the desktop's `logFile` and error messages. Pass
+  `EngineLog(logger, redact)` to route lines to your own logger; replace the
+  redaction only with one of your own. A logger that throws falls back to the
+  platform's log instead of stopping the engine.
 - **TLS roots.** Streams are verified on every platform. On desktop see
   [TLS](#tls) below. On Android, HTTPS verifies by default against the roots
   the app's network security config trusts, which the engine exports to a PEM
