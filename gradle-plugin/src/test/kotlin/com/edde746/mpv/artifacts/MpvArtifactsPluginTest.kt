@@ -118,12 +118,32 @@ class MpvArtifactsPluginTest {
 
     @Test
     fun anApplePinThatDiffersFromTheLockFails() {
-        MpvLock.checkApplePin(APPLE_PIN, MpvLock.applePins("    revision: $APPLE_PIN # mpv-build pin\n"), "project.yml")
+        MpvLock.checkApplePin(APPLE_PIN, MpvLock.applePins("    revision: $APPLE_PIN # mpv-build pin\n"), "project.yml", "pins/lock.json")
         val error = assertFailsWith<GradleException> {
-            MpvLock.checkApplePin(APPLE_PIN, MpvLock.applePins("    revision: ${"1".repeat(40)} # mpv-build pin\n"), "project.yml")
+            MpvLock.checkApplePin(APPLE_PIN, MpvLock.applePins("    revision: ${"1".repeat(40)} # mpv-build pin\n"), "project.yml", "pins/lock.json")
         }
-        assertTrue("project.yml's mpv-build pin ${"1".repeat(40)} differs from mpv-build.lock.json's apple commit $APPLE_PIN" in error.message.orEmpty(), error.message)
-        assertFailsWith<GradleException>("no pin line") { MpvLock.checkApplePin(APPLE_PIN, MpvLock.applePins("packages: {}\n"), "project.yml") }
+        assertTrue("project.yml's mpv-build pin ${"1".repeat(40)} differs from pins/lock.json's apple commit $APPLE_PIN" in error.message.orEmpty(), error.message)
+        assertFailsWith<GradleException>("no pin line") {
+            MpvLock.checkApplePin(APPLE_PIN, MpvLock.applePins("packages: {}\n"), "project.yml", "pins/lock.json")
+        }
+    }
+
+    /** A lock elsewhere than the root's `mpv-build.lock.json` is what a malformed entry's error names, before any fetch. */
+    @Test
+    fun aMalformedLockFailsTheConfigurationNamingTheConfiguredLock() {
+        windowsProject()
+        File(dir, "build.gradle").appendText("mpvArtifacts.lockFile.set(file('pins/lock.json'))\n")
+        File(dir, "pins").mkdirs()
+        File(dir, "pins/lock.json").writeText(
+            """{"formatVersion": 2, "artifacts": {"windows": {"assetBase": "http://127.0.0.1:${server.address.port}", "assets": {"x86_64": {"asset": "a.zip", "checksum": "abc"}}}}}""",
+        )
+        val failed = runner("help").buildAndFail()
+        // The lock's absolute path; a temporary directory's may differ by a symlink (macOS's /var), so its tail.
+        assertTrue(
+            "${File("pins", "lock.json").path}: artifacts.windows.assets.x86_64.checksum is not a sha256 (64 lowercase hex digits): abc" in failed.output,
+            failed.output,
+        )
+        assertTrue(requests.isEmpty(), "nothing fetched: $requests")
     }
 
     @Test
