@@ -52,11 +52,15 @@ Consumer notes (pkg-config, AVPlayer passthrough, spatial audio, MpvEngine):
 
 **Android AAR.** Resolve `edde746:mpv-android:<key>@aar` through an Ivy
 repository on the AAR's release URL; the key, sha256 and release come from
-`artifacts.json`. Setup, API and helpers: [docs/android.md](docs/android.md).
+`artifacts.json`. Each Kotlin engine release also publishes the AAR its commit
+pins, unchanged, as `dev.edde746:mpv-android:<version>` on Maven Central.
+Setup, API and helpers: [docs/android.md](docs/android.md).
 
 **Kotlin engine.** `dev.edde746:mpv-engine-jvm` (Windows, Linux) and
 `dev.edde746:mpv-engine-android` on Maven Central play media with these
-binaries; both bring the multiplatform `dev.edde746:mpv-engine`. Setup and
+binaries; both bring the multiplatform `dev.edde746:mpv-engine`, and the
+Android engine brings `dev.edde746:mpv-android`. Consumers compile with Kotlin
+2.4 and resolve from `mavenCentral()` and `google()`. Setup, requirements and
 tests: [docs/kotlin.md](docs/kotlin.md).
 
 **Linux and Windows.** Download the asset named in `artifacts.json`
@@ -335,11 +339,19 @@ Their history lives in those repositories.
 
 ### Licence texts
 
-Every artifact carries the licence texts of each component linked into it, as
-`licenses/<component>/<path in that component's source>`, copied unchanged from
-the source the build compiled. `scripts/licenses.py` holds the per-component
-rules (vendored subtrees, licence comments cut out as `<file>.txt`, the licence
-files of every Rust crate linked).
+Every binary artifact in the table below carries the licence texts of each
+component linked into it, as `licenses/<component>/<path in that component's
+source>`, copied unchanged from the source the build compiled.
+`scripts/licenses.py` holds the per-component rules (vendored subtrees, licence
+comments cut out as `<file>.txt`, the licence files of every Rust crate
+linked).
+
+The Maven Central artifacts of the Kotlin engine and the Gradle plugin (every
+jar, AAR and klib, and their sources and javadoc jars) carry this repository's
+`LICENSE` and a `NOTICE` under `META-INF/licenses/<module>/`; the Kotlin
+engine's `NOTICE` adds the ISC notice of mpv's client API headers its desktop
+bindings are generated from. `dev.edde746:mpv-android` is the
+`mpv-android-<key>.aar` below, unchanged.
 
 | Artifact | Where | Components |
 | --- | --- | --- |

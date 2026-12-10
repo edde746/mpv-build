@@ -24,5 +24,7 @@ mpv/client.h, mpv/render.h and mpv/render_gl.h, which are under the ISC license:
   ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
   OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-The Android engine runs on dev.edde746:mpv-android, which carries libmpv, FFmpeg and their dependencies with the
-license texts of each in its assets/licenses/.
+The Android engine bundles subtitle fonts (Go Noto Current and its Hangul companion) under the SIL Open Font
+License 1.1, whose text, OFL.txt, lies beside them in its assets (mpv-engine/subtitle-fonts/). It runs on
+dev.edde746:mpv-android, which carries libmpv, FFmpeg and their dependencies with the license texts of each in its
+assets/licenses/.

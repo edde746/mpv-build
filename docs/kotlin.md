@@ -1,24 +1,66 @@
 # Kotlin mpv engine
 
 `kotlin/` is a Gradle build of three libraries that play media with this
-repository's libmpv:
+repository's libmpv, and of the Android library they run on:
 
 | Module | Coordinates | Targets | Holds |
 | --- | --- | --- | --- |
 | `mpv-engine` | `dev.edde746:mpv-engine` | JVM, Android, iOS, tvOS, macOS (arm64 and the simulators) | The engine contract (`PlayerEngine`, `PlayerEngineListener`, `EngineState`), mpv's state machine (`MpvState`, `MpvLifecycle`), the `loadfile` builder (`MpvLoad`), the options every platform sets (`MpvOptions`, `AudioOptions`, `PlaybackOptions`), subtitle style, video layout, skip segments, chapter markers and shader presets |
 | `mpv-engine-jvm` | `dev.edde746:mpv-engine-jvm` | JVM (JDK 25) | The Windows and Linux engine: libmpv over the FFM API (jextract bindings), the Win32 child window and the X11/OpenGL render path under Compose |
 | `mpv-engine-android` | `dev.edde746:mpv-engine-android` | Android (minSdk 26) | The Android engine on the `mpv-android` AAR (`vo=mediacodec` with an OSD surface, `vo=gpu` fallback) |
+| `mpv-android` | `dev.edde746:mpv-android` | Android (minSdk 25) | This repository's `mpv-android` AAR as `artifacts.json` pins it, republished unchanged: libmpv, FFmpeg and their JNI glue for every ABI ([docs/android.md](android.md)) |
 
 The package is `com.edde746.mpv.engine` (`.jvm`, `.android` for the platform
 modules). Every module's version is `mpvEngine.version` in
-`kotlin/gradle.properties`. They are published on Maven Central.
+`kotlin/gradle.properties`. They are published on Maven Central, under the
+GPL-3.0 like the rest of this repository: an app that ships them is bound by its
+terms.
 
 ## Using it
 
-Depend on `mpv-engine-jvm` or `mpv-engine-android`; both bring `mpv-engine`. A
-Kotlin Multiplatform app's shared code depends on `mpv-engine` and an Apple
-framework exports it (`export("dev.edde746:mpv-engine:<version>")`) so Swift can
-drive `MpvState`, `MpvLifecycle` and `MpvLoad` around its own libmpv handle.
+Depend on `mpv-engine-jvm` or `mpv-engine-android`; both bring `mpv-engine`,
+and `mpv-engine-android` brings `mpv-android`. A Kotlin Multiplatform app's
+shared code depends on `mpv-engine` and an Apple framework exports it
+(`export("dev.edde746:mpv-engine:<version>")`) so Swift can drive `MpvState`,
+`MpvLifecycle` and `MpvLoad` around its own libmpv handle.
+
+```kotlin
+// settings.gradle.kts
+dependencyResolutionManagement {
+    repositories {
+        google()       // Android and Compose dependencies
+        mavenCentral() // dev.edde746 and the rest
+    }
+}
+
+// build.gradle.kts of the app
+dependencies {
+    implementation("dev.edde746:mpv-engine-android:0.1.0") // or mpv-engine-jvm
+}
+```
+
+### Requirements
+
+- **Kotlin 2.4.** The libraries are compiled with Kotlin 2.4.21; a consumer's
+  compiler must read their metadata, so it needs Kotlin 2.4 or newer.
+- **Android.** minSdk 26, compileSdk 36 or newer (`mpv-android` asks for 36 in
+  its AAR metadata). AGP 9 compiles Kotlin with the Kotlin Gradle plugin on the
+  build's classpath, and the one it brings by itself is older than 2.4: put
+  2.4.21 there (as `kotlin/consumer-check/android` does).
+
+  ```kotlin
+  // build.gradle.kts of the app (or of its build's root project)
+  buildscript {
+      dependencies { classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.4.21") }
+  }
+  ```
+- **Desktop.** JDK 25 (the FFM API), Compose Multiplatform, and the natives
+  below.
+- **Without Gradle** (Maven, Bazel, a plain classpath): Gradle's module
+  metadata is what leads a consumer of `dev.edde746:mpv-engine` to its JVM or
+  Android artifact, and nothing else reads it. Name the platform artifact
+  instead: `dev.edde746:mpv-engine-common-jvm` for the engine API on the JVM.
+  `mpv-engine-jvm`'s POM already names it.
 
 The app passes in what is its own:
 
@@ -26,59 +68,42 @@ The app passes in what is its own:
   receives every engine log line and redacts text (URLs, tokens) before the
   engine puts it into an error. The default prints to standard output and
   redacts nothing.
-- **TLS roots.** `MpvEngineOptions(tlsCaFile = …)` on desktop and
-  `MpvPlayerEngine(context, …, tlsCaFile = …)` on Android take a function that
-  returns a PEM file for mpv's `tls-ca-file`; it runs when the engine creates
-  its mpv handle. Without one, mpv's TLS verification uses its own roots.
+- **TLS roots.** `MpvEngineOptions(tlsCaFile = …)` on desktop takes a function
+  that returns a PEM file for mpv's `tls-ca-file`; it runs when the engine
+  creates its mpv handle. On Android, HTTPS verifies by default against the
+  roots the app's network security config trusts, which the engine exports to
+  a PEM in the app's cache; `AndroidEngineOptions.tlsCaFile` overrides it
+  (`MpvPlayerEngine(context, AndroidEngineOptions { … })`).
 - **Playback options.** `PlaybackOptions.of(hardwareDecoding, cacheMegabytes,
   decoder)` maps the app's settings to mpv options.
 - **Subtitle style.** `SubtitleStyle` is the style mpv draws with; an app maps
-  its own settings to it.
+  its own settings to it. On Android the engine's AAR bundles the default
+  subtitle fonts (Go Noto Current and its Hangul companion, about 16.7 MB,
+  under the SIL Open Font License 1.1, whose `OFL.txt` lies beside them in the
+  assets under `mpv-engine/subtitle-fonts/`); an app that shipped its own
+  `subtitle-fonts` copy drops it.
 
 ### Desktop natives
 
 `mpv-engine-jvm` doesn't bundle libmpv. `MpvNatives` loads it from the
 directory the `mpv.dir` system property names, else the `MPV_DIR` environment
 variable, else `mpv/` in a packaged Compose app's resources: an extracted
-`libmpv-windows` or `libmpv-linux` artifact (`artifacts.json`). On Linux the
-`mpv.preload` property names a directory of shared objects loaded first
-(`liblua5.2.so.0`, `libmujs.so.3`, `libdisplay-info.so.1` under their Ubuntu
-sonames). The JVM needs `--enable-native-access=ALL-UNNAMED`.
+`libmpv-windows` or `libmpv-linux` artifact (`artifacts.json`; the Gradle
+plugin below fetches one). On Linux the `mpv.preload` property names a
+directory of shared objects loaded first (`liblua5.2.so.0`, `libmujs.so.3`,
+`libdisplay-info.so.1` under their Ubuntu sonames). The JVM needs
+`--enable-native-access=ALL-UNNAMED`.
 
 ### Android natives
 
-`mpv-engine-android` depends on `edde746:mpv-android:<key>@aar`, the key
-`artifacts.json` pins at the commit its `kotlin/v<version>` tag names. Its POM
-names the AAR, which is not on Maven Central: it is an asset of one of this
-repository's GitHub releases. A consumer adds an Ivy repository on that
-release's URL beside Maven Central, as `kotlin/settings.gradle.kts` does:
+`mpv-engine-android` depends on `dev.edde746:mpv-android` at its own version:
+the AAR `artifacts.json` pins at the commit the `kotlin/v<version>` tag names,
+which the release checks against its sha256 and publishes unchanged to Maven
+Central. Nothing beyond `mavenCentral()` and `google()` is needed.
 
-```kotlin
-// settings.gradle.kts. <assetBase>: platforms.android.libraries.mpv-android.assetBase
-// in that commit's artifacts.json, else platforms.android.assetBase, e.g.
-// https://github.com/edde746/mpv-build/releases/download/binaries-<commit>
-dependencyResolutionManagement {
-    repositories {
-        google()
-        mavenCentral()
-        exclusiveContent {
-            forRepository {
-                ivy {
-                    name = "mpv-build"
-                    url = uri("<assetBase>")
-                    patternLayout { artifact("[artifact]-[revision].[ext]") }
-                    metadataSources { artifact() }
-                }
-            }
-            filter { includeModule("edde746", "mpv-android") }
-        }
-    }
-}
-```
-
-Gradle then resolves `mpv-android-<key>.aar` from that release. Put its sha256
-from `artifacts.json` in the app's dependency verification
-([docs/android.md](android.md)).
+An app that also pins `mpv-android` itself through the Ivy route of
+[docs/android.md](android.md) (`edde746:mpv-android:<key>@aar`) gets two
+modules with the same classes; it uses one of the two.
 
 ## Building and testing
 
@@ -88,12 +113,14 @@ cd kotlin
 ```
 
 `build` runs the common tests on the JVM and on the Apple simulators and macOS
-(on a Mac), the desktop module's unit tests and the Android unit tests. Two
-suites need more than a build machine:
+(on a Mac), the desktop module's unit tests and the Android unit tests, checks
+each module's public API against its dump (below) and the pinned `mpv-android`
+AAR against `artifacts.json`'s sha256. Two suites need more than a build
+machine:
 
 - `./gradlew :mpv-engine-jvm:libmpvTest -Pmpv.dir=<dir>` (or `MPV_DIR`) runs the
   desktop engine windowless against an extracted libmpv, on Windows and Linux.
-  On Linux set `MPV_PRELOAD` as above.
+  On Linux set `MPV_PRELOAD` as above. The Libraries workflow runs it on Linux.
 - `./gradlew :mpv-engine-android:connectedDebugAndroidTest
   -Pandroid.testInstrumentationRunnerArguments.mediaUrl=<url>` runs the Android
   engine on a device or emulator against an HTTP media server: the sample at
@@ -103,27 +130,158 @@ suites need more than a build machine:
 The jextract bindings in `mpv-engine-jvm/src/main/java` are regenerated with
 `mpv-engine-jvm/jextract/generate.sh` (`MPV_INCLUDE` names mpv's headers).
 
+### Public API
+
+Every module's public API is written down in its `api/` folder (Kotlin's ABI
+validation; for the Android library the same format over its release classes).
+`check` fails while the code's API differs from it. After a deliberate change:
+
+```sh
+./gradlew updateKotlinAbi   # rewrites every module's api/, then commit it
+```
+
+A released version's API only grows: removing or changing a declaration breaks
+the apps built against it.
+
+### Consumer check
+
+```sh
+./gradlew publishAllPublicationsToStagingRepository  # into build/staging-repo
+consumer-check/run.sh
+```
+
+builds a JVM app (`installDist`, `run`), an Android app (an APK at compileSdk
+36 that must hold `libmpv.so` for every ABI) and, on a Mac, Kotlin/Native
+programs against the staged publication, with only Maven Central and Google
+besides, and fails when two modules' Gradle metadata name a file alike (two
+jars of one name in an app's `lib/`).
+
 ## Publishing
 
-A tag `kotlin/v<version>` publishes every module to Maven Central
-(`.github/workflows/publish-kotlin.yml`): the tag's version must be
-`mpvEngine.version`, the build and its tests pass, then
-`./gradlew publishToMavenCentral` uploads, signs and releases, and the workflow
-waits until Central has published it. A version on Central can't be replaced
-or removed. `./gradlew publishToMavenLocal` builds the same publications
-unsigned into `~/.m2`.
+A tag `kotlin/v<version>` publishes every module, `mpv-android` included, to
+Maven Central (`.github/workflows/publish-kotlin.yml`):
 
-The multiplatform module's JVM and Android variants publish as
-`mpv-engine-common-jvm` and `mpv-engine-common-android`, so they don't clash
-with the platform engines.
+1. `verify` checks that the tag's version is `mpvEngine.version`, that `main`
+   holds the tagged commit and that the Libraries workflow
+   (`.github/workflows/libraries.yml`) passed on its push to `main`; then it
+   checks the pinned Android libraries against the commit
+   (`scripts/keys.py verify --platform-group android`), builds and tests,
+   stages the publication and runs the consumer check.
+2. `publish` runs in the `release` environment once a maintainer approves it:
+   `./gradlew publishToMavenCentral` signs and uploads one deployment and waits
+   until Central has validated it.
+3. A maintainer publishes the deployment from the Central Portal
+   (Deployments, Publish). A version on Central can't be replaced or removed.
+
+So: merge to `main`, wait for the Libraries workflow to pass, then push the tag
+on that commit. A dispatch of the workflow runs `verify` alone.
+
+The modules' artifacts carry this repository's `LICENSE` and `kotlin/NOTICE`
+under `META-INF/licenses/<module>/`. The multiplatform module's JVM and Android
+variants publish as `mpv-engine-common-jvm` and `mpv-engine-common-android`.
+
+### Repository settings
+
+The workflows rely on these settings of the GitHub repository:
+
+- **Environment `release`** (Settings, Environments): required reviewers (the
+  maintainers), deployment branches and tags limited to the tag patterns
+  `kotlin/v*` and `gradle-plugin/v*`, and the secrets
+  `MAVEN_CENTRAL_USERNAME`, `MAVEN_CENTRAL_PASSWORD` (a Central Portal user
+  token), `SIGNING_KEY` (the ASCII-armoured private key) and
+  `SIGNING_KEY_PASSWORD`. Delete the repository-level copies of those secrets,
+  so no other workflow can read them.
+- **Tag ruleset** on `kotlin/v*` and `gradle-plugin/v*`: only maintainers may
+  create them; nobody may update or delete them.
+- **Branch ruleset** on `main`: changes through pull requests, with the
+  Libraries workflow's jobs (`Kotlin engine`, `Desktop engine on libmpv
+  (Linux)`, `Gradle plugin`, `Swift MpvEngine`) required to pass.
 
 ## Gradle plugin
 
 `gradle-plugin/` is `dev.edde746:mpv-artifacts-gradle-plugin`, the plugin
 `dev.edde746.mpv-artifacts`: it fetches the libmpv tarballs of one desktop
-group that a consumer's `mpv-build.lock.json` pins, verified against their
-sha256 (`MpvArtifactsPlugin`'s documentation has the setup). A tag
-`gradle-plugin/v<version>` publishes it to Maven Central
-(`.github/workflows/publish-gradle-plugin.yml`), its version being
-`gradle-plugin/build.gradle.kts`'s. `cd gradle-plugin && ./gradlew build` runs
-its tests.
+group (`linux` or `windows`) that a consumer's lock file pins, verifies each
+against its sha256 and extracts it into `build/mpv/<variant>/`, for
+`mpv-engine-jvm`'s `mpv.dir`. It runs on Gradle 8.14 or newer (checked on
+8.14.3, 9.0.0 and 9.8.0) and JDK 17 or newer.
+
+```kotlin
+// settings.gradle.kts
+pluginManagement {
+    repositories {
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+// build.gradle.kts of the module that packages the natives
+plugins {
+    id("dev.edde746.mpv-artifacts") version "0.1.0"
+}
+
+mpvArtifacts {
+    group.set("linux")                                       // or "windows"
+    // lockFile.set(file("…"))                                // default: the root project's mpv-build.lock.json
+    // applePinFile.set(layout.settingsDirectory.file("apple/project.yml"))
+}
+```
+
+It registers `fetchMpv<Variant>` per variant of the group (`fetchMpvX8664`,
+`fetchMpvAarch64`) and `fetchMpv` for all of them. Downloads are cached in the
+Gradle user home's `caches/mpv-artifacts/`. `.tar.zst` assets (the `linux`
+group's) are extracted by the system `tar`, which must read zstd: macOS's
+bsdtar does, GNU tar does with `zstd` installed. `.zip` assets (the
+`windows` group's) need nothing.
+
+The lock, `mpv-build.lock.json` (formatVersion 2), pins one mpv-build commit's
+assets; `apple.commit` is needed only with `applePinFile`, which then must
+name the same commit on its `revision: <sha> # mpv-build pin` line:
+
+```json
+{
+  "formatVersion": 2,
+  "artifacts": {
+    "apple": { "commit": "<40-character mpv-build commit>" },
+    "linux": {
+      "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-linux",
+      "assets": {
+        "x86_64": {
+          "asset": "libmpv-linux-<key>-x86_64.tar.zst",
+          "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-<run>",
+          "checksum": "<sha256>"
+        }
+      }
+    }
+  }
+}
+```
+
+Each group is `artifacts.json`'s at that commit: `assetBase` is
+`platforms.<group>.assetBase` and `assets` is
+`platforms.<group>.libraries.libmpv-<group>.prebuilt`, whose entries may carry
+an `assetBase` of their own. This writes the lock for a commit:
+
+```sh
+commit=<40-character mpv-build commit>
+curl -fsSL "https://raw.githubusercontent.com/edde746/mpv-build/$commit/artifacts.json" |
+  jq --arg commit "$commit" '{formatVersion: 2, artifacts: ({apple: {commit: $commit}} + (.platforms
+    | with_entries(select(.key == "linux" or .key == "windows")
+    | .value = {assetBase: .value.assetBase, assets: .value.libraries["libmpv-" + .key].prebuilt})))}' \
+  > mpv-build.lock.json
+```
+
+The build fails while it configures when the lock lacks the group, holds no
+assets, or an entry lacks a file name, an archive type the plugin extracts, a
+sha256 or an http(s) `assetBase`; every message names the lock's path. There is
+no unpinned fallback.
+
+`cd gradle-plugin && ./gradlew build` runs its tests and checks its public API
+against `gradle-plugin/api/` (`./gradlew updateKotlinAbi` after a deliberate
+change). `./gradlew publishAllPublicationsToStagingRepository` then
+`consumer-check/run.sh` applies the staged plugin in a build with a lock from
+this commit's `artifacts.json` and fetches `windows/x86_64` through it. A tag
+`gradle-plugin/v<version>` publishes it as the Kotlin engine is published
+(`.github/workflows/publish-gradle-plugin.yml`, the same `verify`, `release`
+environment and Portal step), its version being
+`gradle-plugin/build.gradle.kts`'s.
