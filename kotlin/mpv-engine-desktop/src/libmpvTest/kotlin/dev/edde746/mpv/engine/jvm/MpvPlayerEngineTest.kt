@@ -289,6 +289,54 @@ class MpvPlayerEngineTest {
     }
 
     /**
+     * A replaced file's position, length and end that the engine reads after the next load went out are not that
+     * load's: no state of the next load carries them. The engine's thread is held (its listener) from the first file's
+     * first frame until that file played to its end (kept open there) and the next load is queued behind it, so mpv has
+     * the first file's changed position, length and end to report as the engine reads on.
+     */
+    @Test
+    fun aReplacedFilesLatePositionLengthAndEndNeverReachTheNextLoad() {
+        val first = silentAc3()
+        val second = silentAc3(frames = 450)
+        try {
+            val reached = CountDownLatch(1)
+            val free = CountDownLatch(1)
+            val firstId = AtomicReference<Long>()
+            val states = CopyOnWriteArrayList<EngineState>()
+            engine.setListener(object : PlayerEngineListener {
+                override fun onState(state: EngineState) {
+                    states += state
+                    if (state.loaded && state.loadId == firstId.get() && reached.count > 0) {
+                        reached.countDown()
+                        free.await(20, TimeUnit.SECONDS)
+                    }
+                }
+            })
+            engine.startWithoutWindow()
+            // The core and its video output are up: the load goes straight to mpv.
+            assertNotNull(engine.properties(listOf("pause"))["pause"], "a core is running")
+            firstId.set(engine.load(LoadRequest(url = first.toString(), options = OPTIONS)))
+            assertTrue(reached.await(20, TimeUnit.SECONDS), "the first file never played: ${engine.currentState}")
+            // The first file plays its 4.8 s to the end meanwhile.
+            Thread.sleep(6_000)
+            val next = engine.load(LoadRequest(url = second.toString(), options = OPTIONS))
+            free.countDown()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+            while (states.none { it.loadId == next && it.loaded && it.durationSeconds > 10 } && System.nanoTime() < deadline) Thread.sleep(50)
+            val nexts = states.filter { it.loadId == next }
+            assertTrue(nexts.any { it.loaded && it.durationSeconds > 10 }, "the next file never played: ${engine.currentState}")
+            assertEquals(
+                emptyList(),
+                nexts.filter { it.eof || it.positionSeconds > 4 || it.durationSeconds in 4.0..5.5 },
+                "the next load's states with the first file's end, position or length",
+            )
+        } finally {
+            Files.deleteIfExists(first)
+            Files.deleteIfExists(second)
+        }
+    }
+
+    /**
      * The display matching's hold while the display switches mode reports buffering only for a file that plays: never
      * over a failure, which the player shows (and a watch-together room must not wait for).
      */
@@ -465,11 +513,11 @@ class MpvPlayerEngineTest {
         }
     }
 
-    /** A silent AC-3 file, 150 frames of 1536 samples at 48 kHz: 4.8 s. */
-    private fun silentAc3(): Path {
+    /** A silent AC-3 file, [frames] frames of 1536 samples at 48 kHz: 4.8 s by default. */
+    private fun silentAc3(frames: Int = 150): Path {
         val frame = SILENT_AC3_FRAME.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
         val file = Files.createTempFile("silent", ".ac3")
-        Files.write(file, ByteArray(frame.size * 150) { frame[it % frame.size] })
+        Files.write(file, ByteArray(frame.size * frames) { frame[it % frame.size] })
         return file
     }
 
