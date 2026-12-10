@@ -9,6 +9,7 @@ import javax.net.ssl.X509TrustManager
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 /** mpv's `tls-ca-file` holds exactly the roots the platform's trust manager accepts, in a form OpenSSL reads. */
@@ -45,6 +46,28 @@ class TrustedRootsTest {
             val file = TrustedRoots.pemFile(directory)
             file.writeBytes(whole.copyOf(whole.size / 2))
             assertContentEquals(whole, TrustedRoots.pemFile(directory).readBytes())
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    /**
+     * A root replaced by another of the same size (a later process's snapshot): the new snapshot gets its own file with
+     * its bytes, and the file an earlier process handed mpv stays as it was.
+     */
+    @Test
+    fun aChangedSnapshotOfTheSameSizeGetsItsOwnFile() {
+        val directory = Files.createTempDirectory("roots").toFile()
+        try {
+            val old = TrustedRoots.pem(platformRoots().take(1)).toByteArray()
+            // One base64 character of the certificate changed: another root, the same length.
+            val changed = old.copyOf().also { it[40] = if (it[40] == 'A'.code.toByte()) 'B'.code.toByte() else 'A'.code.toByte() }
+            val oldFile = TrustedRoots.contentFile(directory, old)
+            val newFile = TrustedRoots.contentFile(directory, changed)
+            assertNotEquals(oldFile, newFile)
+            assertContentEquals(changed, newFile.readBytes())
+            assertContentEquals(old, oldFile.readBytes())
+            assertEquals(oldFile, TrustedRoots.contentFile(directory, old))
         } finally {
             directory.deleteRecursively()
         }

@@ -3,6 +3,7 @@ package dev.edde746.mpv.engine.android
 import java.io.File
 import java.io.IOException
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.cert.X509Certificate
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
@@ -20,16 +21,15 @@ import kotlin.io.encoding.Base64
  * An app that needs them supplies its own file ([AndroidEngineOptions.tlsCaFile]).
  */
 internal object TrustedRoots {
-    private const val FILE_NAME = "mpv-engine-ca.pem"
-
     /** The roots' PEM text, read from the platform by the first call of the process. */
     private var text: ByteArray? = null
 
     /**
      * The roots as one PEM file in [directory]. The roots are read by the first call of each process (a CA the user
-     * added or removed counts from the next start); each call checks the file is there at its size and writes it again
-     * when it isn't (the app's cache cleared while it runs). Throws when the platform names no roots or the file can't
-     * be written.
+     * added or removed counts from the next start), and the file is named by its content ([contentFile]): each process
+     * hands mpv a file that holds its own snapshot and never changes. Each call checks the file is there and writes it
+     * again when it isn't (the app's cache cleared while it runs). Throws when the platform names no roots or the file
+     * can't be written.
      */
     @Synchronized
     fun pemFile(directory: File): File {
@@ -38,11 +38,21 @@ internal object TrustedRoots {
             check(roots.isNotEmpty()) { "the platform's trust manager accepts no root certificates" }
             pem(roots.asList()).toByteArray().also { text = it }
         }
-        val file = File(directory, FILE_NAME)
+        return contentFile(directory, bytes)
+    }
+
+    /**
+     * [bytes] as `tls-roots-<SHA-256 of them>.pem` in [directory], written through a temporary file and a rename when
+     * it isn't there whole: a file of that name holds those bytes and is never rewritten in place, so another process
+     * reading its own snapshot (other roots, another name) is never changed under. Earlier snapshots are left: a few
+     * kilobytes each, gone with the app's cache.
+     */
+    fun contentFile(directory: File, bytes: ByteArray): File {
+        val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val file = File(directory, "tls-roots-$hash.pem")
         if (file.length() == bytes.size.toLong()) return file
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException("can't create $directory")
-        // Another process of the app may read the file meanwhile: it only ever sees a whole one.
-        val partial = File.createTempFile(FILE_NAME, ".partial", directory)
+        val partial = File.createTempFile(file.name, ".partial", directory)
         try {
             partial.writeBytes(bytes)
             if (!partial.renameTo(file)) throw IOException("can't move $partial to $file")
