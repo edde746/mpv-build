@@ -37,6 +37,7 @@ import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.withLock
 
 /**
@@ -147,6 +148,11 @@ internal class VideoPlane private constructor(
     private var resizeSerial = 0L
     private var resizedFrameSerial = -1L
     private var parentFramesSinceResizedFrame = 0
+
+    /** A [setRect] and a [setVisible] the UI thread couldn't apply at once, for the plane's thread ([PlaneGuard.applyOrQueue]). */
+    private class Rect(val x: Int, val y: Int, val width: Int, val height: Int, val surfaceScale: Double)
+    private val queuedRect = AtomicReference<Rect?>()
+    private val queuedVisible = AtomicReference<Boolean?>()
 
     // Plane thread.
     private var core: MpvCore? = null
@@ -332,17 +338,21 @@ internal class VideoPlane private constructor(
     /**
      * Places the plane at [x], [y] in the window's surface, [width] × [height] logical units, in a window of
      * [surfaceScale] pixels per unit; its buffer is at [bufferScale]. Call before the window's next commit (during its
-     * layout or paint): the position is window state, and a size change lands with the window's commit.
+     * layout or paint): the position is window state, and a size change lands with the window's commit. Never waits on
+     * a stalled present: the plane's thread then applies the latest one before its next frame ([PlaneGuard.applyOrQueue]).
      */
-    fun setRect(x: Int, y: Int, width: Int, height: Int, surfaceScale: Double): Unit = surfaceLock.withLock {
-        if (destroyed) return
-        if (x != this.x || y != this.y) {
-            Wl.request(subsurface, 1, x, y)
-            this.x = x
-            this.y = y
+    fun setRect(x: Int, y: Int, width: Int, height: Int, surfaceScale: Double): Unit =
+        guard.applyOrQueue(queuedRect, Rect(x, y, width, height, surfaceScale), ::applyRect)
+
+    /** [setRect]'s change, under [surfaceLock]. */
+    private fun applyRect(rect: Rect) {
+        if (rect.x != x || rect.y != y) {
+            Wl.request(subsurface, 1, rect.x, rect.y)
+            x = rect.x
+            y = rect.y
         }
-        this.surfaceScale = surfaceScale
-        resize(width, height)
+        surfaceScale = rect.surfaceScale
+        resize(rect.width, rect.height)
         hasRect = true
         Wl.flush(display)
         loop.post {}
@@ -379,9 +389,15 @@ internal class VideoPlane private constructor(
         forceRender.set(true)
     }
 
-    /** Shows or hides the plane (hidden: no buffer, so nothing of a last frame stays on screen). */
-    fun setVisible(visible: Boolean): Unit = surfaceLock.withLock {
-        if (destroyed || visible == this.visible) return
+    /**
+     * Shows or hides the plane (hidden: no buffer, so nothing of a last frame stays on screen). Never waits on a stalled
+     * present, as [setRect].
+     */
+    fun setVisible(visible: Boolean): Unit = guard.applyOrQueue(queuedVisible, visible, ::applyVisible)
+
+    /** [setVisible]'s change, under [surfaceLock]. */
+    private fun applyVisible(visible: Boolean) {
+        if (visible == this.visible) return
         this.visible = visible
         if (!visible) {
             Wl.request(surface, 1, null, 0, 0) // attach(null)
@@ -395,14 +411,19 @@ internal class VideoPlane private constructor(
 
     /**
      * The window is about to commit (its paint). Once a frame at a new size has been carried by a window commit, the
-     * plane goes back to presenting on its own.
+     * plane goes back to presenting on its own. Skipped while a present holds the surface lock: the next paint counts.
      */
-    fun parentFrame(): Unit = surfaceLock.withLock {
-        if (destroyed || !syncMode || resizedFrameSerial != resizeSerial) return
-        if (++parentFramesSinceResizedFrame < 2) return
-        Wl.request(subsurface, 5) // set_desync
-        Wl.flush(display)
-        syncMode = false
+    fun parentFrame() {
+        if (!surfaceLock.tryLock()) return
+        try {
+            if (destroyed || !syncMode || resizedFrameSerial != resizeSerial) return
+            if (++parentFramesSinceResizedFrame < 2) return
+            Wl.request(subsurface, 5) // set_desync
+            Wl.flush(display)
+            syncMode = false
+        } finally {
+            surfaceLock.unlock()
+        }
     }
 
     // ---- any thread ------------------------------------------------------------------------------------------------------
@@ -566,6 +587,11 @@ internal class VideoPlane private constructor(
     /** One turn between jobs: the frame callback's watchdog, then a present if one is due. Returns how long the next wait may last. */
     private fun turn(): Int {
         if (destroyed || events.lost) return -1
+        // What the UI thread left while a present held the surface lock, before this turn's frame.
+        surfaceLock.withLock {
+            guard.applyQueued(queuedRect, ::applyRect)
+            guard.applyQueued(queuedVisible, ::applyVisible)
+        }
         when (val wait = frames.watch()) {
             -1 -> Unit
             // Never acknowledged (occluded, minimized): the callback is given up on, so presenting resumes on its own.

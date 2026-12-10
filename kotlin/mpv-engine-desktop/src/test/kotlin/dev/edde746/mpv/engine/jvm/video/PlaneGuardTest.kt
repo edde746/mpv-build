@@ -4,9 +4,11 @@ import dev.edde746.mpv.engine.EngineLog
 import dev.edde746.mpv.engine.EngineLogger
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.withLock
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -105,5 +107,58 @@ class PlaneGuardTest {
         driverReturns.countDown()
         assertTrue(loop.shutdownAndJoin(5_000), "the loop ends once the driver returns")
         assertTrue(tornDown.get(), "and its teardown ran")
+    }
+
+    /**
+     * The window's geometry and visibility (setRect, setVisible) don't wait on a present stalled inside the surface
+     * lock: they wait for the plane's thread, which applies the latest of each under the lock once the stall ends.
+     */
+    @Test
+    fun geometryChangedDuringAStalledPresentIsAppliedLatestFirstOnceItEnds() {
+        val stalled = CountDownLatch(1)
+        val driverReturns = CountDownLatch(1)
+        val stall = AtomicBoolean(true)
+        val rect = AtomicReference<String?>()
+        val visible = AtomicReference<Boolean?>()
+        val applied = CopyOnWriteArrayList<Any>()
+        lateinit var guard: PlaneGuard
+        val loop = PlaneLoop(
+            "plane-guard-test",
+            EngineLog(EngineLogger { _, _, _, _ -> }),
+            turn = {
+                guard.lock.withLock {
+                    guard.applyQueued(rect) { applied += it }
+                    guard.applyQueued(visible) { applied += it }
+                    if (stall.getAndSet(false)) {
+                        stalled.countDown()
+                        driverReturns.await()
+                    }
+                }
+                -1
+            },
+            wait = { timeout -> if (timeout < 0) signal.acquire() else signal.tryAcquire(timeout.toLong(), TimeUnit.MILLISECONDS); signal.drainPermits() },
+            wake = { signal.release() },
+        )
+        guard = PlaneGuard(loop)
+        loop.start()
+        assertTrue(stalled.await(5, TimeUnit.SECONDS))
+
+        val started = System.nanoTime()
+        guard.applyOrQueue(rect, "10,10 640x360") { applied += "at once: $it" }
+        guard.applyOrQueue(visible, false) { applied += "at once: $it" }
+        guard.applyOrQueue(rect, "20,20 1280x720") { applied += "at once: $it" }
+        val tookMs = (System.nanoTime() - started) / 1_000_000
+        assertTrue(tookMs < 1_000, "the UI thread waited $tookMs ms")
+        assertTrue(applied.isEmpty(), "nothing applied under the stalled present: $applied")
+
+        driverReturns.countDown()
+        val until = System.nanoTime() + 5_000_000_000
+        while (applied.size < 2 && System.nanoTime() < until) Thread.sleep(10)
+        assertEquals(listOf<Any>("20,20 1280x720", false), applied, "the latest of each, by the plane's thread")
+
+        // With the lock free, a change applies at once and drops nothing newer.
+        guard.applyOrQueue(rect, "0,0 800x450") { applied += "at once: $it" }
+        assertEquals("at once: 0,0 800x450", applied.last())
+        assertTrue(guard.destroy({}, 5_000))
     }
 }
