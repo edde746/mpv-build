@@ -14,8 +14,10 @@ plugins {
     id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
 }
 
-// mpv-android's AAR as artifacts.json's android section publishes it: its key is the version mpv-engine-android
-// depends on, fetched from its GitHub release through an Ivy repository (no metadata, no authentication).
+// mpv-android's AAR as artifacts.json's android section pins it (the asset of one of this repository's GitHub releases,
+// and its sha256). The build resolves it under the coordinates the :mpv-android project publishes it with,
+// dev.edde746:mpv-android:<mpvEngine.version>, from that release through an Ivy repository (no metadata, no
+// authentication); :mpv-android checks its sha256 before publishing it.
 @Suppress("UNCHECKED_CAST")
 val artifacts = groovy.json.JsonSlurper().parseText(providers.fileContents(layout.rootDirectory.file("../artifacts.json")).asText.get())
     as Map<String, Map<String, Map<String, Any>>>
@@ -33,19 +35,22 @@ dependencyResolutionManagement {
                 ivy {
                     name = "mpv-build"
                     url = uri(mpvAndroid["assetBase"] ?: android.getValue("assetBase"))
-                    patternLayout { artifact("[artifact]-[revision].[ext]") }
+                    // The pinned file itself, whatever the version asked for: only one is ever resolved.
+                    patternLayout { artifact(mpvAndroid.getValue("asset") as String) }
                     metadataSources { artifact() }
                 }
             }
-            filter { includeModule("edde746", "mpv-android") }
+            filter { includeModule("dev.edde746", "mpv-android") }
         }
     }
 }
 
 gradle.beforeProject {
-    extensions.extraProperties["mpv.aar"] = "edde746:mpv-android:${mpvAndroid.getValue("key")}@aar"
+    extensions.extraProperties["mpv.aar"] = "dev.edde746:mpv-android:${providers.gradleProperty("mpvEngine.version").get()}@aar"
+    extensions.extraProperties["mpv.aar.asset"] = mpvAndroid.getValue("asset")
+    extensions.extraProperties["mpv.aar.sha256"] = mpvAndroid.getValue("checksum")
 }
 
 rootProject.name = "mpv-kotlin"
 
-include(":mpv-engine", ":mpv-engine-jvm", ":mpv-engine-android")
+include(":mpv-engine", ":mpv-engine-jvm", ":mpv-engine-android", ":mpv-android")
