@@ -155,14 +155,14 @@ class MpvRedactorTest {
         assertEquals(2, calls)
     }
 
-    /** A redactor that throws costs the line the app's redaction, never the redaction or the engine thread. */
+    /** A redactor that throws fails closed: the text it was given is left out, and the engine thread goes on. */
     @Test
-    fun aThrowingRedactorFallsBackToTheDefault() {
+    fun aThrowingRedactorLeavesTheTextOut() {
         val lines = mutableListOf<String>()
         val log = EngineLog({ _, _, message, _ -> lines += message }, redact = { error("the app's redactor broke") })
         log.w("test") { "Cookie: sid=s3cretT" }
-        assertEquals(listOf("Cookie: …"), lines)
-        assertEquals("Failed to open https://cdn.example/…", log.redact("Failed to open https://cdn.example/a.mkv"))
+        assertEquals(listOf(MpvRedactor.MARK), lines)
+        assertEquals(MpvRedactor.MARK, log.redact("Failed to open https://cdn.example/a.mkv"))
     }
 
     /** The logger gets a redacted copy of a throwable: its message and its causes' lose their credentials. */

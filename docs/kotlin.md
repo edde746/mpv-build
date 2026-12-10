@@ -80,7 +80,10 @@ The app passes in what is its own:
   otherwise mpv's verbose levels log that header's value. Pass
   `EngineLog(logger, redact)` to route lines to your own logger; replace the
   redaction only with one of your own. A logger that throws falls back to the
-  platform's log instead of stopping the engine.
+  platform's log instead of stopping the engine. A redaction that throws fails
+  closed: the text it was given, and the rest of that line's texts (an
+  exception's message and its causes'), are logged as `…`, and the platform's
+  log gets one line naming only the class of what it threw.
 - **TLS roots.** Streams are verified on every platform. On desktop see
   [TLS](#tls) below. On Android, HTTPS verifies by default against the issuers
   the app's trust manager accepts (its network security config's base trust:
