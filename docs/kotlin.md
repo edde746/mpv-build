@@ -100,7 +100,11 @@ The app passes in what is its own:
 - **Compose Multiplatform 1.12.1 exactly** (Skiko 0.150.1). The video hosts
   read Compose's Skiko canvas, whose internals change between releases, so the
   module declares Compose `strictly`: a build that resolves another version
-  fails at dependency resolution instead of at playback.
+  fails at dependency resolution instead of at playback. Its
+  `org.jetbrains.compose.runtime:runtime-desktop` and `runtime-saveable-desktop`
+  are jars without classes named like `androidx.compose.runtime`'s: a
+  distribution that lays every jar into one folder (`installDist`) excludes
+  them.
 - **Windows:** set the system property `compose.interop.blending=true` before
   Compose starts: mpv renders into a child window under Compose's
   DirectComposition layer, and Compose's transparent pixels show the video.
