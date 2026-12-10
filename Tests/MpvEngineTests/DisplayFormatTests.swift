@@ -1,4 +1,5 @@
 import CoreMedia
+import CoreVideo
 @testable import MpvEngine
 import XCTest
 
@@ -19,6 +20,26 @@ final class DisplayFormatTests: XCTestCase {
 
     func testTheLevelCountsOnlyForDolbyVision() {
         XCTAssertNil(format(.hdr10, profile: nil, level: 6).doviLevel)
+    }
+
+    func testOnlyAPeakAboveSdrWhiteExtendsTheDynamicRange() {
+        var format = format(.hdr10, profile: nil, level: nil)
+        XCTAssertFalse(format.extendsDynamicRange)
+        format.sigPeak = 1
+        XCTAssertFalse(format.extendsDynamicRange)
+        format.sigPeak = 10
+        XCTAssertTrue(format.extendsDynamicRange)
+    }
+
+    func testACaptureTakesAnAnamorphicFrameAtItsDisplayAspect() throws {
+        var buffer: CVPixelBuffer?
+        XCTAssertEqual(CVPixelBufferCreate(nil, 720, 576, kCVPixelFormatType_32BGRA, nil, &buffer), kCVReturnSuccess)
+        let frame = try XCTUnwrap(buffer)
+        XCTAssertEqual(MpvDisplayLayer.displaySize(frame), CGSize(width: 720, height: 576))
+        // PAL 16:9: pixels 64:45 wide.
+        let aspect = [kCVImageBufferPixelAspectRatioHorizontalSpacingKey: 64, kCVImageBufferPixelAspectRatioVerticalSpacingKey: 45]
+        CVBufferSetAttachment(frame, kCVImageBufferPixelAspectRatioKey, aspect as CFDictionary, .shouldPropagate)
+        XCTAssertEqual(MpvDisplayLayer.displaySize(frame), CGSize(width: 1024, height: 576))
     }
 
     func testHdrModesCarryTheirTransfer() throws {
