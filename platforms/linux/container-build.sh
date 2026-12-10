@@ -35,8 +35,9 @@ fi
 #                  cmake meson ninja-build nasm autoconf automake libtool
 #                  xz-utils (ffmpeg tarball) zstd (packaging); nv-codec-headers
 #                  is header-only and needs nothing beyond make
-#   symbols        binutils (objcopy --only-keep-debug; build-essential pulls
-#                  it in, listed because package.sh calls it directly) zip
+#   symbols        binutils (objcopy --only-keep-debug, and nm for
+#                  check-cxx-runtime.sh; build-essential pulls it in, listed
+#                  because package.sh calls both directly) zip
 #                  (scripts/symbols.py pack writes the zip with it)
 #   libass         libfreetype-dev libfribidi-dev libharfbuzz-dev
 #                  libfontconfig-dev (host text stack; see toolchain/linux.txt)

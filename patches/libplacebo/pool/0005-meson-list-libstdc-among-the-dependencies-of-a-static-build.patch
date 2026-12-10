@@ -1,0 +1,39 @@
+From: edde746 <86283021+edde746@users.noreply.github.com>
+Date: Thu Dec 10 13:39:39 2026 +0100
+Subject: [PATCH] meson: list libstdc++ among the dependencies of a static build
+
+A static libplacebo carries C++ objects (convert.cc, which calls
+std::to_chars and std::from_chars for floating point), but leaves their
+runtime to whoever links it. A C program linking it, mpv's libmpv,
+never adds libstdc++ on its own, and since mpv builds with
+b_lundef=false, the calls stay undefined and unversioned in libmpv.so
+with no DT_NEEDED on libstdc++.so.6. The library loads; the first float
+parsed or printed (glsl-shaders, through pl_str_parse_float) ends the
+process with "symbol lookup error" when nothing else in it has loaded
+libstdc++, as in a JVM.
+
+Listing libstdc++ as a dependency puts -lstdc++ into the generated
+pkg-config file after -lplacebo, so the consumer's link binds those
+calls to libstdc++'s versioned symbols and records it as needed.
+
+diff --git a/src/meson.build b/src/meson.build
+index 7357427..801a8d9 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -50,6 +50,16 @@ if not cc.links(atomic_test)
+   build_deps += cc.find_library('atomic')
+ endif
+ 
++# A static libplacebo leaves its C++ runtime to whoever links it, and a C
++# program linking it (mpv) never adds one: convert.cc's std::to_chars and
++# std::from_chars then stay undefined in the result, which loads fine and
++# fails at the first call. Listing libstdc++ as a dependency puts it into the
++# generated pkg-config file after -lplacebo, so the consumer's link resolves
++# those calls against it and records it as needed.
++if get_option('default_library') == 'static'
++  build_deps += cxx.find_library('stdc++')
++endif
++
+ 
+ ### Common source files
+ headers = [
