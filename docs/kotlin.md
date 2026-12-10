@@ -202,6 +202,25 @@ user can read, deleted at exit. Pass `MpvEngineOptions { tlsCaFile = <pem> }`
 to use the roots your HTTP client trusts instead; a `tls-ca-file` line of the
 user's mpv.conf (`userConfig`) wins over both.
 
+#### mpv.conf
+
+`MpvEngineOptions { userConfig = MpvUserConfig.of(text) }` is the user's
+mpv.conf: mpv reads it after the engine's own options, and its lines win over
+the engine's later writes. The video host keeps a few names for itself; the
+engine skips their lines and logs a warning naming why:
+
+- **Windows:** `wid`, the host's child window mpv renders into. A config's
+  `vo`, `gpu-api` or `gpu-context` still reaches mpv and renders into it.
+- **Linux (Wayland):** `vo`, `gpu-api` and `gpu-context` (the video plane
+  renders through `vo=libmpv`; a windowed output would open a window of its
+  own), and `target-trc`, `target-prim`, `target-peak` and `tone-mapping`,
+  which the plane sets from the HDR output it describes to the compositor.
+
+An app that must set one of the output's names anyway passes it in
+`MpvEngineOptions.extraOptions`, applied after the host's options. The Wayland
+plane's colour names can't be overridden: it rewrites them as the output
+changes.
+
 #### Releasing
 
 `engine.release()`, then `engine.awaitReleased(timeout)`, which says how the

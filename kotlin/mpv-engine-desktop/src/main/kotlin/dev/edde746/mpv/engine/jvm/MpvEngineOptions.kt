@@ -53,9 +53,17 @@ public class MpvEngineOptions private constructor(builder: Builder) {
 
     /**
      * The user's mpv.conf ([MpvUserConfig.of], with the names the app keeps for itself reserved): mpv reads it after
-     * the engine's own options, and its lines win over the engine's later writes. The video output's own options (`vo`,
-     * `wid`, `gpu-api`, …) stay the engine's: it skips their lines too ([MpvUserConfig.reserving]), with a warning to
-     * [log]. None by default.
+     * the engine's own options, and its lines win over the engine's later writes. The video host keeps a few names for
+     * itself, whose lines the engine skips too ([MpvUserConfig.reserving]), each with a warning to [log]:
+     * - Windows: `wid`, the host's child window mpv renders into (a config's `vo`, `gpu-api` or `gpu-context` still
+     *   renders there, and goes to mpv).
+     * - Wayland: `vo`, `gpu-api` and `gpu-context`, as the video plane renders through `vo=libmpv` (a windowed output
+     *   would open a window of its own), and `target-trc`, `target-prim`, `target-peak` and `tone-mapping`, which the
+     *   plane sets from the HDR output it describes to the compositor.
+     *
+     * An app that must set one of the output's names anyway passes it in [extraOptions], applied after the host's
+     * options; the Wayland plane rewrites its colour names as the output changes, so those can't be overridden. None by
+     * default.
      */
     public val userConfig: MpvUserConfig = builder.userConfig
 

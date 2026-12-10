@@ -41,14 +41,14 @@ class Win32VideoHostTest {
     }
 
     /**
-     * The video output stays the host's: a user's mpv.conf line choosing another output, window or graphics API is
-     * skipped (it would draw outside the app), and the output's tuning (here `target-contrast`) still goes to mpv.
+     * The window stays the host's: a user's mpv.conf line naming another is skipped (mpv would draw outside the app).
+     * Every other line goes to mpv, the output and graphics API among them, which still render into that window.
      */
     @Test
-    fun aUsersMpvConfKeepsItsHandsOffTheVideoOutput() {
+    fun aUsersMpvConfKeepsItsHandsOffTheWindowOnly() {
         val config = MpvUserConfig.of("vo=gpu\nwid=7\ngpu-api=vulkan\ngpu-context=winvk\ntarget-contrast=1000\n")
             .reserving(host().reservedOptions)
-        assertEquals(setOf("target-contrast"), config.keys)
-        for (name in listOf("wid", "vo", "gpu-api", "gpu-context")) assertNull(config[name], name)
+        assertNull(config["wid"])
+        assertEquals(setOf("vo", "gpu-api", "gpu-context", "target-contrast"), config.keys)
     }
 }
