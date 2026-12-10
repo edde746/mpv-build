@@ -27,8 +27,8 @@ import java.io.RandomAccessFile
  * The system's families ([systemFamilies]) come from the fonts Android lists (`SystemFonts`, Android 10 and later) or,
  * before, from the files in `/system/fonts`, each named by its `name` table ([FontFaces]); read once per object.
  *
- * Every engine of the process shares the directories ([FontStore]); the first engine of a process removes those an
- * earlier one left.
+ * Every engine of the app shares the directories, across its processes too ([FontStore]); the first engine of a
+ * process removes those no live process of the app uses.
  *
  * @param importedDirectory where the app keeps the viewer's imported fonts ([ImportedSubtitleFonts]); null where fonts
  *   aren't imported (a TV without a file picker).

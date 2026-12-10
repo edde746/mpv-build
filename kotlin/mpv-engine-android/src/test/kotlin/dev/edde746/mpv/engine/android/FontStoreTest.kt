@@ -2,6 +2,7 @@ package dev.edde746.mpv.engine.android
 
 import java.io.File
 import java.nio.file.Files
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -10,6 +11,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
@@ -47,8 +49,53 @@ class FontStoreTest {
         val dir = dirs.single()
         assertContentEquals(big, File(dir, "a.ttf").readBytes())
         assertEquals(setOf("a.ttf", "b.ttf"), dir.list()!!.toSet())
-        // No scratch directory is left beside it.
-        assertEquals(listOf(dir.name), root.list()!!.toList())
+        // No scratch directory is left beside it: the store's lock and the live markers only.
+        assertEquals(setOf(dir.name, "store.lock", "live"), root.list()!!.toSet())
+    }
+
+    /**
+     * A process starting against a store another process uses (a second process of the app, here another JVM) keeps
+     * the first one's directories; once the first one ended, the next process to start removes what it left.
+     */
+    @Test
+    fun aStartingProcessKeepsWhatALiveOneUsesAndRemovesWhatAnEndedOneLeft() {
+        val first = FontStoreProcess.start(root, "1")
+        val firstSet = File(root, first.set)
+        try {
+            val mine = store().bundled("2", listOf(source("a.ttf", byteArrayOf(4, 5, 6))))
+            assertTrue(firstSet.isDirectory, "the live process's set")
+            assertTrue(File(root, "bundled-1").isDirectory, "the live process's fonts")
+            assertContentEquals(byteArrayOf(1, 2, 3), File(firstSet, "a.ttf").readBytes())
+            assertTrue(mine.isDirectory)
+        } finally {
+            first.end()
+        }
+
+        FontStoreProcess.start(root, "2").end()
+        assertFalse(firstSet.exists(), "the ended process's set")
+        assertFalse(File(root, "bundled-1").exists(), "the ended process's fonts")
+        assertTrue(File(root, "bundled-2").isDirectory, "this live process's fonts")
+        assertEquals(2, File(root, "live").list()!!.size, "the live markers: this process's and the last one's, ended")
+    }
+
+    /** The first call of a process removes an ended process's marker and directories and old scratch, not young scratch. */
+    @Test
+    fun theFirstCallRemovesWhatEndedProcessesLeftAndLeavesYoungScratch() {
+        val live = File(root, "live").apply { mkdirs() }
+        File(live, "ended").writeText("set-ended\n")
+        File(root, "set-ended").mkdirs()
+        val young = File(root, "set-new.${UUID.randomUUID()}").apply { mkdirs() }
+        val old = File(root, "set-old.${UUID.randomUUID()}").apply {
+            mkdirs()
+            setLastModified(System.currentTimeMillis() - TimeUnit.HOURS.toMillis(1))
+        }
+
+        val bundled = FontStore(root).bundled("1", listOf(source("a.ttf", byteArrayOf(1))))
+        assertFalse(File(live, "ended").exists())
+        assertFalse(File(root, "set-ended").exists())
+        assertFalse(old.exists())
+        assertTrue(young.isDirectory)
+        assertTrue(bundled.isDirectory)
     }
 
     @Test
