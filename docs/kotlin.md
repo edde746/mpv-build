@@ -247,7 +247,13 @@ machine:
   -Pandroid.testInstrumentationRunnerArguments.mediaUrl=<url>` runs the Android
   engine on a device or emulator against an HTTP media server: the sample at
   `mediaUrl` (default `http://127.0.0.1:8765/sample.mkv`) and the `/matrix/`
-  files and live stream `MpvPlayerEngineDeviceTest` names beside it.
+  files and live stream `MpvPlayerEngineDeviceTest` names beside it. For the
+  default URL, serve those files on port 8765 of the computer the device is
+  plugged into and forward the device's port to it first:
+  `adb reverse tcp:8765 tcp:8765` (with `adb -s <serial>` or `ANDROID_SERIAL`
+  where several devices are connected; `adb reverse --remove tcp:8765` undoes
+  it). An emulator reaches the computer at `http://10.0.2.2:8765/sample.mkv`
+  instead.
 
 The jextract bindings in `mpv-engine-desktop/src/main/java` (package
 `dev.edde746.mpv.engine.jvm.internal.ffi`) are regenerated with

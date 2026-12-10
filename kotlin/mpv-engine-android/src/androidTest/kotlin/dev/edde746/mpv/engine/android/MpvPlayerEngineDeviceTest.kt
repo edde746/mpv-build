@@ -69,7 +69,8 @@ import kotlin.test.fail
  * the demuxer cache follows the device's memory, and the options and the user's mpv.conf reach mpv.
  * Plays the sample without a host view (on the placeholder surface, or on a test Surface) and without audio
  * output. The `mediaUrl` instrumentation argument overrides the sample URL; the server also serves the `/matrix/`
- * files and the live stream below.
+ * files and the live stream below. The default URL is the device's own port 8765: forward it to the server on the
+ * computer first (`adb reverse tcp:8765 tcp:8765`, docs/kotlin.md).
  */
 class MpvPlayerEngineDeviceTest {
     private lateinit var engine: MpvPlayerEngine
