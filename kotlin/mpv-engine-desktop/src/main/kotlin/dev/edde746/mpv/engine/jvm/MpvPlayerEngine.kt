@@ -25,11 +25,11 @@ import dev.edde746.mpv.engine.SubtitleStyle
 import dev.edde746.mpv.engine.TrackKind
 import dev.edde746.mpv.engine.VideoLayout
 import dev.edde746.mpv.engine.jvm.core.MpvCore
-import dev.edde746.mpv.engine.jvm.ffi.MpvFfi
-import dev.edde746.mpv.engine.jvm.ffi.mpv_event
-import dev.edde746.mpv.engine.jvm.ffi.mpv_event_end_file
-import dev.edde746.mpv.engine.jvm.ffi.mpv_event_log_message
-import dev.edde746.mpv.engine.jvm.ffi.mpv_event_property
+import dev.edde746.mpv.engine.jvm.internal.ffi.MpvFfi
+import dev.edde746.mpv.engine.jvm.internal.ffi.mpv_event
+import dev.edde746.mpv.engine.jvm.internal.ffi.mpv_event_end_file
+import dev.edde746.mpv.engine.jvm.internal.ffi.mpv_event_log_message
+import dev.edde746.mpv.engine.jvm.internal.ffi.mpv_event_property
 import dev.edde746.mpv.engine.jvm.os.utf8
 import dev.edde746.mpv.engine.jvm.video.VideoHost
 import kotlinx.serialization.json.Json

@@ -242,7 +242,8 @@ machine:
   `mediaUrl` (default `http://127.0.0.1:8765/sample.mkv`) and the `/matrix/`
   files and live stream `MpvPlayerEngineDeviceTest` names beside it.
 
-The jextract bindings in `mpv-engine-desktop/src/main/java` are regenerated with
+The jextract bindings in `mpv-engine-desktop/src/main/java` (package
+`dev.edde746.mpv.engine.jvm.internal.ffi`) are regenerated with
 `mpv-engine-desktop/jextract/generate.sh` (`MPV_INCLUDE` names mpv's headers).
 
 ### Public API
@@ -256,7 +257,9 @@ validation; for the Android library the same format over its release classes).
 ```
 
 A released version's API only grows: removing or changing a declaration breaks
-the apps built against it.
+the apps built against it. Nothing in a package under `.internal` is API, even
+where Java makes it public (`mpv-engine-desktop`'s libmpv bindings): it may
+change in any release, and its `api/` dump leaves it out.
 
 ### Consumer check
 

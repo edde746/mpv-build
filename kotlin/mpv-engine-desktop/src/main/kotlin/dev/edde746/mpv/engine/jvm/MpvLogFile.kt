@@ -2,9 +2,9 @@ package dev.edde746.mpv.engine.jvm
 
 import dev.edde746.mpv.engine.EngineLog
 import dev.edde746.mpv.engine.jvm.core.MpvCore
-import dev.edde746.mpv.engine.jvm.ffi.MpvFfi
-import dev.edde746.mpv.engine.jvm.ffi.mpv_event
-import dev.edde746.mpv.engine.jvm.ffi.mpv_event_log_message
+import dev.edde746.mpv.engine.jvm.internal.ffi.MpvFfi
+import dev.edde746.mpv.engine.jvm.internal.ffi.mpv_event
+import dev.edde746.mpv.engine.jvm.internal.ffi.mpv_event_log_message
 import dev.edde746.mpv.engine.jvm.os.utf8
 import java.io.IOException
 import java.io.Writer

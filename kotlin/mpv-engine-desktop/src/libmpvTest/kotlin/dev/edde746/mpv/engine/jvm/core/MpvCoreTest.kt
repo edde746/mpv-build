@@ -1,7 +1,7 @@
 package dev.edde746.mpv.engine.jvm.core
 
 import dev.edde746.mpv.engine.COMMON_MPV_OPTIONS
-import dev.edde746.mpv.engine.jvm.ffi.MpvFfi
+import dev.edde746.mpv.engine.jvm.internal.ffi.MpvFfi
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals

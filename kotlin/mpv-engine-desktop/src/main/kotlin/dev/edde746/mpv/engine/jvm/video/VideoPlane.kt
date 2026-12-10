@@ -2,11 +2,11 @@ package dev.edde746.mpv.engine.jvm.video
 
 import dev.edde746.mpv.engine.EngineLog
 import dev.edde746.mpv.engine.jvm.core.MpvCore
-import dev.edde746.mpv.engine.jvm.ffi.MpvFfi
-import dev.edde746.mpv.engine.jvm.ffi.mpv_opengl_fbo
-import dev.edde746.mpv.engine.jvm.ffi.mpv_opengl_init_params
-import dev.edde746.mpv.engine.jvm.ffi.mpv_render_param
-import dev.edde746.mpv.engine.jvm.ffi.mpv_render_update_fn
+import dev.edde746.mpv.engine.jvm.internal.ffi.MpvFfi
+import dev.edde746.mpv.engine.jvm.internal.ffi.mpv_opengl_fbo
+import dev.edde746.mpv.engine.jvm.internal.ffi.mpv_opengl_init_params
+import dev.edde746.mpv.engine.jvm.internal.ffi.mpv_render_param
+import dev.edde746.mpv.engine.jvm.internal.ffi.mpv_render_update_fn
 import dev.edde746.mpv.engine.jvm.os.Egl
 import dev.edde746.mpv.engine.jvm.os.Gles
 import dev.edde746.mpv.engine.jvm.os.Posix

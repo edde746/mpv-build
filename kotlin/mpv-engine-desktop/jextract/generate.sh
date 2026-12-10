@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Regenerates the libmpv FFM bindings in mpv-engine-desktop/src/main/java/dev/edde746/mpv/engine/jvm/ffi from the headers
-# of a libmpv build (mpv's client.h, render.h and render_gl.h), with a pinned jextract build. Run it after the headers
-# change, and commit the result.
+# Regenerates the libmpv FFM bindings in mpv-engine-desktop/src/main/java/dev/edde746/mpv/engine/jvm/internal/ffi from
+# the headers of a libmpv build (mpv's client.h, render.h and render_gl.h), with a pinned jextract build. Run it after
+# the headers change, and commit the result.
 #
 # Usage: MPV_INCLUDE=<dir containing mpv/client.h> kotlin/mpv-engine-desktop/jextract/generate.sh
 #        (macOS arm64 or Linux x64 host; the include/ of an extracted libmpv-linux or libmpv-windows artifact)
@@ -16,8 +16,9 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-out="$here/../src/main/java/dev/edde746/mpv/engine/jvm/ffi"
-package=dev.edde746.mpv.engine.jvm.ffi
+out="$here/../src/main/java/dev/edde746/mpv/engine/jvm/internal/ffi"
+# Public Java classes (jextract makes nothing else), under `internal`: no API.
+package=dev.edde746.mpv.engine.jvm.internal.ffi
 
 # jextract 25-jextract+2-4 (2025/11/25), https://jdk.java.net/jextract/
 jx_version=25-2-4

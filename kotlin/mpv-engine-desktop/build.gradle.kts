@@ -15,10 +15,11 @@ description = "The Windows and Linux mpv engine: libmpv over the JDK's FFM API, 
 kotlin {
     jvmToolchain(25)
     explicitApi()
-    // The jextract bindings are public Java classes only because the engine's packages call them: they are no API.
+    // Nothing under `.internal` is API: the jextract bindings are public Java classes only because the engine's
+    // packages call them.
     @OptIn(ExperimentalAbiValidation::class)
     abiValidation {
-        filters { exclude { byNames.add("dev.edde746.mpv.engine.jvm.ffi.**") } }
+        filters { exclude { byNames.add("dev.edde746.mpv.engine.jvm.internal.**") } }
     }
 }
 

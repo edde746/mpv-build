@@ -2,7 +2,7 @@ package dev.edde746.mpv.engine.jvm.core
 
 import dev.edde746.mpv.engine.COMMON_MPV_OPTIONS
 import dev.edde746.mpv.engine.jvm.MpvNatives
-import dev.edde746.mpv.engine.jvm.ffi.MpvFfi
+import dev.edde746.mpv.engine.jvm.internal.ffi.MpvFfi
 import dev.edde746.mpv.engine.jvm.os.Win32
 import dev.edde746.mpv.engine.jvm.os.utf8
 import java.lang.foreign.Arena

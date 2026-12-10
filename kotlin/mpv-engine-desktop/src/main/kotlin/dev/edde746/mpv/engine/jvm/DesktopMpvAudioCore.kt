@@ -6,11 +6,11 @@ import dev.edde746.mpv.engine.MpvAudioCore
 import dev.edde746.mpv.engine.MpvAudioCoreListener
 import dev.edde746.mpv.engine.MpvAudioPlayer
 import dev.edde746.mpv.engine.jvm.core.MpvCore
-import dev.edde746.mpv.engine.jvm.ffi.MpvFfi
-import dev.edde746.mpv.engine.jvm.ffi.mpv_event
-import dev.edde746.mpv.engine.jvm.ffi.mpv_event_end_file
-import dev.edde746.mpv.engine.jvm.ffi.mpv_event_log_message
-import dev.edde746.mpv.engine.jvm.ffi.mpv_event_property
+import dev.edde746.mpv.engine.jvm.internal.ffi.MpvFfi
+import dev.edde746.mpv.engine.jvm.internal.ffi.mpv_event
+import dev.edde746.mpv.engine.jvm.internal.ffi.mpv_event_end_file
+import dev.edde746.mpv.engine.jvm.internal.ffi.mpv_event_log_message
+import dev.edde746.mpv.engine.jvm.internal.ffi.mpv_event_property
 import dev.edde746.mpv.engine.jvm.os.utf8
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
