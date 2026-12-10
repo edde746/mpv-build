@@ -103,22 +103,47 @@ The app passes in what is its own:
 - **Windows:** set the system property `compose.interop.blending=true` before
   Compose starts: mpv renders into a child window under Compose's
   DirectComposition layer, and Compose's transparent pixels show the video.
-- **Linux:** JetBrains Runtime 25 in a Wayland session, with AWT on JBR's
-  Wayland toolkit (WLToolkit; checked on JBR 25.0.4.1 b623.69): mpv renders
-  into a Wayland subsurface below the window.
-  - Call `WaylandSession.useNativeToolkit()` (`com.edde746.mpv.engine.jvm`)
-    first thing in `main`, before anything touches AWT. It selects WLToolkit
-    itself (no `-Dawt.toolkit.name`), does nothing outside Linux or without
-    `WAYLAND_DISPLAY`, and fails at start naming whatever below is missing.
-  - JVM flags: `--enable-native-access=ALL-UNNAMED
-    --add-exports=java.desktop/sun.awt=ALL-UNNAMED
-    --add-exports=java.desktop/sun.awt.wl=ALL-UNNAMED`.
-  - The app's window is a `WaylandWindow` (a `JFrame` holding Compose in a
-    `ComposePanel`, `setContent { }`); `MpvVideoSurface(engine, window, …)`
-    needs it there. `WaylandSession.active` says whether the session is in
-    use; `WaylandSession.useChrome(dark)` sets KWin's title-bar palette.
-  - In an X11 session the app runs, but every playback fails with an error
-    saying video needs a Wayland session.
+- **Linux:** a Wayland session on JetBrains Runtime 25; see [Linux](#linux)
+  below.
+
+#### Linux
+
+The desktop engine shows video on Linux in a Wayland session only, natively:
+AWT runs on JetBrains Runtime's Wayland toolkit, the app's window is a
+`WaylandWindow`, and mpv renders through EGL into a Wayland subsurface below it
+(zero-copy VAAPI decoding; HDR described to the compositor through
+color-management-v1).
+
+- **Runtime:** JetBrains Runtime 25 with its Wayland toolkit (verified on
+  25.0.4.1, b623.69).
+- **JVM flags:** `--enable-native-access=ALL-UNNAMED`,
+  `--add-exports=java.desktop/sun.awt=ALL-UNNAMED` and
+  `--add-exports=java.desktop/sun.awt.wl=ALL-UNNAMED`. No
+  `-Dawt.toolkit.name` (the engine picks the toolkit), and never
+  `-Dsun.java2d.uiScale` (the window would shrink at fractional scales).
+- **Compose and Skiko:** exactly Compose Multiplatform 1.12.1 (the module
+  depends on it `strictly`) with its Skiko 0.150.1: the window draws through
+  Compose's experimental `RenderSettings.SwingGraphics` and a Skiko internal.
+- **Start:** call `WaylandSession.useNativeToolkit()` first thing in `main`,
+  before anything touches AWT. In a Wayland session it checks everything above
+  and throws an `IllegalStateException` naming each missing piece (the runtime
+  and its version, each flag, the Compose/Skiko pin); outside Linux, or without
+  `WAYLAND_DISPLAY`, it does nothing.
+- **Window:** while `WaylandSession.active`, the app's window is a
+  `WaylandWindow` (a `JFrame` holding a `ComposePanel`; `setContent { … }`),
+  the window `MpvVideoSurface(engine, window)` is given. Dispose it only after
+  the engine let go (`release()`, then `awaitReleased`), since the video plane
+  lives under its surface. Its title bar takes the app's theme with
+  `WaylandSession.useChrome(dark)` where KWin offers its decoration palette
+  (kmp-kit's `DesktopWindow.useChrome` covers Windows and X11).
+- **System:** a compositor with `wl_subcompositor` and `wp_viewporter`, and EGL
+  with an OpenGL ES 3 context (`libwayland-client.so.0`,
+  `libwayland-egl.so.1`, `libEGL.so.1`). HDR also needs
+  `wp_color_manager_v1` (parametric descriptions, the perceptual intent,
+  BT.2020, PQ or HLG) and a 10-bit or fp16 EGL config. Without a hardware
+  OpenGL renderer, Compose and mpv draw in software, at a high CPU cost.
+- **X11 only:** in an X11 session the app runs (in a `ComposeWindow`) but shows
+  no video: every playback fails with "Video needs a Wayland session…".
 
 #### libmpv
 
