@@ -2,11 +2,13 @@
 # (src/main/kotlin, src/libmpvTest). Add one here and regenerate before using it. mpv_client_api_version and
 # MPV_CLIENT_API_VERSION stay out: C 'unsigned long', not portable to LLP64 Windows.
 --include-function mpv_command
+--include-function mpv_command_ret
 --include-function mpv_create
 --include-function mpv_create_weak_client
 --include-function mpv_destroy
 --include-function mpv_error_string
 --include-function mpv_free
+--include-function mpv_free_node_contents
 --include-function mpv_get_property
 --include-function mpv_get_property_string
 --include-function mpv_initialize
@@ -31,12 +33,17 @@
 --include-constant MPV_FORMAT_DOUBLE
 --include-constant MPV_FORMAT_FLAG
 --include-constant MPV_FORMAT_NONE
+--include-constant MPV_FORMAT_INT64
+--include-constant MPV_FORMAT_NODE_MAP
 --include-constant MPV_FORMAT_OSD_STRING
 --include-constant MPV_FORMAT_STRING
 --include-struct mpv_event
 --include-struct mpv_event_end_file
 --include-struct mpv_event_log_message
+--include-struct mpv_event_start_file
 --include-struct mpv_event_property
+--include-struct mpv_node
+--include-struct mpv_node_list
 --include-function mpv_render_context_create
 --include-function mpv_render_context_free
 --include-function mpv_render_context_render

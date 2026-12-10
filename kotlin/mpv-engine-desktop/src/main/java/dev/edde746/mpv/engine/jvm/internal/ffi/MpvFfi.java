@@ -474,6 +474,15 @@ public class MpvFfi extends MpvFfi$shared {
     public static int MPV_FORMAT_FLAG() {
         return MPV_FORMAT_FLAG;
     }
+    private static final int MPV_FORMAT_INT64 = (int)4L;
+    /**
+     * {@snippet lang=c :
+     * enum mpv_format.MPV_FORMAT_INT64 = 4
+     * }
+     */
+    public static int MPV_FORMAT_INT64() {
+        return MPV_FORMAT_INT64;
+    }
     private static final int MPV_FORMAT_DOUBLE = (int)5L;
     /**
      * {@snippet lang=c :
@@ -482,6 +491,74 @@ public class MpvFfi extends MpvFfi$shared {
      */
     public static int MPV_FORMAT_DOUBLE() {
         return MPV_FORMAT_DOUBLE;
+    }
+    private static final int MPV_FORMAT_NODE_MAP = (int)8L;
+    /**
+     * {@snippet lang=c :
+     * enum mpv_format.MPV_FORMAT_NODE_MAP = 8
+     * }
+     */
+    public static int MPV_FORMAT_NODE_MAP() {
+        return MPV_FORMAT_NODE_MAP;
+    }
+
+    private static class mpv_free_node_contents {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            MpvFfi.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("mpv_free_node_contents");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void mpv_free_node_contents(mpv_node *node)
+     * }
+     */
+    public static FunctionDescriptor mpv_free_node_contents$descriptor() {
+        return mpv_free_node_contents.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void mpv_free_node_contents(mpv_node *node)
+     * }
+     */
+    public static MethodHandle mpv_free_node_contents$handle() {
+        return mpv_free_node_contents.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void mpv_free_node_contents(mpv_node *node)
+     * }
+     */
+    public static MemorySegment mpv_free_node_contents$address() {
+        return mpv_free_node_contents.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void mpv_free_node_contents(mpv_node *node)
+     * }
+     */
+    public static void mpv_free_node_contents(MemorySegment node) {
+        var mh$ = mpv_free_node_contents.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("mpv_free_node_contents", node);
+            }
+            mh$.invokeExact(node);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
     }
 
     private static class mpv_set_option_string {
@@ -600,6 +677,68 @@ public class MpvFfi extends MpvFfi$shared {
                 traceDowncall("mpv_command", ctx, args);
             }
             return (int)mh$.invokeExact(ctx, args);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class mpv_command_ret {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            MpvFfi.C_INT,
+            MpvFfi.C_POINTER,
+            MpvFfi.C_POINTER,
+            MpvFfi.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("mpv_command_ret");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int mpv_command_ret(mpv_handle *ctx, const char **args, mpv_node *result)
+     * }
+     */
+    public static FunctionDescriptor mpv_command_ret$descriptor() {
+        return mpv_command_ret.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int mpv_command_ret(mpv_handle *ctx, const char **args, mpv_node *result)
+     * }
+     */
+    public static MethodHandle mpv_command_ret$handle() {
+        return mpv_command_ret.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int mpv_command_ret(mpv_handle *ctx, const char **args, mpv_node *result)
+     * }
+     */
+    public static MemorySegment mpv_command_ret$address() {
+        return mpv_command_ret.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int mpv_command_ret(mpv_handle *ctx, const char **args, mpv_node *result)
+     * }
+     */
+    public static int mpv_command_ret(MemorySegment ctx, MemorySegment args, MemorySegment result) {
+        var mh$ = mpv_command_ret.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("mpv_command_ret", ctx, args, result);
+            }
+            return (int)mh$.invokeExact(ctx, args, result);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {

@@ -15,6 +15,7 @@ import dev.edde746.mpv.engine.MPV_STATS_INTERVAL_MS
 import dev.edde746.mpv.engine.MpvAmbientLighting
 import dev.edde746.mpv.engine.MpvLifecycle
 import dev.edde746.mpv.engine.MpvLoad
+import dev.edde746.mpv.engine.MpvLoadEntries
 import dev.edde746.mpv.engine.MpvShaderList
 import dev.edde746.mpv.engine.MpvState
 import dev.edde746.mpv.engine.MpvUserConfig
@@ -29,6 +30,7 @@ import dev.edde746.mpv.engine.jvm.internal.ffi.MpvFfi
 import dev.edde746.mpv.engine.jvm.internal.ffi.mpv_event
 import dev.edde746.mpv.engine.jvm.internal.ffi.mpv_event_end_file
 import dev.edde746.mpv.engine.jvm.internal.ffi.mpv_event_log_message
+import dev.edde746.mpv.engine.jvm.internal.ffi.mpv_event_start_file
 import dev.edde746.mpv.engine.jvm.internal.ffi.mpv_event_property
 import dev.edde746.mpv.engine.jvm.os.utf8
 import dev.edde746.mpv.engine.jvm.video.VideoHost
@@ -108,7 +110,16 @@ public class MpvPlayerEngine internal constructor(
     /** The viewer's pause: mpv's, but while the lifecycle holds for a display switch ([holdForDisplay]). */
     private var desiredPause = false
     private val pendingTracks = linkedMapOf<TrackKind, Long?>()
+    /** Subtitles added before the current load's file loaded: `sub-add` takes only on a loaded file, so they wait for its own. */
     private val pendingSubtitles = mutableListOf<List<String>>()
+    /**
+     * Which load each of mpv's playlist entries belongs to: this thread sends each `loadfile` and reads mpv's events,
+     * so an event's entry is always known, and a replaced file's events read after the next load went out count for
+     * the replaced load, never the next one ([MpvLifecycle.startFileOf] and the others).
+     */
+    private val loadEntries = MpvLoadEntries()
+    /** The entry of the last `start-file`: the file the `file-loaded` and `playback-restart` that follow it are of. */
+    private var startedEntry: Long? = null
     /**
      * Player settings (speed, delays, the cache wait, the subtitle style and lift, volume, mute) set before the core
      * exists, applied as soon as it does.
@@ -703,8 +714,10 @@ public class MpvPlayerEngine internal constructor(
             if (rc < 0 && MpvLoad.refusalFailsLoad(name)) return refuse(name, rc)
             logIfFailed(name, rc)
         }
-        val rc = c.command("loadfile", request.url, "replace")
-        if (rc < 0) refuse("loadfile", rc)
+        val (rc, entry) = c.loadfile(request.url, "replace")
+        if (rc < 0) return refuse("loadfile", rc)
+        // The load sent is the latest ([load]); its file's events are told apart by the entry ([loadEntries]).
+        entry?.let { loadEntries.issued(lifecycle.state.loadId, it) }
     }
 
     /**
@@ -728,25 +741,34 @@ public class MpvPlayerEngine internal constructor(
     private fun handleEvent(ev: MemorySegment) {
         when (mpv_event.event_id(ev)) {
             MpvFfi.MPV_EVENT_PROPERTY_CHANGE() -> onProperty(mpv_event.reply_userdata(ev), mpv_event.data(ev))
-            MpvFfi.MPV_EVENT_START_FILE() -> update { startFile() }
+            MpvFfi.MPV_EVENT_START_FILE() -> {
+                startedEntry = mpv_event_start_file.playlist_entry_id(mpv_event.data(ev))
+                update { startFileOf(loadEntries.loadOf(startedEntry)) }
+            }
             MpvFfi.MPV_EVENT_FILE_LOADED() -> {
-                update { fileLoaded() }
+                var opened = false
+                update { opened = fileLoadedOf(loadEntries.loadOf(startedEntry)) }
                 audioRecovery?.setFileLoaded(true, nowMillis())
+                // The load's subtitles go to its own file: a replaced file's late file-loaded keeps them.
                 val c = core
-                if (c != null) for (args in pendingSubtitles) logIfFailed("sub-add", c.command(*args.toTypedArray()))
-                pendingSubtitles.clear()
+                if (opened && c != null) {
+                    for (args in pendingSubtitles) logIfFailed("sub-add", c.command(*args.toTypedArray()))
+                    pendingSubtitles.clear()
+                }
             }
             MpvFfi.MPV_EVENT_PLAYBACK_RESTART() -> {
                 host.playbackRestarted()
-                update { playbackRestart() }
+                update { playbackRestartOf(loadEntries.loadOf(startedEntry)) }
             }
             MpvFfi.MPV_EVENT_END_FILE() -> {
+                // Read before the next mpv_wait_event, which reuses the event's memory.
                 val end = mpv_event.data(ev)
                 val reason = mpv_event_end_file.reason(end)
                 val code = mpv_event_end_file.error(end)
+                val load = loadEntries.loadOf(mpv_event_end_file.playlist_entry_id(end))
                 // The log lines that explain a failure wait behind its end-file: taken first, so the error goes out with them.
                 val next = if (reason == MpvFfi.MPV_END_FILE_REASON_ERROR()) core?.let(::takePendingBehindEndFile) else null
-                update { endFile(reason, code, MpvCore.errorString(code)) }
+                update { endFileOf(load, reason, code, MpvCore.errorString(code)) }
                 audioRecovery?.setFileLoaded(false, nowMillis())
                 next?.let(::handleEvent)
             }

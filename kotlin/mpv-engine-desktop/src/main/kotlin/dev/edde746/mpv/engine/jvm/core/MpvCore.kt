@@ -3,6 +3,8 @@ package dev.edde746.mpv.engine.jvm.core
 import dev.edde746.mpv.engine.COMMON_MPV_OPTIONS
 import dev.edde746.mpv.engine.jvm.MpvNatives
 import dev.edde746.mpv.engine.jvm.internal.ffi.MpvFfi
+import dev.edde746.mpv.engine.jvm.internal.ffi.mpv_node
+import dev.edde746.mpv.engine.jvm.internal.ffi.mpv_node_list
 import dev.edde746.mpv.engine.jvm.os.Win32
 import dev.edde746.mpv.engine.jvm.os.utf8
 import java.lang.foreign.Arena
@@ -39,11 +41,43 @@ internal class MpvCore private constructor(val handle: MemorySegment, private va
         MpvFfi.mpv_set_property(handle, a.allocateFrom(name), MpvFfi.MPV_FORMAT_DOUBLE(), data)
     }
 
-    fun command(vararg args: String): Int = Arena.ofConfined().use { a ->
+    fun command(vararg args: String): Int = Arena.ofConfined().use { a -> MpvFfi.mpv_command(handle, argv(a, args)) }
+
+    /**
+     * `loadfile` [url] [flags]: mpv's error (negative) or not, and the id of the playlist entry it created
+     * (`playlist_entry_id` in its result), null when it created none.
+     */
+    fun loadfile(url: String, flags: String): Pair<Int, Long?> = Arena.ofConfined().use { a ->
+        val result = a.allocate(mpv_node.layout())
+        val rc = MpvFfi.mpv_command_ret(handle, argv(a, arrayOf("loadfile", url, flags)), result)
+        if (rc < 0) return@use rc to null
+        try {
+            rc to int64Entry(result, "playlist_entry_id")
+        } finally {
+            MpvFfi.mpv_free_node_contents(result)
+        }
+    }
+
+    private fun argv(a: Arena, args: Array<out String>): MemorySegment {
         val argv = a.allocate(ValueLayout.ADDRESS, args.size + 1L)
         args.forEachIndexed { i, s -> argv.setAtIndex(ValueLayout.ADDRESS, i.toLong(), a.allocateFrom(s)) }
         argv.setAtIndex(ValueLayout.ADDRESS, args.size.toLong(), MemorySegment.NULL)
-        MpvFfi.mpv_command(handle, argv)
+        return argv
+    }
+
+    /** The integer [key] of the map [node] (`MPV_FORMAT_NODE_MAP`); null when it isn't a map or has no such integer. */
+    private fun int64Entry(node: MemorySegment, key: String): Long? {
+        if (mpv_node.format(node) != MpvFfi.MPV_FORMAT_NODE_MAP()) return null
+        val list = mpv_node.u.list(mpv_node.u(node)).reinterpret(mpv_node_list.sizeof())
+        val count = mpv_node_list.num(list).toLong()
+        val keys = mpv_node_list.keys(list).reinterpret(ValueLayout.ADDRESS.byteSize() * count)
+        val values = mpv_node_list.values(list).reinterpret(mpv_node.sizeof() * count)
+        for (i in 0 until count) {
+            if (keys.getAtIndex(ValueLayout.ADDRESS, i).utf8() != key) continue
+            val value = mpv_node.asSlice(values, i)
+            return if (mpv_node.format(value) == MpvFfi.MPV_FORMAT_INT64()) mpv_node.u.int64(mpv_node.u(value)) else null
+        }
+        return null
     }
 
     fun getString(name: String): String? = Arena.ofConfined().use { a ->

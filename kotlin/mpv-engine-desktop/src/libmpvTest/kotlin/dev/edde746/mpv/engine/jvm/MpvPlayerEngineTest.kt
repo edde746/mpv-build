@@ -239,6 +239,56 @@ class MpvPlayerEngineTest {
     }
 
     /**
+     * A replaced file's start-file and file-loaded that the engine reads after the next load went out are not that
+     * load's: the subtitle added for the next load goes to its own file, never to the replaced one. The engine's thread
+     * is held (a callback it runs) from just after the first file's loadfile until the next load and its subtitle are
+     * queued behind it, so mpv has the first file's events waiting by then.
+     */
+    @Test
+    fun aReplacedFilesLateFileEventsNeverTakeTheNextLoadsSubtitle() {
+        val file = silentAc3()
+        val subtitle = Files.createTempFile("late", ".srt")
+        try {
+            Files.writeString(subtitle, "1\n00:00:00,000 --> 00:00:02,000\nHello\n")
+            val reports = Reports()
+            engine.setListener(reports)
+            engine.startWithoutWindow()
+            // The core and its video output are up: the load goes straight to mpv.
+            assertNotNull(engine.properties(listOf("pause"))["pause"], "a core is running")
+            val held = CountDownLatch(1)
+            val free = CountDownLatch(1)
+            val first = engine.load(LoadRequest(url = file.toString(), options = OPTIONS))
+            // Runs on the engine's thread right after the load's loadfile, as no file is loaded yet.
+            engine.screenshot {
+                held.countDown()
+                free.await(20, TimeUnit.SECONDS)
+            }
+            assertTrue(held.await(20, TimeUnit.SECONDS), "the engine's thread never ran the callback")
+            Thread.sleep(1_500)
+            val next = engine.load(LoadRequest(url = file.toString(), options = OPTIONS))
+            engine.addSubtitle(subtitle.toString(), "late", "en")
+            free.countDown()
+            reports.await("the next load's file") { it.loadId == next && it.loaded }
+            // mpv's own view of the file playing, once it is the next load's (the second entry) and has played a
+            // while: its tracks, the subtitle among them.
+            val names = listOf("playlist/0/id", "playlist-playing-pos", "time-pos", "track-list/count", "track-list/1/title")
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+            var mpv = engine.properties(names)
+            while ((mpv["playlist/0/id"] != "2" || mpv["playlist-playing-pos"] != "0" || (mpv["time-pos"]?.toDouble() ?: 0.0) < 0.3) && System.nanoTime() < deadline) {
+                Thread.sleep(50)
+                mpv = engine.properties(names)
+            }
+            assertEquals("2", mpv["playlist/0/id"], "the next load's file never played: $mpv")
+            assertEquals("2", mpv["track-list/count"], "the next load's file has its audio and the subtitle: $mpv")
+            assertEquals("late", mpv["track-list/1/title"], "$mpv")
+            assertTrue(next > first)
+        } finally {
+            Files.deleteIfExists(file)
+            Files.deleteIfExists(subtitle)
+        }
+    }
+
+    /**
      * The display matching's hold while the display switches mode reports buffering only for a file that plays: never
      * over a failure, which the player shows (and a watch-together room must not wait for).
      */
