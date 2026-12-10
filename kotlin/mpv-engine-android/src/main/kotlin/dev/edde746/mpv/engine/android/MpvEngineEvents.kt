@@ -5,7 +5,9 @@ import dev.edde746.mpv.engine.AudioState
 /**
  * Moments of an [MpvPlayerEngine]'s life an app may mark: performance marks, diagnostics, device tests. Every method
  * does nothing unless overridden. They are called on the thread the moment happens on (the caller's, the engine's
- * executor or the library's delivery thread) and must return quickly; one that throws is logged and the engine goes on.
+ * executor, or the engine's delivery lane: one thread, `mpv-engine-events-<n>`, that runs every one of mpv's callbacks
+ * in mpv's order and is never the executor, so a method told there may call [MpvPlayerEngine.properties]) and must
+ * return quickly; one that throws is logged and the engine goes on.
  */
 public interface MpvEngineEvents {
     /**
@@ -18,16 +20,21 @@ public interface MpvEngineEvents {
     /** [MpvPlayerEngine.load] was entered; the caller's thread. */
     public fun onLoad() {}
 
-    /** A file's `loadfile` was issued to mpv; the engine's executor. */
+    /** A file's `loadfile` was issued to mpv; the engine's executor. Before the load's [onFileOpened]. */
     public fun onLoadfile() {}
 
     /**
      * mpv opened a file of the load [loadId] ([MpvPlayerEngine.load]'s id) after its `file-loaded`: its tracks,
-     * chapters and length are known. Each entry of a playlist the load opened tells it too; the delivery thread.
+     * chapters and length are known. Each entry of a playlist the load opened tells it too. Called on the engine's
+     * delivery lane, the thread `mpv-engine-events-<n>` (never mpv's own delivery thread or the engine's executor),
+     * after the load's [onLoadfile] returned.
      */
     public fun onFileOpened(loadId: Long) {}
 
-    /** A load's first playback restart: its first frame; the delivery thread. */
+    /**
+     * A load's first playback restart: its first frame. Called on the engine's delivery lane, the thread
+     * `mpv-engine-events-<n>` (never mpv's own delivery thread or the engine's executor).
+     */
     public fun onPlaying() {}
 
     /**

@@ -162,6 +162,46 @@ class MpvPlayerEngineDeviceTest {
         assertEquals(AudioState(normalization = true, rate = 1.5), audioStates.last(), "the states reported: $audioStates")
     }
 
+    /**
+     * A load's `onLoadfile` comes before its `onFileOpened`, which runs on the engine's delivery lane (never its
+     * executor), so it may read properties there: the read returns the file's values instead of waiting on itself.
+     */
+    @Test
+    fun onFileOpenedFollowsOnLoadfileOnTheLaneAndMayReadProperties() {
+        val told = CopyOnWriteArrayList<String>()
+        val reads = CopyOnWriteArrayList<Map<String, String?>>()
+        lateinit var own: MpvPlayerEngine
+        own = MpvPlayerEngine(
+            InstrumentationRegistry.getInstrumentation().targetContext,
+            AndroidEngineOptions {
+                extraOptions = mapOf("ao" to "null")
+                events = object : MpvEngineEvents {
+                    override fun onLoadfile() {
+                        told += "loadfile on ${Thread.currentThread().name}"
+                    }
+
+                    override fun onFileOpened(loadId: Long) {
+                        told += "opened on ${Thread.currentThread().name}"
+                        reads += own.properties(listOf("file-format", "duration"), timeoutMs = 5_000)
+                    }
+                }
+            },
+        )
+        try {
+            own.load(LoadRequest(url = url, options = OPTIONS))
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
+            while (reads.isEmpty() && System.nanoTime() < deadline) Thread.sleep(10)
+            assertEquals(2, told.size, "the events told: $told")
+            assertTrue(told[0].startsWith("loadfile on mpv-engine-") && !told[0].contains("events"), "first: $told")
+            assertTrue(told[1].startsWith("opened on mpv-engine-events-"), "then: $told")
+            val read = reads.single()
+            assertNotNull(read["file-format"], "the read in onFileOpened: $read")
+            assertTrue((read["duration"]?.toDoubleOrNull() ?: 0.0) > 0.0, "the read in onFileOpened: $read")
+        } finally {
+            own.release()
+        }
+    }
+
     @Test
     fun controlsComeBackAsStateWithinTheirRanges() {
         engine.setSpeed(1.5)

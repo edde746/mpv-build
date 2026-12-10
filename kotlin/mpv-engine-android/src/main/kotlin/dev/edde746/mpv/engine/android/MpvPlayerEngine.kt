@@ -99,9 +99,10 @@ import java.util.concurrent.atomic.AtomicLong
  * callbacks); [detachSurface] and [detachOsdSurface] block it until mpv has let go of the Surface, at most
  * [SURFACE_HANDOFF_TIMEOUT_MS]. After [release] that is the teardown's first step, which moves mpv to the placeholder
  * before terminating it: the termination itself can take seconds and holds no host Surface.
- * mpv's callbacks come in mpv's order on the library's delivery thread for the session (`mpv-listener-<session>`),
- * which only publishes state and queues work on the executor. [PlayerEngineListener.onState] fires on that thread or
- * the executor; a listener that throws is logged, and the engine goes on.
+ * mpv's callbacks run in mpv's order on the engine's delivery lane (`mpv-engine-events-<n>`, one thread that is never
+ * the executor), which only publishes state and queues work on the executor: the library's delivery thread hands them
+ * over without waiting. [PlayerEngineListener.onState] fires on that lane or the executor; a listener that throws is
+ * logged, and the engine goes on.
  *
  * @param options how the engine is set up ([AndroidEngineOptions]).
  */
@@ -229,7 +230,13 @@ public class MpvPlayerEngine(
     private val extraOptions = options.extraOptions
     private val userConfig = options.userConfig
     private val subtitleFonts = options.subtitleFonts ?: AndroidSubtitleFonts(appContext)
-    private val executor: ExecutorService = Executors.newSingleThreadExecutor { Thread(it, "mpv-engine-${ids.incrementAndGet()}") }
+    private val engineId = ids.incrementAndGet()
+
+    /** The [executor]'s thread: [properties] called on it reads at once instead of waiting on itself. */
+    @Volatile private var executorThread: Thread? = null
+    private val executor: ExecutorService = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "mpv-engine-$engineId").also { executorThread = it }
+    }
 
     /** mpv's `volume-max`: the most [setVolume] asks for; a mpv.conf line's where it sets one. */
     private val volumeMax = userConfig["volume-max"]?.toDoubleOrNull() ?: options.volumeMax
@@ -243,8 +250,13 @@ public class MpvPlayerEngine(
     /** The output's hold on the next file's video decoder ([holdDecoder]). */
     private val decoderHolds = DecoderHoldGate()
 
-    /** The load each of mpv's playlist entries belongs to: what mpv's file events and hooks count for. */
-    private val loadEntries = LoadEntries { e -> log.w(TAG, e) { "Handling an mpv callback failed" } }
+    /**
+     * The load each of mpv's playlist entries belongs to: what mpv's file events and hooks count for. Every mpv
+     * callback runs on its delivery lane, `mpv-engine-events-<n>`, in mpv's order.
+     */
+    private val loadEntries = LoadEntries(deliveryLane("mpv-engine-events-$engineId")) { e ->
+        log.w(TAG, e) { "Handling an mpv callback failed" }
+    }
 
     private val decoderHoldTokens = AtomicLong()
 
@@ -290,7 +302,7 @@ public class MpvPlayerEngine(
     /** The latest layout, from any thread; the host lays the plane out by it. */
     @Volatile private var videoLayout = VideoLayout.DEFAULT
 
-    // Published by the delivery thread / executor for a (re)binding host.
+    // Published by the delivery lane / executor for a (re)binding host.
     @Volatile private var videoWidth = 0
     @Volatile private var videoHeight = 0
     @Volatile private var gpuVoActive = false
@@ -385,7 +397,7 @@ public class MpvPlayerEngine(
     /** The `hwdec` the file loaded last asked for (the session's own value). */
     private var requestedHwdec: String? = null
 
-    /** `dolby-vision-profile` of the current file's video track, set in `on_preloaded`; read on the delivery thread. */
+    /** `dolby-vision-profile` of the current file's video track, set in `on_preloaded`; read on the delivery lane. */
     @Volatile private var pendingDoviProfile: Int? = null
 
     // Guarded by stateLock. onState runs under it, so listeners see states in order.
@@ -545,10 +557,11 @@ public class MpvPlayerEngine(
         } else {
             null
         }
-        // The entry loadfile creates, once it returns: what mpv's file events wait for ([LoadEntries]). A refused one
-        // creates none, and what waited goes on after the playing file is current again.
+        // The entry loadfile creates: what mpv's file events wait for ([LoadEntries]). They go on only once the engine
+        // took the outcome: the load's own state set and onLoadfile told, or (refused, no entry) the playing file
+        // current again.
         var issuing = false
-        var entry: Long? = null
+        val entry: Long?
         try {
             applyFileOptions(p, request.options, request.live)
             decideHdrSurface(p, request)
@@ -571,12 +584,12 @@ public class MpvPlayerEngine(
             // mpv-build's MpvException carries no error code to tell the kind by.
             publish { fail(EngineError(log.redact(e.message ?: "loadfile failed"))) }
             publish { keepOutgoing() }
+            if (issuing) loadEntries.issued(id, null)
             return false
-        } finally {
-            if (issuing) loadEntries.issued(id, entry)
         }
         liveFile = request.live
         event("loadfile") { it.onLoadfile() }
+        loadEntries.issued(id, entry)
         return true
     }
 
@@ -1135,9 +1148,12 @@ public class MpvPlayerEngine(
     /**
      * Diagnostics for test reports: reads [names] as strings on the engine's thread, null for a property mpv has no
      * value for. Empty when the engine is released or busy for longer than [timeoutMs] (a surface handoff). Blocks
-     * the caller, so never call it on the main thread.
+     * the caller, so never call it on the main thread. Called on the engine's executor (an [MpvEngineEvents] method
+     * told there), it reads at once rather than wait on itself; mpv's callbacks ([MpvEngineEvents.onFileOpened],
+     * [MpvEngineEvents.onPlaying]) run on the delivery lane, which may wait on the executor.
      */
     public fun properties(names: List<String>, timeoutMs: Long = 1_000): Map<String, String?> {
+        if (Thread.currentThread() === executorThread) return names.associateWith { player?.getString(it) }
         val read = FutureTask { names.associateWith { player?.getString(it) } }
         try {
             executor.execute(read)

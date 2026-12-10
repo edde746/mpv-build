@@ -1,20 +1,25 @@
 package dev.edde746.mpv.engine.android
 
 import dev.edde746.mpv.engine.MpvLoadEntries
+import java.util.concurrent.Executor
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * Which load each of mpv's playlist entries belongs to ([MpvLoadEntries]), for mpv's callbacks: mpv's listener thread
  * and the engine's executor differ, and a replaced file's start-file, file-loaded or hook can reach the engine after
  * the next load went out.
  *
- * While a `loadfile` runs, its entry is unknown and mpv may already deliver that entry's events: an entry above every
- * known one is then either the new load's or a playlist file of the one before. Such an event waits, without blocking
- * mpv's delivery thread, until the `loadfile` returns, and everything delivered after it waits behind it ([deliver],
- * [deliverInOrder]): the engine sees mpv's callbacks in mpv's order, each with the load its entry belongs to. A refused
- * `loadfile` creates no entry, so what waited goes to the load it belongs to under the entries known. Thread-safe;
- * the deliveries never run at the same time. [failed] reports a delivery that threw: the next ones still run.
+ * Every callback runs on [lane], one at a time and in mpv's order ([deliver], [deliverInOrder]), whether it waited or
+ * not: an app's callbacks see one thread, and that thread is never the engine's executor, so one may wait on the
+ * executor. While a `loadfile` runs, its entry is unknown and mpv may already deliver that entry's events: an entry
+ * above every known one is then either the new load's or a playlist file of the one before. Such a callback waits,
+ * without blocking mpv's delivery thread or the executor, until [issued], and everything after it waits behind it. A
+ * refused `loadfile` creates no entry, so what waited goes to the load it belongs to under the entries known.
+ * Thread-safe. [failed] reports a callback that threw: the next ones still run.
  */
-internal class LoadEntries(private val failed: (Exception) -> Unit) {
+internal class LoadEntries(private val lane: Executor, private val failed: (Exception) -> Unit) {
     private class Delivery(val entry: Long?, val attributed: Boolean, val action: (Long?) -> Unit)
 
     private val lock = Any()
@@ -25,10 +30,10 @@ internal class LoadEntries(private val failed: (Exception) -> Unit) {
     /** `loadfile`s under way. Under [lock]. */
     private var issuing = 0
 
-    /** Deliveries waiting for an entry, and those behind them, in mpv's order. Under [lock]. */
+    /** Callbacks not run yet, in mpv's order. Under [lock]. */
     private val waiting = ArrayDeque<Delivery>()
 
-    /** A thread is running the [waiting] deliveries. Under [lock]. */
+    /** A [drain] is queued on [lane] or running there. Under [lock]. */
     private var draining = false
 
     /** A `loadfile` goes to mpv now; [issued] must follow, whatever it does. */
@@ -37,63 +42,77 @@ internal class LoadEntries(private val failed: (Exception) -> Unit) {
     }
 
     /**
-     * Load [loadId]'s `loadfile` returned [entry]; null when mpv refused it (no entry). Runs the deliveries that waited
-     * for it, on the calling thread.
+     * Load [loadId]'s `loadfile` returned [entry]; null when mpv refused it (no entry). Call it once the engine took
+     * the outcome (the load's own state set, or the playing file current again): what waited for it goes on, on [lane].
      */
     fun issued(loadId: Long, entry: Long?) {
-        synchronized(lock) {
+        val due = synchronized(lock) {
             issuing--
             if (entry != null) loads.issued(loadId, entry)
-            if (draining || waiting.isEmpty()) return
-            draining = true
+            drainDue()
         }
-        drain()
+        if (due) lane.execute { drain() }
     }
 
-    /** Runs [action] with the load [entry] belongs to ([loadOf]): now, or once that is known and in mpv's order. */
+    /** Runs [action] on [lane] with the load [entry] belongs to ([loadOf]), once that is known, in mpv's order. */
     fun deliver(entry: Long?, action: (load: Long?) -> Unit) = enqueue(Delivery(entry, attributed = true, action))
 
-    /** Runs [action] now, or after the deliveries waiting before it. */
+    /** Runs [action] on [lane] after the callbacks before it. */
     fun deliverInOrder(action: () -> Unit) = enqueue(Delivery(null, attributed = false) { action() })
 
     /**
      * The load [entry] belongs to under the entries known now; null for no entry, or one from before every load this
      * remembers. Exact for an entry a delivery got (one that was known), and for every entry once no `loadfile` runs.
      */
-    fun loadOf(entry: Long?): Long? = synchronized(lock) { ownerOf(entry) }
+    fun loadOf(entry: Long?): Long? = synchronized(lock) { loads.loadOf(entry) }
 
     private fun enqueue(delivery: Delivery) {
-        val load = synchronized(lock) {
-            if (draining || waiting.isNotEmpty() || !known(delivery)) {
-                waiting.addLast(delivery)
-                return
-            }
-            ownerOf(delivery.entry)
+        val due = synchronized(lock) {
+            waiting.addLast(delivery)
+            drainDue()
         }
-        run(delivery, load)
+        if (due) lane.execute { drain() }
     }
 
-    /** Runs the [waiting] deliveries whose entries are known, in order; the caller set [draining]. */
+    /** Whether a [drain] is due: none queued or running, and the first callback can run; marks it queued. Under [lock]. */
+    private fun drainDue(): Boolean {
+        if (draining || waiting.firstOrNull()?.let { known(it) } != true) return false
+        draining = true
+        return true
+    }
+
+    /**
+     * Runs the callbacks whose loads are known, in order, on [lane]. An [Error] a callback throws ends this drain and
+     * goes on up (the lane's thread is replaced); the callbacks after it still run, in a new drain.
+     */
     private fun drain() {
-        while (true) {
-            val (delivery, load) = synchronized(lock) {
-                val next = waiting.firstOrNull()?.takeIf { known(it) }
-                if (next == null) {
-                    draining = false
-                    return
-                }
-                waiting.removeFirst()
-                next to ownerOf(next.entry)
-            }
-            run(delivery, load)
-        }
-    }
-
-    private fun run(delivery: Delivery, load: Long?) {
+        var finished = false
         try {
-            delivery.action(load)
-        } catch (e: Exception) {
-            failed(e)
+            while (true) {
+                val (delivery, load) = synchronized(lock) {
+                    val next = waiting.firstOrNull()?.takeIf { known(it) }
+                    if (next == null) {
+                        draining = false
+                        finished = true
+                        return
+                    }
+                    waiting.removeFirst()
+                    next to loads.loadOf(next.entry)
+                }
+                try {
+                    delivery.action(load)
+                } catch (e: Exception) {
+                    failed(e)
+                }
+            }
+        } finally {
+            if (!finished) {
+                val due = synchronized(lock) {
+                    draining = false
+                    drainDue()
+                }
+                if (due) lane.execute { drain() }
+            }
         }
     }
 
@@ -104,6 +123,12 @@ internal class LoadEntries(private val failed: (Exception) -> Unit) {
         val newest = loads.newest ?: return false
         return entry <= newest
     }
-
-    private fun ownerOf(entry: Long?): Long? = loads.loadOf(entry)
 }
+
+/**
+ * One engine's delivery lane ([LoadEntries]): a single daemon thread named [name], in the order callbacks are queued,
+ * which ends while nothing is queued.
+ */
+internal fun deliveryLane(name: String): Executor =
+    ThreadPoolExecutor(1, 1, 10, TimeUnit.SECONDS, LinkedBlockingQueue()) { Thread(it, name).apply { isDaemon = true } }
+        .apply { allowCoreThreadTimeOut(true) }
