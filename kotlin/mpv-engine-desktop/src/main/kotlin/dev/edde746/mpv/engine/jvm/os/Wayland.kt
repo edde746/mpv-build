@@ -278,7 +278,8 @@ internal class QueueWait(private val queue: EventQueue, private val wakeFd: Int,
 
 /**
  * The extension protocols' interface tables (`struct wl_interface` / `struct wl_message`), in memory for the process:
- * viewporter, fractional-scale-v1, color-management-v1 (version 3) and KDE's server decoration and its palette.
+ * viewporter, fractional-scale-v1, color-management-v1 (version 3), KDE's server decoration and its palette, and
+ * xdg-foreign-unstable-v2's exporter.
  */
 internal object Protocols {
     /** One request or event: its name, its wire signature (since-version prefix, `?` for nullable) and the interface of each `o`/`n` argument. */
@@ -372,6 +373,8 @@ internal object Protocols {
             listOf(Msg("default_mode", "u")),
         ),
         Def("org_kde_kwin_server_decoration", 1, listOf(Msg("release", ""), Msg("request_mode", "u")), listOf(Msg("mode", "u"))),
+        Def("zxdg_exporter_v2", 1, listOf(Msg("destroy", ""), Msg("export_toplevel", "no", listOf("zxdg_exported_v2", "wl_surface")))),
+        Def("zxdg_exported_v2", 1, listOf(Msg("destroy", "")), listOf(Msg("handle", "s"))),
     )
 
     private val interfaces: Map<String, MemorySegment>

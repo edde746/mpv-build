@@ -153,6 +153,7 @@ public final class dev/edde746/mpv/engine/jvm/WaylandSession {
 	public static final field INSTANCE Ldev/edde746/mpv/engine/jvm/WaylandSession;
 	public final fun getActive ()Z
 	public final fun getCompositorDescribesHdr ()Z
+	public final fun portalParent (Ljava/awt/Window;)Ljava/lang/String;
 	public final fun useChrome (Z)V
 	public final fun useNativeToolkit ()V
 }

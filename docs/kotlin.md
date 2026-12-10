@@ -147,6 +147,13 @@ color-management-v1).
   takes the app's theme with
   `WaylandSession.useChrome(dark)` where KWin offers its decoration palette
   (kmp-kit's `DesktopWindow.useChrome` covers Windows and X11).
+- **Portal dialogs:** `WaylandSession.portalParent(window)` is the window's
+  `parent_window` for an XDG desktop portal dialog (`wayland:<handle>`, through
+  xdg-foreign-unstable-v2), so a file chooser opens attached and modal to it;
+  pass it as kmp-kit's `FileDialogs(portalParent = …)` (kit's
+  `DesktopWindow.portalParent` covers X11). Null before the window first shows,
+  and where the compositor has no `zxdg_exporter_v2` (the dialog then opens
+  unattached). The export lasts until the window is disposed.
 - **System:** a compositor with `wl_subcompositor` and `wp_viewporter`, and EGL
   with an OpenGL ES 3 context (`libwayland-client.so.0`,
   `libwayland-egl.so.1`, `libEGL.so.1`). HDR also needs

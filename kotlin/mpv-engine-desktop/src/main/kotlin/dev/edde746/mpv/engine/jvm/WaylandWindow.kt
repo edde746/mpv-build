@@ -24,6 +24,8 @@ import java.awt.Rectangle
 import java.awt.Toolkit
 import java.awt.Window
 import java.awt.event.HierarchyEvent
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
 import java.awt.geom.AffineTransform
 import java.lang.foreign.MemorySegment
 import java.util.WeakHashMap
@@ -335,6 +337,91 @@ public object WaylandSession {
         val surface = peer.javaClass.getMethod("getSurface").invoke(peer) ?: return null
         val ptr = surface.javaClass.getMethod("getWlSurfacePtr").invoke(surface) as Long
         return if (ptr == 0L) null else MemorySegment.ofAddress(ptr)
+    }
+
+    /**
+     * [window]'s parent for an XDG desktop portal dialog (the `parent_window` of `FileChooser.OpenFile` and the like):
+     * `wayland:<handle>`, the window exported through xdg-foreign-unstable-v2, so the compositor shows the portal's
+     * dialog attached to the window, modal to it. Null outside a Wayland session ([active]), before the window first
+     * shows (it has no `wl_surface` yet), and where the compositor has no `zxdg_exporter_v2`. The window is exported
+     * once (again only once it has a new surface, shown again after being hidden), and the export lasts until the
+     * window is disposed. Fits kmp-kit's `FileDialogs(portalParent = WaylandSession::portalParent)`. Any thread.
+     */
+    public fun portalParent(window: Window): String? {
+        if (!active) return null
+        synchronized(exports) {
+            val surface = surface(window) ?: return null
+            exports[window]?.let { if (it.surface == surface.address()) return it.parent }
+            releaseExport(window)
+            val export = exportToplevel(surface) ?: return null
+            exports[window] = export
+            window.removeWindowListener(releaseOnDispose)
+            window.addWindowListener(releaseOnDispose)
+            return export.parent
+        }
+    }
+
+    /** A window's xdg-foreign export ([portalParent]): its `zxdg_exported_v2` on its own [queue], of [surface]. */
+    private class Export(val surface: Long, val proxy: MemorySegment, val queue: MemorySegment, val parent: String)
+
+    /** Each window's export ([portalParent]), until the window is disposed; guarded by itself. */
+    private val exports: MutableMap<Window, Export> = WeakHashMap()
+
+    /** The compositor turned out to have no `zxdg_exporter_v2` ([portalParent]). Guarded by [exports]. */
+    private var noExporter = false
+
+    private val releaseOnDispose = object : WindowAdapter() {
+        override fun windowClosed(e: WindowEvent) {
+            synchronized(exports) { releaseExport(e.window) }
+        }
+    }
+
+    /** Exports the toplevel [surface]; null where the compositor can't. Under [exports]'s lock. */
+    private fun exportToplevel(surface: MemorySegment): Export? {
+        if (noExporter) return null
+        val display = display()
+        val queue = Wl.createQueue(display)
+        val wrapper = Wl.wrapper(display, queue)
+        // The export, when there is one, lives on this queue until the window is disposed.
+        var exported = MemorySegment.NULL
+        try {
+            var exporter = MemorySegment.NULL
+            val registry = Wl.globals(wrapper, log) { global ->
+                if (global.iface == "zxdg_exporter_v2" && exporter.address() == 0L) exporter = global.bind(Protocols["zxdg_exporter_v2"], 1)
+            }
+            Wl.roundtrip(display, queue)
+            Wl.forget(registry)
+            if (exporter.address() == 0L) {
+                noExporter = true
+                log.i(TAG) { "the compositor has no xdg-foreign exporter: portal dialogs open unattached" }
+                return null
+            }
+            var handle: String? = null
+            exported = Wl.request(exporter, 1, null, surface, newInterface = Protocols["zxdg_exported_v2"])
+            Wl.listen(exported, log) { event, args -> if (event == 0) handle = args.string(0) }
+            // The export outlives its exporter.
+            Wl.destroy(exporter, 0)
+            Wl.roundtrip(display, queue)
+            val parent = handle?.let { "wayland:$it" }
+            if (parent == null) {
+                log.w(TAG) { "the compositor sent no handle for the exported window: portal dialogs open unattached" }
+                Wl.destroy(exported, 0)
+                exported = MemorySegment.NULL
+                return null
+            }
+            return Export(surface.address(), exported, queue, parent)
+        } finally {
+            Wl.destroyWrapper(wrapper)
+            if (exported.address() == 0L) Wl.destroyQueue(queue)
+        }
+    }
+
+    /** Ends [window]'s export, if any. Under [exports]'s lock. */
+    private fun releaseExport(window: Window) {
+        val export = exports.remove(window) ?: return
+        Wl.destroy(export.proxy, 0)
+        Wl.flush(display())
+        Wl.destroyQueue(export.queue)
     }
 
     /**
