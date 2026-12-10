@@ -9,6 +9,7 @@ class SubtitleStyleTest {
         assertEquals(
             mapOf(
                 "sub-ass-override" to "scale",
+                "sub-font" to "sans-serif",
                 "sub-font-size" to "38",
                 "sub-color" to "#FFFFFFFF",
                 "sub-outline-size" to "1.65",
@@ -17,10 +18,49 @@ class SubtitleStyleTest {
                 "sub-back-color" to "#AF000000",
                 "sub-shadow-offset" to "0",
                 "sub-bold" to "no",
+                "sub-italic" to "no",
             ),
             SubtitleStyle.DEFAULT.properties(),
         )
         assertEquals(100.0, SubtitleStyle.DEFAULT.position(0.0, SubtitleFrame.SCREEN), "mpv's own place")
+    }
+
+    @Test
+    fun theFontIsTheStylesOrElseTheEngines() {
+        assertEquals("Bundled Sans", SubtitleStyle.DEFAULT.properties(engineFont = "Bundled Sans")["sub-font"])
+        assertEquals("Georgia", SubtitleStyle.DEFAULT.copy(font = "Georgia").properties(engineFont = "Bundled Sans")["sub-font"])
+    }
+
+    @Test
+    fun aColourMpvWouldRefuseIsTheFallback() {
+        assertEquals("#FFEE00", SubtitleStyle.color("#ffee00", "#FFFFFF"))
+        assertEquals("#80FFEE00", SubtitleStyle.color("80ffee00", "#FFFFFF"), "eight digits and no hash")
+        assertEquals("#FFFFFF", SubtitleStyle.color("yellow", "#ffffff"))
+        assertEquals("#000000", SubtitleStyle.color("#12345", "#000000"))
+    }
+
+    @Test
+    fun aNegativeLiftLowersSubtitlesUntilTheControlsShow() {
+        val lowered = SubtitleStyle.DEFAULT.copy(lift = -0.3)
+        assertEquals(130.0, lowered.position(0.0, SubtitleFrame.SCREEN), 1e-9)
+        assertEquals(75.0, lowered.position(0.25, SubtitleFrame.SCREEN), "above the controls while they show")
+        assertEquals(150.0, SubtitleStyle.DEFAULT.copy(lift = -4.0).position(0.0, SubtitleFrame.SCREEN), "mpv's range")
+    }
+
+    @Test
+    fun underNoOverrideStyledSubtitlesKeepTheFilesPlaceUntilTheControlsLiftThem() {
+        val screen = SubtitleFrame.SCREEN
+        val raised = SubtitleStyle.DEFAULT.copy(lift = 0.1, assOverride = SubtitleStyle.ASS_NONE)
+        assertEquals("yes", raised.properties()["sub-ass-override"], "mpv ignores sub-pos for them under no")
+        assertEquals(100.0, raised.position(0.0, screen, "ass"), "the file's own place, as mpv drew it under no")
+        assertEquals(100.0, raised.position(0.0, screen, "SSA"))
+        assertEquals(100.0, raised.position(0.0, screen, "hdmv_pgs_subtitle"), "an image subtitle")
+        assertEquals(80.0, raised.position(0.2, screen, "ass"), "above the controls while they show")
+        assertEquals(95.0, raised.position(0.05, screen, "ass"), "lifted only as far as the controls reach")
+        assertEquals(90.0, raised.position(0.0, screen, "webvtt"), "plain text takes the style's place")
+        assertEquals(90.0, raised.position(0.0, screen, null), "no subtitle shown")
+        val scaled = raised.copy(assOverride = SubtitleStyle.ASS_KEEP)
+        assertEquals(90.0, scaled.position(0.0, screen, "hdmv_pgs_subtitle"))
     }
 
     @Test

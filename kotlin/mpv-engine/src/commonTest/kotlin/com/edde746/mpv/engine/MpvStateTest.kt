@@ -1,5 +1,8 @@
 package com.edde746.mpv.engine
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -73,7 +76,18 @@ class MpvStateTest {
             [{"id":1,"type":"video","codec":"hevc","selected":false,"demux-fps":24.0},
              {"id":2,"type":"video","codec":"av1","selected":true,"demux-fps":23.976}]
             """
-        assertEquals(VideoInfo(3840, 2160, "av1", 23.976, DynamicRange.SDR), MpvState.videoInfo(params(gamma = "bt.1886"), tracks))
+        assertEquals(
+            VideoInfo(3840, 2160, "av1", 23.976, DynamicRange.SDR).tagged("bt.1886"),
+            MpvState.videoInfo(params(gamma = "bt.1886"), tracks),
+        )
+    }
+
+    @Test
+    fun videoInfoCarriesThePeakAndTheColourTagsOfTheParams() {
+        val video = MpvState.videoInfo(params(gamma = "pq"), PLAIN_HEVC)!!
+        assertEquals(listOf(10.0, "pq", "bt.2020", "bt.2020-ncl"), listOf(video.sigPeak, video.gamma, video.primaries, video.colorMatrix))
+        val bare = MpvState.videoInfo("""{"pixelformat":"yuv420p","w":1920,"h":1080}""", PLAIN_HEVC)!!
+        assertEquals(listOf(null, null, null, null), listOf(bare.sigPeak, bare.gamma, bare.primaries, bare.colorMatrix))
     }
 
     @Test
@@ -90,7 +104,7 @@ class MpvStateTest {
     fun dolbyVisionWinsOverTheBaseLayerTransfer() {
         // Profile 8.1: an HDR10 (PQ) base layer plus the RPU.
         assertEquals(
-            VideoInfo(3840, 2160, "hevc", 23.976024, DynamicRange.DOLBY_VISION, doviProfile = 8),
+            VideoInfo(3840, 2160, "hevc", 23.976024, DynamicRange.DOLBY_VISION, doviProfile = 8).tagged("pq"),
             MpvState.videoInfo(params(gamma = "pq"), TRACK_LIST),
         )
         // Profile 8.4: an HLG base layer.
@@ -111,7 +125,6 @@ class MpvStateTest {
         // A phone's upright video stored sideways: 1920x1080 frames shown turned a quarter clockwise.
         val turned = MpvState.videoInfo("""{"pixelformat":"mediacodec","w":1920,"h":1080,"rotate":90,"gamma":"bt.1886"}""", PLAIN_HEVC)!!
         assertEquals(90, turned.rotation)
-        assertTrue(turned.tall, "shown taller than wide")
         assertEquals(0, MpvState.videoInfo("""{"pixelformat":"yuv420p","w":1920,"h":1080}""", PLAIN_HEVC)?.rotation, "no rotate, no turn")
     }
 
@@ -122,7 +135,7 @@ class MpvStateTest {
         // Before the first frame mpv knows the container's size only: no transfer yet, so an HDR file would read as SDR.
         assertNull(MpvState.videoInfo("""{"w":3840,"h":2160}""", TRACK_LIST))
         // Before a track list arrives the codec and frame rate are unknown, not wrong.
-        assertEquals(VideoInfo(3840, 2160, null, null, DynamicRange.HDR10), MpvState.videoInfo(params(gamma = "pq"), null))
+        assertEquals(VideoInfo(3840, 2160, null, null, DynamicRange.HDR10).tagged("pq"), MpvState.videoInfo(params(gamma = "pq"), null))
     }
 
     @Test
@@ -411,30 +424,9 @@ class MpvStateTest {
     @Test
     fun mpvsErrorCodesSayWhatThePlayerTellsTheUser() {
         assertEquals(EngineErrorKind.OPEN, MpvState.errorKind(-13), "loading failed")
-        assertEquals(EngineErrorKind.AUDIO_OUTPUT, MpvState.errorKind(-14), "no audio output: no other stream plays better")
-        assertEquals(listOf(EngineErrorKind.DECODE, EngineErrorKind.DECODE), listOf(-15, -16).map(MpvState::errorKind), "no video output, nothing to play")
+        assertEquals(listOf(EngineErrorKind.AUDIO_OUTPUT, EngineErrorKind.DECODE, EngineErrorKind.DECODE), listOf(-14, -15, -16).map(MpvState::errorKind), "no audio output, no video output, nothing to play")
         assertEquals(listOf(EngineErrorKind.FORMAT, EngineErrorKind.FORMAT), listOf(-17, -18).map(MpvState::errorKind), "unknown format, unsupported")
         assertEquals(EngineErrorKind.OTHER, MpvState.errorKind(-12), "a command mpv refused")
-    }
-
-    @Test
-    fun onlyTheLinesMpvGivesAStreamUpOnCount() {
-        fun givenUp(text: String, prefix: String = "cplayer", error: Boolean = true) = MpvState.streamGivenUp(error, prefix, text)
-        assertTrue(givenUp("Could not initialize video chain."))
-        assertTrue(givenUp("Failed to initialize a decoder for codec 'hevc'.", prefix = "vd"))
-        assertTrue(givenUp("Error reinitializing audio.\n"))
-        assertTrue(givenUp("Audio filter initialized failed!"))
-        assertTrue(givenUp("Error opening/initializing the selected video_out (--vo) device.", prefix = "vo"))
-        val conversion = "Cannot convert decoder/filter output to any format supported by the output."
-        assertTrue(givenUp(conversion, prefix = "af"))
-        assertFalse(givenUp(conversion, prefix = "vf"), "the video chain falls back to software decoding first")
-        assertTrue(givenUp("error on filtering (-12)", prefix = "lavfi"))
-        assertFalse(givenUp("error on filtering (-12)", prefix = "af"))
-        assertFalse(givenUp("Disabling filter loudnorm because it has failed.", prefix = "af"), "mpv bypasses the filter")
-        assertFalse(givenUp("Could not open codec.", prefix = "vd"), "one hardware decoder's probe")
-        assertFalse(givenUp("Could not open/initialize audio device -> no sound."), "the video plays on without sound")
-        assertFalse(givenUp("https: HTTP error 503 Service Unavailable", prefix = "ffmpeg"))
-        assertFalse(givenUp("Could not initialize video chain.", error = false), "error and fatal levels only")
     }
 
     @Test
@@ -484,6 +476,30 @@ class MpvStateTest {
         pausedForCache: Boolean = false,
         seeking: Boolean = false,
     ) = MpvState.buffering(open, failed, eof, firstFrameShown, held, pausedForCache, seeking)
+
+    @Test
+    fun aMeasuredRateIsTheNearestStandardOneWithinTenFramesToTheMillisecond() {
+        assertEquals(24000.0 / 1001, MpvState.standardRate(23.98))
+        assertEquals(24000.0 / 1001, MpvState.standardRate(10 / 0.417), "ten 24 fps frames read as 417 ms")
+        assertEquals(25.0, MpvState.standardRate(25.02))
+        assertEquals(60000.0 / 1001, MpvState.standardRate(59.94))
+        assertEquals(120.0, MpvState.standardRate(120.0))
+        assertNull(MpvState.standardRate(24.417), "a misdetected rate switches nothing")
+        assertNull(MpvState.standardRate(15.0))
+        assertNull(MpvState.standardRate(null))
+    }
+
+    @Test
+    fun withoutAContainerOrTrackRateTheVideoTakesTheStandardRateMpvMeasures() {
+        val params = Json.parseToJsonElement("""{"pixelformat":"yuv420p","w":1920,"h":1080}""").jsonObject
+        val tracks = Json.parseToJsonElement(PLAIN_HEVC).jsonArray
+        assertEquals(24000.0 / 1001, MpvState.videoInfo(params, tracks, estimatedFps = 23.97)?.fps)
+        assertNull(MpvState.videoInfo(params, tracks, estimatedFps = 24.417)?.fps)
+        assertEquals(25.0, MpvState.videoInfo(params, tracks, containerFps = 25.0, estimatedFps = 23.97)?.fps, "the container's rate wins")
+    }
+
+    /** [this] with the peak and colour tags of [params] for [gamma]. */
+    private fun VideoInfo.tagged(gamma: String) = copy(sigPeak = 10.0, gamma = gamma, primaries = "bt.2020", colorMatrix = "bt.2020-ncl")
 
     /** `video-params` of 4K HEVC 10-bit frames in BT.2020 with the transfer [gamma]. */
     private fun params(gamma: String, colormatrix: String = "bt.2020-ncl") =

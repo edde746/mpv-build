@@ -96,7 +96,7 @@ class MpvLifecycleTest {
         mpv.load(2)
         // mpv still plays the last file until it takes the loadfile: a seek's frame, then its end.
         assertFalse(mpv.playbackRestart())
-        mpv.logLine("http: HTTP error 503 Service Unavailable", error = true, prefix = "ffmpeg")
+        mpv.logLine("http: HTTP error 503 Service Unavailable", error = true)
         mpv.endFile(END_STOP, 0, "")
         mpv.endFile(END_ERROR, LOADING_FAILED, "loading failed")
         with(mpv.state) {
@@ -108,6 +108,73 @@ class MpvLifecycleTest {
         mpv.startFile()
         mpv.endFile(END_ERROR, LOADING_FAILED, "loading failed")
         assertEquals(EngineError("loading failed", null, EngineErrorKind.OPEN), mpv.state.error, "nothing the last file logged")
+    }
+
+    /** mpv's track list changes for the replaced file until the load's file starts: none of it is the load's. */
+    @Test
+    fun theReplacedFilesTrackListsAreNotTheLoadsTracks() {
+        playing()
+        mpv.load(2)
+        mpv.text("track-list", TRACKS)
+        mpv.text("track-list", """[{"id":1,"type":"audio","selected":true,"codec":"eac3"}]""")
+        assertEquals(emptyList(), mpv.state.tracks)
+        assertEquals(emptyList(), mpv.videoTracks)
+        mpv.startFile()
+        mpv.text("track-list", TRACKS)
+        assertEquals(listOf(TrackKind.VIDEO, TrackKind.AUDIO), mpv.state.tracks.map { it.kind })
+    }
+
+    /**
+     * mpv refused a value of the load or its loadfile: the load fails, then the file mpv plays on is current again with
+     * its id, frame, position, length, tracks, chapters and seekability, and its track lists count again.
+     */
+    @Test
+    fun aRefusedLoadFailsThenTheFileItWouldHaveReplacedIsCurrentAgain() {
+        playing()
+        mpv.double("time-pos", 188.0)
+        mpv.double("duration", 439.968)
+        mpv.flag("seekable", true)
+        mpv.text("chapter-list", """[{"title":"Intro","time":0.0}]""")
+        val before = mpv.state
+
+        mpv.load(2)
+        mpv.fail(EngineError("loadfile: invalid parameter"))
+        assertEquals(2L, mpv.state.loadId)
+        assertNotNull(mpv.state.error, "the load's own failure goes out first")
+        mpv.keepOutgoing()
+        with(mpv.state) {
+            assertEquals(1L, loadId)
+            assertTrue(loaded)
+            assertFalse(buffering)
+            assertNull(error)
+            assertEquals(188.0 to 439.968, positionSeconds to durationSeconds)
+            assertTrue(seekable)
+            assertEquals(before.tracks, tracks)
+            assertEquals(before.chapters, chapters)
+            assertEquals(1, playbackRestarts)
+        }
+        mpv.text("track-list", """[{"id":1,"type":"video","selected":true,"codec":"hevc"},{"id":2,"type":"audio","selected":true,"codec":"aac"}]""")
+        assertEquals(2L, mpv.state.tracks.single { it.kind == TrackKind.AUDIO }.id, "the file's track lists count again")
+        assertFalse(mpv.playbackRestart(), "the file's seeks go on counting")
+        assertEquals(2, mpv.state.playbackRestarts)
+    }
+
+    /** A load mpv took is gone from under a later one mpv refuses: that one goes back to the taken load, still to start. */
+    @Test
+    fun aRefusedLoadAfterATakenOneGoesBackToTheTakenOne() {
+        playing()
+        mpv.load(2)
+        mpv.load(3)
+        mpv.fail(EngineError("hwdec: unsupported format"))
+        mpv.keepOutgoing()
+        assertEquals(2L, mpv.state.loadId)
+        assertTrue(mpv.state.buffering, "still opening")
+        mpv.text("track-list", TRACKS)
+        assertEquals(emptyList(), mpv.state.tracks, "the first file's track list until load 2's file starts")
+        mpv.startFile()
+        mpv.text("track-list", TRACKS)
+        assertEquals(2, mpv.state.tracks.size)
+        assertEquals(2L, mpv.state.loadId)
     }
 
     @Test
@@ -176,61 +243,18 @@ class MpvLifecycleTest {
     }
 
     @Test
-    fun anErrorEndNamesTheFailureByTheLogAndMpvsCodeInItsRedactedText() = withLogger(cuttingUrls) {
+    fun anErrorEndNamesTheFailureByTheLogAndMpvsCode() {
         mpv.load(1)
         mpv.startFile()
-        mpv.logLine("http: HTTP error 404 Not Found", error = false, prefix = "ffmpeg")
-        mpv.logLine("Failed to open https://cdn.example/dl/0123456789abcdef0123456789abcdef/a.mkv?token=s3cr3t.", error = true, prefix = "cplayer")
+        mpv.logLine("http: HTTP error 404 Not Found", error = false)
+        mpv.logLine("Failed to open https://cdn.example/dl/0123456789abcdef0123456789abcdef/a.mkv?token=s3cr3t.", error = true)
         mpv.endFile(END_ERROR, LOADING_FAILED, "loading failed")
         val error = assertNotNull(mpv.state.error)
         assertEquals(404 to EngineErrorKind.OPEN, error.httpStatus to error.kind)
-        assertEquals("Failed to open <url>", error.message)
+        assertFalse("s3cr3t" in error.message, error.message)
+        assertTrue(error.message.startsWith("Failed to open"), error.message)
         assertFalse(mpv.state.buffering)
         assertFalse(mpv.state.loaded)
-    }
-
-    /** A logger whose redaction cuts every URL, the secrets mpv's lines carry. */
-    private val cuttingUrls = object : EngineLogger {
-        override fun log(level: EngineLogger.Level, tag: String, error: Throwable?, message: () -> String) = Unit
-
-        override fun redact(text: String) = text.replace(Regex("""https?://\S+"""), "<url>")
-    }
-
-    private fun withLogger(logger: EngineLogger, test: () -> Unit) {
-        val installed = EngineLog.logger
-        EngineLog.logger = logger
-        try {
-            test()
-        } finally {
-            EngineLog.logger = installed
-        }
-    }
-
-    /**
-     * mpv gives a stream up as the file opens (its decoder or chain didn't start) and plays on with the other one
-     * without an end-file: the open fails so the player says why and another stream can be tried.
-     */
-    @Test
-    fun aStreamMpvGivesUpBeforeTheFirstFrameFailsTheOpen() {
-        mpv.load(1)
-        mpv.startFile()
-        mpv.logLine("Failed to initialize a decoder for codec 'hevc'.", error = true, prefix = "vd")
-        val error = assertNotNull(mpv.state.error)
-        assertEquals(EngineErrorKind.DECODE, error.kind)
-        assertEquals("Failed to initialize a decoder for codec 'hevc'.", error.message)
-        assertFalse(mpv.state.buffering, "no longer opening")
-        mpv.logLine("Could not initialize video chain.", error = true, prefix = "cplayer")
-        assertEquals(error, mpv.state.error, "the first line names the failure")
-    }
-
-    @Test
-    fun aStreamGivenUpOnceTheFileShowsAFrameOrBeforeItStartsIsNoOpenFailure() {
-        playing()
-        mpv.logLine("Error reinitializing audio.", error = true, prefix = "cplayer")
-        assertNull(mpv.state.error, "an audio track switch mid-file")
-        mpv.load(2)
-        mpv.logLine("Could not initialize video chain.", error = true, prefix = "cplayer")
-        assertNull(mpv.state.error, "the replaced file's line")
     }
 
     @Test
@@ -239,15 +263,46 @@ class MpvLifecycleTest {
         mpv.startFile()
         // mpv hands its client queued events before its log lines.
         mpv.endFile(END_ERROR, LOADING_FAILED, "loading failed")
-        mpv.logLine("http: HTTP error 403 Forbidden", error = false, prefix = "ffmpeg")
+        mpv.logLine("http: HTTP error 403 Forbidden", error = false)
         assertEquals(403, mpv.state.error?.httpStatus)
+    }
+
+    @Test
+    fun aStreamMpvGaveUpOnFailsTheOpenBeforeItsFirstFrameOnly() {
+        mpv.load(1)
+        mpv.startFile()
+        mpv.logLine("Could not open/initialize audio device -> no sound.", error = true, prefix = "ao")
+        assertEquals(EngineErrorKind.AUDIO_OUTPUT, mpv.state.error?.kind)
+        assertFalse(mpv.state.buffering)
+
+        playing()
+        mpv.logLine("Could not initialize video chain.", error = true, prefix = "cplayer")
+        assertNull(mpv.state.error, "after the first frame mpv's own end-file says what failed")
+    }
+
+    @Test
+    fun aTransportFaultLatchesForTheFileAndTheNextFileStartsWithout() {
+        playing()
+        mpv.logLine("hevc: Invalid NAL unit size", error = false, prefix = "ffmpeg/video")
+        assertFalse(mpv.state.transportFault)
+        mpv.logLine("https: Stream ends prematurely at 565588, should be 1155664", error = false, prefix = "ffmpeg")
+        mpv.double("time-pos", 300.0)
+        assertTrue(mpv.state.transportFault, "minutes later, still the file's")
+        mpv.double("file-size", 12572719464.0)
+        mpv.text("file-format", "matroska,webm")
+        assertEquals(12572719464L to "matroska,webm", mpv.state.fileSizeBytes to mpv.state.fileFormat)
+
+        mpv.load(2)
+        assertFalse(mpv.state.transportFault)
+        assertNull(mpv.state.fileSizeBytes)
+        assertNull(mpv.state.fileFormat)
     }
 
     @Test
     fun aStatusAFileLoggedDoesntLabelTheFileItsPlaylistOpensNext() {
         mpv.load(1)
         mpv.startFile()
-        mpv.logLine("http: HTTP error 502 Bad Gateway", error = false, prefix = "ffmpeg")
+        mpv.logLine("http: HTTP error 502 Bad Gateway", error = false)
         // The HLS open failed: mpv falls back to the playlist's entries, which it opens as files of their own.
         mpv.endFile(END_REDIRECT, 0, "")
         assertTrue(mpv.state.buffering, "a redirect goes on to the entries")
@@ -266,15 +321,15 @@ class MpvLifecycleTest {
         mpv.load(1)
         mpv.startFile()
         mpv.playbackRestart()
-        mpv.logLine("http: HTTP error 404 File not found", error = false, prefix = "ffmpeg")
-        mpv.logLine("Failed to open https://subs.example/a.srt.", error = true, prefix = "cplayer")
-        mpv.logLine("Can not open external file https://subs.example/a.srt.", error = true, prefix = "cplayer")
+        mpv.logLine("http: HTTP error 404 File not found", error = false)
+        mpv.logLine("Failed to open https://subs.example/a.srt.", error = true)
+        mpv.logLine("Can not open external file https://subs.example/a.srt.", error = true)
         assertNull(mpv.state.httpErrorStatus, "the subtitle's 404")
-        mpv.logLine("http: Stream ends prematurely at 565588, should be 1155664", error = false, prefix = "ffmpeg")
-        mpv.logLine("http: Will reconnect at 565588 in 0 second(s), error=Input/output error.", error = false, prefix = "ffmpeg")
-        mpv.logLine("http: HTTP error 403 Link expired", error = false, prefix = "ffmpeg")
-        mpv.logLine("http: HTTP error 404 File not found", error = false, prefix = "ffmpeg")
-        mpv.logLine("Can not open external file https://subs.example/b.srt.", error = true, prefix = "cplayer")
+        mpv.logLine("http: Stream ends prematurely at 565588, should be 1155664", error = false)
+        mpv.logLine("http: Will reconnect at 565588 in 0 second(s), error=Input/output error.", error = false)
+        mpv.logLine("http: HTTP error 403 Link expired", error = false)
+        mpv.logLine("http: HTTP error 404 File not found", error = false)
+        mpv.logLine("Can not open external file https://subs.example/b.srt.", error = true)
         mpv.flag("eof-reached", true)
         assertEquals(403, mpv.state.httpErrorStatus, "the stream's, once the second subtitle's is taken back")
         assertTrue(mpv.state.eof)
@@ -398,6 +453,87 @@ class MpvLifecycleTest {
         assertNotNull(mpv.publishable(), "a new listener gets the state")
     }
 
+    @Test
+    fun aVolumeOrSpeedMpvRepeatsGoesOutOnce() {
+        playing()
+        mpv.publishable()
+        mpv.double("volume", 80.0)
+        assertEquals(80.0, mpv.publishable()?.volume)
+        mpv.double("volume", 80.0)
+        assertNull(mpv.publishable())
+        mpv.double("speed", 1.5)
+        assertEquals(1.5, mpv.publishable()?.speed)
+        mpv.double("speed", 1.5)
+        assertNull(mpv.publishable())
+    }
+
+    @Test
+    fun anEofEndIsTheEndWithoutTheFlagAndAStopOrQuitIsNeitherEndNorError() {
+        playing()
+        mpv.endFile(END_EOF, 0, "")
+        assertTrue(mpv.state.eof)
+
+        mpv.load(2)
+        mpv.startFile()
+        mpv.fileLoaded()
+        mpv.playbackRestart()
+        mpv.endFile(END_STOP, 0, "")
+        assertNull(mpv.state.error)
+        assertFalse(mpv.state.eof)
+        mpv.load(3)
+        mpv.startFile()
+        mpv.endFile(END_QUIT, 0, "")
+        assertNull(mpv.state.error)
+        assertFalse(mpv.state.eof)
+    }
+
+    @Test
+    fun aLoadStoppedBeforeItsFileLoadedIsNoErrorWhateverItLogged() {
+        mpv.load(1)
+        mpv.startFile()
+        mpv.logLine("Failed to recognize file format.", error = true)
+        mpv.endFile(END_STOP, 0, "")
+        assertNull(mpv.state.error)
+        assertFalse(mpv.state.loaded)
+        assertFalse(mpv.state.buffering, "nothing opens any more")
+    }
+
+    @Test
+    fun aLoadStoppedBeforeItsFileLoadedWarnsWithTheLastErrorLine() {
+        val warnings = mutableListOf<String>()
+        val mpv = MpvLifecycle(EngineLog({ level, _, message, _ -> if (level == EngineLogger.Level.WARN) warnings += message }))
+        mpv.load(1)
+        mpv.startFile()
+        mpv.text("track-list", TRACKS)
+        mpv.fileLoaded()
+        mpv.endFile(END_STOP, 0, "")
+        assertEquals(emptyList(), warnings, "a loaded file's stop is no abandoned load")
+
+        mpv.load(2)
+        mpv.startFile()
+        mpv.logLine("Connection reset by peer", error = true)
+        mpv.endFile(END_STOP, 0, "")
+
+        assertEquals(listOf("the load stopped before file-loaded; last error: Connection reset by peer"), warnings)
+        assertNull(mpv.state.error, "the app stopped it: no failure")
+    }
+
+    /** mpv's lines name the URLs it opens: the error the app shows and every line logged are redacted. */
+    @Test
+    fun anErrorFromMpvsLogCarriesNoCredentials() {
+        val lines = mutableListOf<String>()
+        val mpv = MpvLifecycle(EngineLog({ _, _, message, _ -> lines += message }))
+        mpv.load(1)
+        mpv.startFile()
+        mpv.logLine("Failed to open https://cdn.example/dl/0123456789abcdef0123456789abcdef/a.mkv?token=s3cr3t.", error = true, prefix = "cplayer")
+        mpv.endFile(END_ERROR, LOADING_FAILED, "loading failed")
+
+        val error = assertNotNull(mpv.state.error)
+        assertFalse("s3cr3t" in error.message || "0123456789abcdef" in error.message, error.message)
+        assertTrue(lines.isNotEmpty())
+        assertTrue(lines.none { "s3cr3t" in it || "0123456789abcdef" in it }, lines.toString())
+    }
+
     /** A file loaded and playing: its first frame is up. */
     private fun playing() {
         mpv.load(1)
@@ -410,6 +546,7 @@ class MpvLifecycleTest {
     private companion object {
         const val END_EOF = 0
         const val END_STOP = 2
+        const val END_QUIT = 3
         const val END_ERROR = 4
         const val END_REDIRECT = 5
         const val LOADING_FAILED = -13
