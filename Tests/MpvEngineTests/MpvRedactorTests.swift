@@ -5,48 +5,43 @@ import XCTest
 final class MpvRedactorTests: XCTestCase {
     private let redactor = MpvRedactor.standard
 
-    /// Credential headers in every form mpv's and FFmpeg's lines carry them.
-    func testCredentialHeadersKeepOnlyTheirName() {
-        let table = [
-            // mpv's echo of a property write (`v`), escaped quotes in a value, the list's commas between headers.
-            #"Set property: http-header-fields="Authorization: MediaBrowser Token=\"s3cr3t\",Cookie: sid=s3cr3t; theme=dark,X-Plex-Token: s3cr3t" -> 1"#:
-                #"Set property: http-header-fields="Authorization: …,Cookie: …,X-Plex-Token: …" -> 1"#,
-            // The option's echo, with a header that carries its own unescaped commas and quotes.
-            #"Setting option 'http-header-fields' = 'X-Device: TV,X-Emby-Authorization: MediaBrowser Client="a", Token="s3cr3t"' (flags = 16)"#:
-                #"Setting option 'http-header-fields' = 'X-Device: TV,X-Emby-Authorization: …' (flags = 16)"#,
-            // A loadfile's per-file options.
-            #"Run command: loadfile, flags=64, args=[flags="replace", index="-1", options="http-header-fields=Proxy-Authorization: Basic s3cr3t"]"#:
-                #"Run command: loadfile, flags=64, args=[flags="replace", index="-1", options="http-header-fields=Proxy-Authorization: …"]"#,
-            // FFmpeg's trace: one header a line. A closing quote at the end of the line stays.
-            #"Authorization: Digest username="u", realm="r", response="s3cr3t""#: #"Authorization: …""#,
-            "cookie: sid=s3cr3t": "cookie: …",
-            "http: header='Set-Cookie: sid=s3cr3t; Path=/; HttpOnly'": "http: header='Set-Cookie: …'",
-            "X-Token: s3cr3t\nX-Device: TV": "X-Token: …\nX-Device: TV",
-            "x-api-key:s3cr3t": "x-api-key:…",
-            "X-MediaBrowser-Token: s3cr3t": "X-MediaBrowser-Token: …",
-            // The header rule runs before the URL rule, whose URL runs on over the comma into the next header's name.
-            #"Set property: http-header-fields="Referer: https://a.example/p,Cookie: sid=s3cr3t" -> 1"#:
-                #"Set property: http-header-fields="Referer: https://a.example/…: …" -> 1"#,
-            // JSON.
-            #"{"X-Emby-Token":"s3cr3t","Accept":"text/html"}"#: #"{"X-Emby-Token":…,"Accept":"text/html"}"#,
-            // A query parameter keeps the rest of its line (FFmpeg's request line).
-            "GET /a.mkv?X-Plex-Token=s3cr3t&x=1 HTTP/1.1": "GET /a.mkv?X-Plex-Token=…&x=1 HTTP/1.1",
+    /// Credential headers in every form mpv's and FFmpeg's lines carry them: the Kotlin engines' table.
+    func testCredentialHeadersLoseTheirWholeValue() {
+        let table: KeyValuePairs = [
+            "Cookie: sid=s3cretA; theme=dark": "Cookie: …",
+            "http: header='Set-Cookie: sid=s3cretB; Path=/; HttpOnly'": "http: header='Set-Cookie: …'",
+            #"Authorization: Digest username="u", realm="media", nonce="s3cretC", uri="/a.mkv", response="s3cretD""#:
+                #"Authorization: …""#,
+            "Proxy-Authorization: Negotiate s3cretE": "Proxy-Authorization: …",
+            "X-Plex-Token: s3cretF": "X-Plex-Token: …",
+            "x-mediabrowser-token: s3cretG": "x-mediabrowser-token: …",
+            "X-Api-Key: s3cretH\nnext line": "X-Api-Key: …\nnext line",
+            "GET /library/parts/1/file.mkv?X-Plex-Token=s3cretI&download=1 HTTP/1.1":
+                "GET /library/parts/1/file.mkv?X-Plex-Token=…&download=1 HTTP/1.1",
+            "Failed to open https://plex.example:32400/library/parts/1/file.mkv?X-Plex-Token=s3cretJ.":
+                "Failed to open https://plex.example:32400/….",
+            #"Set property: http-header-fields="User-Agent: Player/1,Referer: https://media.example/a,Authorization: Digest username=\"u\"\, response=\"s3cretK\",Cookie: sid=s3cretL,X-Plex-Token: s3cretM" -> 1"#:
+                #"Set property: http-header-fields="User-Agent: Player/1,Referer: https://media.example/…,Authorization: …,Cookie: …,X-Plex-Token: …" -> 1"#,
+            #"Setting option 'http-header-fields' = 'X-Emby-Authorization: MediaBrowser Client="Player"\, Token="s3cretN",X-Device: Mac17\,9' (flags = 16)"#:
+                #"Setting option 'http-header-fields' = 'X-Emby-Authorization: …",X-Device: Mac17\,9' (flags = 16)"#,
+            #"Run command: loadfile, flags=64, args=[url="https://media.example/a.mkv", flags="replace", index="-1", options="http-header-fields=Cookie: sid=s3cretO"]"#:
+                #"Run command: loadfile, flags=64, args=[url="https://media.example/…", flags="replace", index="-1", options="http-header-fields=Cookie: …"]"#,
+            "--http-header-fields=X-Api-Key: s3cretP,Accept: */*": "--http-header-fields=X-Api-Key: …,Accept: */*",
+            #"{"Authorization":"Basic s3cretQ","Accept":"*/*"}"#: #"{"Authorization":"…","Accept":"*/*"}"#,
         ]
         for (line, redacted) in table { XCTAssertEqual(redactor.redact(line), redacted, line) }
-    }
 
-    func testOtherHeadersAndProseStay() {
-        for line in ["X-Device: TV", "Accept: text/html, */*", "Authorization failed: 401", "Cookies are off"] {
+        for line in ["User-Agent: Player/1.0 (Mac17,9)", "X-Device: Mac", "the cookie jar is empty", "Authorization failed"] {
             XCTAssertEqual(redactor.redact(line), line)
         }
     }
 
-    func testAnAppExtendsTheHeaders() {
-        let line = "Private-Header: plain"
-        XCTAssertEqual(redactor.redact(line), line)
+    func testAnAppsOwnCredentialHeadersAreRedactedToo() {
+        let line = "X-Signature: s3cretR, Cookie: sid=s3cretS"
+        XCTAssertEqual(redactor.redact(line), "X-Signature: s3cretR, Cookie: …")
         XCTAssertEqual(
-            MpvRedactor(credentialHeaders: MpvRedactor.credentialHeaders + ["Private-Header"]).redact(line),
-            "Private-Header: …"
+            MpvRedactor(credentialHeaders: MpvRedactor.credentialHeaders.union(["X-Signature"])).redact(line),
+            "X-Signature: …, Cookie: …"
         )
     }
 

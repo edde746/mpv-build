@@ -6,14 +6,16 @@ import Foundation
 /// - **Credential headers keep only their name.** The whole value of a header in `credentialHeaders` becomes `mark` in a
 ///   `Name: value` line (FFmpeg's trace of a request, a header a line) and in mpv's echo of `http-header-fields`
 ///   (`Set property: http-header-fields="Authorization: …,Cookie: …" -> 1`, `Setting option 'http-header-fields' = '…'
-///   (flags = 16)`, a `loadfile`'s `options="…"]`). A value runs, past its own commas and quotes
-///   (`Digest username="u", response="…`), to the end of the line, to a comma that starts the next header of a list
-///   (`,X-Device:`, `,"Accept":`), or to a closing quote that ends mpv's echo (followed by `->`, `(`, `]`, `}` or the end
-///   of the line), which stays. This rule runs first: a URL in a header list would run on into the next header.
+///   (flags = 16)`, a `loadfile`'s `options="…"]`, JSON's `"Authorization":"…"`). A value runs, past its own commas and
+///   quotes (`Digest username="u", response="…`), to the end of the line, to an unescaped comma that starts the next
+///   header of a list (`,X-Device:`, `","Accept":`), or to an unescaped closing quote that ends mpv's echo (followed by
+///   `->`, `(`, `]`, `}` or the end of the line); the quotes around it stay. The Kotlin engines' `MpvRedactor` has
+///   the same rules.
 /// - **Every URL is a secret beyond its origin.** Stream URLs are signed or keyed, in their paths and queries. A URL
 ///   keeps its scheme and host; userinfo, path, query and fragment become `mark`: `https://media.example/…`. A URL runs
-///   to the next space, `"`, `<`, `>` or `\`: an apostrophe is part of it (file names carry them) unless it ends it, as
-///   in mpv's and FFmpeg's quoted `'<url>'`. A peer-to-peer link keeps only its scheme.
+///   to the next space, `"`, `<`, `>` or `\`, or to the next item of a header list it is one of (`,Name: `): an
+///   apostrophe is part of it (file names carry them) unless it ends it, as in mpv's and FFmpeg's quoted `'<url>'`. A
+///   peer-to-peer link keeps only its scheme.
 /// - **Home directories name the OS account**, so each becomes `~`: `/Users/<name>`, `/home/<name>` and
 ///   `/var/home/<name>`, and `C:\Users\<name>` on any drive, with either slash and in any case. macOS's `/Users/Shared`
 ///   isn't a home.
@@ -26,10 +28,11 @@ public struct MpvRedactor: Sendable {
     /// What replaces a secret.
     public static let mark = "…"
 
-    /// The headers whose values are credentials, case-insensitive; `*` stands for any run, empty too, of letters,
+    /// The headers whose values are credentials by default, case-insensitive: HTTP's authorizations and cookies, and
+    /// every `X-` header named for a token, a key or an authorization. `*` stands for any run, empty too, of letters,
     /// digits and `-` (`X-*Token`: `X-Token`, `X-Plex-Token`, `X-Emby-Token`, `X-MediaBrowser-Token`; `X-*Key`:
     /// `X-Api-Key`; `X-*Authorization`: `X-Emby-Authorization`).
-    public static let credentialHeaders = [
+    public static let credentialHeaders: Set<String> = [
         "Authorization", "Proxy-Authorization", "Cookie", "Set-Cookie", "X-*Token", "X-*Key", "X-*Authorization",
     ]
 
@@ -37,18 +40,21 @@ public struct MpvRedactor: Sendable {
     public static let standard = MpvRedactor()
 
     /// `Name: value` with a credential header's name, and `name=value` with a credential's.
-    private let headerLine: Pattern
+    private let headerField: Pattern
     private let credentialPair: Pattern
 
-    /// A redactor whose credential headers are `credentialHeaders`: `MpvRedactor.credentialHeaders` and an app's own
-    /// extend the set.
-    public init(credentialHeaders: [String] = MpvRedactor.credentialHeaders) {
-        let names = credentialHeaders
-            .map { NSRegularExpression.escapedPattern(for: $0).replacingOccurrences(of: "\\*", with: "[A-Za-z0-9-]*") }
+    /// A redactor whose credential headers are `credentialHeaders`, names of letters, digits, `-` and `*`:
+    /// `MpvRedactor.credentialHeaders.union(…)` extends the default set.
+    public init(credentialHeaders: Set<String> = MpvRedactor.credentialHeaders) {
+        precondition(
+            !credentialHeaders.isEmpty && credentialHeaders.allSatisfy(Self.isHeaderName),
+            "MpvRedactor: credentialHeaders must be header names of letters, digits, '-' and '*', not \(credentialHeaders)"
+        )
+        let names = credentialHeaders.sorted().map { $0.replacingOccurrences(of: "*", with: "[A-Za-z0-9-]*") }
             .joined(separator: "|")
-        headerLine = Pattern(
-            #"(?i)(?<![A-Za-z0-9-])((?:"# + names + #")["']?\s*:\s*)((?:\\.|\\|[^\r\n\\])*?)"#
-                + #"(?=,\s*["']?[A-Za-z][A-Za-z0-9-]*["']?\s*:|["']\s*(?:->|\(|\]|\}|$)|[\r\n]|$)"#
+        headerField = Pattern(
+            #"(?i)(["']?(?<![A-Za-z0-9-])(?:"# + names + #")(?![A-Za-z0-9-])["']?\s*:\s*["']?)[^\r\n]+?"#
+                + #"(?=[\r\n]|$|"# + Self.echoClose + "|" + Self.nextItem + ")"
         )
         credentialPair = Pattern(
             #"(?i)(["']?\b(?:"# + Self.credentialNames + "|" + names + #")\b["']?\s*[:=]\s*["']?)([^\s"'&|,;}\]]+)"#
@@ -56,7 +62,7 @@ public struct MpvRedactor: Sendable {
     }
 
     public func redact(_ text: String) -> String {
-        var out = headerLine.replace(text) { $0[2].isEmpty ? $0[0] : $0[1] + Self.mark }
+        var out = headerField.replace(text) { $0[1] + Self.mark }
         out = Self.url.replace(out) { Self.redactURL(scheme: $0[1], match: $0[2]) }
         out = Self.peerToPeerLink.replace(out) { _ in "magnet:" + Self.mark }
         out = Self.home.replace(out) { _ in "~" }
@@ -71,7 +77,18 @@ public struct MpvRedactor: Sendable {
 
     // MARK: Rules
 
-    private static let url = Pattern(#"\b([A-Za-z][A-Za-z0-9+.\-]*)://([^\s"<>\\]*)"#)
+    private static func isHeaderName(_ name: String) -> Bool {
+        guard let first = name.unicodeScalars.first, first != "-" else { return false }
+        return name.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "*") }
+    }
+
+    /// An unescaped quote that closes mpv's echo of a value: ` -> 1`, ` (flags = 16)`, `]`, `}` or the line's end.
+    private static let echoClose = #"(?<!\\)["']\s*(?:->|\(|\]|\}|[\r\n]|$)"#
+    /// The next item of a header list: an unescaped `,` (after a closing quote, in JSON) before another `Name:`.
+    private static let nextItem = #"(?:(?<!\\)["'])?(?<!\\),\s*["']?[A-Za-z][A-Za-z0-9-]*["']?\s*:"#
+
+    /// A URL, up to the next item of a header list it is one of (`,Name: `).
+    private static let url = Pattern(#"\b([A-Za-z][A-Za-z0-9+.\-]*)://((?:(?!,\s*[A-Za-z][A-Za-z0-9-]*:\s)[^\s"<>\\])*)"#)
     private static let peerToPeerLink = Pattern(#"(?i)\bmagnet:\?[^\s"'<>]*"#)
     private static let home = Pattern(
         #"(?i)\b[A-Z]\\?:[\\/]+Users[\\/]+[^\\/\r\n"<>|:*?]+|"#
