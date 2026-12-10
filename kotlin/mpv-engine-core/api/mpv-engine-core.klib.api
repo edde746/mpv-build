@@ -1831,6 +1831,7 @@ final object dev.edde746.mpv.engine/MpvState { // dev.edde746.mpv.engine/MpvStat
         final fun <get-STATS_TEXT_PROPERTIES>(): kotlin.collections/List<kotlin/String> // dev.edde746.mpv.engine/MpvState.STATS_TEXT_PROPERTIES.<get-STATS_TEXT_PROPERTIES>|<get-STATS_TEXT_PROPERTIES>(){}[0]
 
     final fun androidOutputRange(kotlin/String?, kotlin/String?, kotlin/Boolean, kotlin.collections/Set<dev.edde746.mpv.engine/DynamicRange>, kotlin/Boolean, kotlin/Boolean): dev.edde746.mpv.engine/DynamicRange? // dev.edde746.mpv.engine/MpvState.androidOutputRange|androidOutputRange(kotlin.String?;kotlin.String?;kotlin.Boolean;kotlin.collections.Set<dev.edde746.mpv.engine.DynamicRange>;kotlin.Boolean;kotlin.Boolean){}[0]
+    final fun audioDevices(kotlin/String?): kotlin.collections/List<dev.edde746.mpv.engine/AudioDevice> // dev.edde746.mpv.engine/MpvState.audioDevices|audioDevices(kotlin.String?){}[0]
     final fun audioPassthrough(kotlin/String?): kotlin/Boolean // dev.edde746.mpv.engine/MpvState.audioPassthrough|audioPassthrough(kotlin.String?){}[0]
     final fun displayAspect(kotlin/String?): kotlin/Double? // dev.edde746.mpv.engine/MpvState.displayAspect|displayAspect(kotlin.String?){}[0]
     final fun errorKind(kotlin/Int): dev.edde746.mpv.engine/EngineErrorKind // dev.edde746.mpv.engine/MpvState.errorKind|errorKind(kotlin.Int){}[0]

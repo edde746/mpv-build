@@ -356,6 +356,8 @@ class MpvStateTest {
             devices,
         )
         assertEquals(emptyList(), MpvState.audioDevices(null))
+        assertEquals(emptyList(), MpvState.audioDevices("""{"name":"auto"}"""), "not a list")
+        assertEquals(emptyList(), MpvState.audioDevices("auto"), "not JSON")
     }
 
     @Test

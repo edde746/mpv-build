@@ -263,10 +263,12 @@ public object MpvState {
     }
 
     /**
-     * `audio-device-list` entries (`name`, `description`) as [AudioDevice]s, in mpv's order (`auto`, the system's
-     * choice, first); entries without a name are skipped.
+     * mpv's `audio-device-list`, as `mpv_get_property_string` gives it, as [AudioDevice]s ([EngineState.audioDevices]'
+     * rule), in mpv's order (`auto`, the system's choice, first): entries without a name are skipped, one without a
+     * description is described by its name. For an app that reads the list itself, such as to pick its stored output
+     * before a file opens. Null, and text that isn't a JSON list (mpv never prints one), read as no devices.
      */
-    internal fun audioDevices(deviceList: String?): List<AudioDevice> = array(deviceList)?.let(::audioDevices).orEmpty()
+    public fun audioDevices(deviceList: String?): List<AudioDevice> = array(deviceList)?.let(::audioDevices).orEmpty()
 
     internal fun audioDevices(deviceList: JsonArray): List<AudioDevice> = deviceList.objects().mapNotNull { device ->
         val name = device.string("name") ?: return@mapNotNull null

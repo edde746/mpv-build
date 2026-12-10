@@ -891,6 +891,7 @@ public final class dev/edde746/mpv/engine/MpvState {
 	public static final field INSTANCE Ldev/edde746/mpv/engine/MpvState;
 	public static final field IVTC_RATE_FACTOR D
 	public final fun androidOutputRange (Ljava/lang/String;Ljava/lang/String;ZLjava/util/Set;ZZ)Ldev/edde746/mpv/engine/DynamicRange;
+	public final fun audioDevices (Ljava/lang/String;)Ljava/util/List;
 	public final fun audioPassthrough (Ljava/lang/String;)Z
 	public final fun displayAspect (Ljava/lang/String;)Ljava/lang/Double;
 	public final fun errorKind (I)Ldev/edde746/mpv/engine/EngineErrorKind;
