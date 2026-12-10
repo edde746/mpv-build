@@ -125,6 +125,41 @@ class MpvLifecycleTest {
     }
 
     /**
+     * The replaced file's position, length, end and the rest of its file properties, read after the next load went
+     * out, never reach that load's state; the player's settings do, and the load's own file's come after its start.
+     */
+    @Test
+    fun theReplacedFilesLatePropertiesAreNotTheLoads() {
+        playing()
+        mpv.double("time-pos", 30.0)
+        mpv.double("duration", 600.0)
+        mpv.load(2)
+        mpv.double("time-pos", 42.0)
+        mpv.double("duration", 600.0)
+        mpv.flag("eof-reached", true)
+        mpv.text("chapter-list", """[{"title":"One","time":0.0}]""")
+        mpv.text("file-format", "mkv")
+        mpv.double("file-size", 1_000_000.0)
+        mpv.unavailable("time-pos")
+        mpv.double("volume", 80.0)
+        val pending = mpv.state
+        assertEquals(2, pending.loadId)
+        assertEquals(0.0, pending.positionSeconds, "the replaced file's position")
+        assertEquals(0.0, pending.durationSeconds, "the replaced file's length")
+        assertFalse(pending.eof, "the replaced file's end")
+        assertEquals(emptyList(), pending.chapters)
+        assertNull(pending.fileFormat)
+        assertNull(pending.fileSizeBytes)
+        assertEquals(80.0, pending.volume, "a setting carries over")
+
+        mpv.startFile()
+        mpv.double("duration", 90.0)
+        mpv.double("time-pos", 1.5)
+        assertEquals(1.5, mpv.state.positionSeconds)
+        assertEquals(90.0, mpv.state.durationSeconds)
+    }
+
+    /**
      * mpv refused a value of the load or its loadfile: the load fails, then the file mpv plays on is current again with
      * its id, frame, position, length, tracks, chapters and seekability, and its track lists count again.
      */

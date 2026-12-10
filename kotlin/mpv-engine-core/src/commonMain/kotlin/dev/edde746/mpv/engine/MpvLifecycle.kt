@@ -367,6 +367,9 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
 
     private fun change(name: String, format: Format, value: Any?) {
         require(FORMATS[name] == format) { "mpv's $name isn't observed as $format" }
+        // Until the load's file starts, mpv's file properties are still the replaced file's: the load's own come after
+        // its start-file, which [load] waits for.
+        if (startFilePending && name in FILE_PROPERTIES) return
         val s = state
         set(
             when (name) {
@@ -397,8 +400,7 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
                 "file-size" -> s.copy(fileSizeBytes = (value as Double?)?.toLong()?.takeIf { it > 0 })
                 "audio-out-params/format" -> s.copy(audioPassthrough = MpvState.audioPassthrough(value as String?))
                 "audio-device" -> s.copy(audioDevice = value as String? ?: "auto")
-                // Until the load's file starts, mpv's track list is still the replaced file's.
-                "track-list" -> if (startFilePending) s else node<JsonArray>(name, value) { list ->
+                "track-list" -> node<JsonArray>(name, value) { list ->
                     trackList = list
                     videoTracks = list?.let { MpvState.videoTracks(it) }.orEmpty()
                     s.copy(tracks = list?.let { MpvState.tracks(it) }.orEmpty()).withMedia()
@@ -580,6 +582,15 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
 
         private val FORMATS: Map<String, Format> = DOUBLES.associateWith { Format.DOUBLE } + FLAGS.associateWith { Format.FLAG } +
             (TEXTS + AUDIO_DEVICE_TEXTS).associateWith { Format.TEXT }
+
+        /**
+         * The properties of the file mpv plays, which a new file starts afresh ([newFile]): while a load waits for its
+         * file to start, mpv's are the replaced file's, and change nothing. The player's settings (speed, volume, the
+         * delays, pause, the audio output) and what the decoders and outputs report carry over.
+         */
+        private val FILE_PROPERTIES: Set<String> = setOf(
+            "time-pos", "duration", "eof-reached", "demuxer-cache-state", "chapter-list", "track-list", "file-format", "file-size",
+        )
 
         /**
          * The decimal mpv's float option stands for: it keeps `sub-delay`, `audio-delay` and `volume` as floats, so -0.1
