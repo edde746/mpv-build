@@ -283,9 +283,11 @@ consumer-check/run.sh
 
 builds a JVM app (`installDist`, `run`), an Android app (an APK at compileSdk
 36 that must hold `libmpv.so` for every ABI) and, on a Mac, Kotlin/Native
-programs against the staged publication, with only Maven Central and Google
-besides, and fails when two modules' Gradle metadata name a file alike (two
-jars of one name in an app's `lib/`).
+programs and a macOS framework exporting `mpv-engine-core`, which
+`consumer-check/apple/swift/` is type-checked against (the API as Swift code
+calls it), all against the staged publication, with only Maven Central and
+Google besides, and fails when two modules' Gradle metadata name a file alike
+(two jars of one name in an app's `lib/`).
 
 ### What CI covers
 
