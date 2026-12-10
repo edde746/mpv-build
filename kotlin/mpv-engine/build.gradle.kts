@@ -15,6 +15,7 @@ description = "The mpv engine's API and mpv's state machine, shared by every pla
 
 kotlin {
     jvmToolchain(25)
+    explicitApi()
 
     jvm {
         compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
@@ -24,6 +25,8 @@ kotlin {
         namespace = "com.edde746.mpv.engine"
         compileSdk = 37
         minSdk = 26
+        // The module uses no Android API past its minSdk (android.util.Log): a consumer compiles against any SDK.
+        aarMetadata { minCompileSdk = 26 }
         compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
     }
 
@@ -35,8 +38,10 @@ kotlin {
 
     sourceSets {
         commonMain.dependencies {
-            implementation(libs.kotlinx.coroutines.core)
-            implementation(libs.kotlinx.serialization.json)
+            // In the API: AudioPlayer's events are a Flow, ImportedSubtitleFonts' calls suspend, and AudioChannels,
+            // VideoFit and CustomShader are @Serializable (their serializer() returns a KSerializer).
+            api(libs.kotlinx.coroutines.core)
+            api(libs.kotlinx.serialization.json)
             implementation(libs.kotlinx.io.core)
         }
         commonTest.dependencies {

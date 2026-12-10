@@ -14,22 +14,22 @@ import kotlin.math.min
  * and a heavy one needs headroom over it. Only some stacks read the number (Tensor, Qualcomm); within the codec's
  * advertised range it does no harm on the rest, and MediaTek's decoders are configured without it.
  */
-object DecoderOperatingRate {
+public object DecoderOperatingRate {
     /** The least any file declares: 24 alone changed nothing on Tensor, 60 did. */
-    const val FLOOR_FPS = 60.0
+    public const val FLOOR_FPS: Double = 60.0
 
     /** Headroom over the content rate, for bitrate the vendor's model doesn't see. */
-    const val HEADROOM = 2.0
+    public const val HEADROOM: Double = 2.0
 
     /** A saturating rate buys nothing (the clock tables top out) and is the one value known to break decoders. */
-    const val CEILING_FPS = 240
+    public const val CEILING_FPS: Int = 240
 
     /**
      * The rate to declare for a file of [fps] (the container's; null when it gives none) played at [speed]: the
      * content rate with [HEADROOM], at least [FLOOR_FPS], times the speed, capped by the decoder's advertised maximum at
      * the file's size ([codecMaxFps], null when it advertises none) and by [CEILING_FPS].
      */
-    fun of(fps: Double?, speed: Double, codecMaxFps: Int?): Int {
+    public fun of(fps: Double?, speed: Double, codecMaxFps: Int?): Int {
         val content = fps?.takeIf { it.isFinite() && it > 0 } ?: 0.0
         val upper = min(codecMaxFps?.takeIf { it > 0 } ?: CEILING_FPS, CEILING_FPS)
         return min(ceil(max(HEADROOM * content, FLOOR_FPS) * speed).toInt(), upper)

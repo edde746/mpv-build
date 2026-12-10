@@ -8,7 +8,7 @@ import kotlin.math.roundToInt
 
 /** How the picture fills the player. */
 @Serializable
-enum class VideoFit {
+public enum class VideoFit {
     /** The whole picture, with bars where its shape differs from the player's (letterbox). */
     CONTAIN,
 
@@ -23,7 +23,7 @@ enum class VideoFit {
  * How the picture shows in the player: its [fit] and a [zoom] on top of it, a factor (1.0 for none) kept in whole percent
  * from [MIN_ZOOM] to [MAX_ZOOM] ([normalizeZoom]). The app sends it to the engine ([PlayerEngine.setVideoLayout]).
  */
-data class VideoLayout(val fit: VideoFit = VideoFit.CONTAIN, val zoom: Double = 1.0) {
+public data class VideoLayout(val fit: VideoFit = VideoFit.CONTAIN, val zoom: Double = 1.0) {
     /** The picture runs past the player's edges: cropped to fill it ([VideoFit.COVER]), or zoomed in. */
     val overflows: Boolean get() = fit == VideoFit.COVER || zoom > 1.0 + EPSILON
 
@@ -39,28 +39,28 @@ data class VideoLayout(val fit: VideoFit = VideoFit.CONTAIN, val zoom: Double = 
      * - `video-zoom`, [videoZoom], on top of either;
      * - `sub-ass-force-margins` keeps styled subtitles on the surface while the picture runs past it ([overflows]).
      */
-    fun properties(surfaceAspect: Double?): Map<String, String> = linkedMapOf(
+    public fun properties(surfaceAspect: Double?): Map<String, String> = linkedMapOf(
         "panscan" to if (fit == VideoFit.COVER) "1" else "0",
         "video-aspect-override" to (surfaceAspect?.takeIf { fit == VideoFit.FILL && it.isFinite() && it > 0.0 }?.let(::number) ?: "no"),
         "video-zoom" to number(videoZoom),
         "sub-ass-force-margins" to if (overflows) "yes" else "no",
     )
 
-    companion object {
-        val DEFAULT = VideoLayout()
+    public companion object {
+        public val DEFAULT: VideoLayout = VideoLayout()
 
-        const val MIN_ZOOM = 0.5
-        const val MAX_ZOOM = 2.0
+        public const val MIN_ZOOM: Double = 0.5
+        public const val MAX_ZOOM: Double = 2.0
 
         /** [zoom] within [MIN_ZOOM]–[MAX_ZOOM], to the whole percent; exactly 1.0 at 100 %. */
-        fun normalizeZoom(zoom: Double): Double {
+        public fun normalizeZoom(zoom: Double): Double {
             if (!zoom.isFinite()) return 1.0
             val percent = (zoom.coerceIn(MIN_ZOOM, MAX_ZOOM) * 100).roundToInt()
             return if (percent == 100) 1.0 else percent / 100.0
         }
 
         /** [zoom] in whole percent. */
-        fun percent(zoom: Double): Int = (zoom * 100).roundToInt()
+        public fun percent(zoom: Double): Int = (zoom * 100).roundToInt()
 
         private const val EPSILON = 1e-4
 

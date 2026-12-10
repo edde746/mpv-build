@@ -10,50 +10,63 @@ package com.edde746.mpv.engine
  * transport. [EngineState.loadId], [EngineState.loaded] and [EngineState.buffering] are the contract every engine
  * meets.
  *
- * Threading: calls may come from any thread; implementations serialize them. [PlayerEngineListener.onState] may be
- * invoked from any thread.
+ * Threading: calls may come from any thread; implementations serialize them. [PlayerEngineListener.onState] and every
+ * `onResult` may be invoked from any thread.
+ *
+ * Evolution: members added later come with a default body, so an implementation keeps compiling. The state and value
+ * types here ([EngineState], [PlaybackStats], [VideoInfo], [Track], [LoadRequest]…) gain properties at the end of their
+ * constructors, with defaults: construct them with named arguments. Their enums ([EngineErrorKind], [DynamicRange],
+ * [AudioRendering], [DolbyVisionRoute]…) gain entries: a `when` over one needs an `else` branch.
  */
-interface PlayerEngine {
+public interface PlayerEngine {
     /**
      * Opens [request]'s file in place of the one open; returns the load's id, which every [EngineState] from then on
      * carries ([EngineState.loadId]) until the next load.
      */
-    fun load(request: LoadRequest): Long
-    fun setPaused(paused: Boolean)
-    fun seek(seconds: Double, exact: Boolean)
+    public fun load(request: LoadRequest): Long
+
+    /**
+     * Unloads the open file (mpv's `stop`): its decoders and audio output go back to the system, the engine stays for
+     * the next [load]. Its reports after this aren't the file's.
+     */
+    public fun stop()
+
+    public fun setPaused(paused: Boolean)
+    public fun seek(seconds: Double, exact: Boolean)
 
     /** Playback speed factor; 1.0 is normal speed (mpv `speed`). */
-    fun setSpeed(speed: Double)
+    public fun setSpeed(speed: Double)
 
     /** Positive values show subtitles later, the second subtitle too (mpv `sub-delay`, `secondary-sub-delay`). */
-    fun setSubtitleDelay(seconds: Double)
+    public fun setSubtitleDelay(seconds: Double)
 
     /** Positive values play audio later (mpv `audio-delay`). */
-    fun setAudioDelay(seconds: Double)
+    public fun setAudioDelay(seconds: Double)
 
     /**
      * Keeps bottom subtitles clear of the player's controls while they cover [fraction] (0–1) of the video surface's
      * height from its bottom edge; 0 puts them back in the place the subtitle style gives them. mpv: `sub-pos` =
-     * [SubtitleStyle.position] of the latest style ([setSubtitleStyle]; [SubtitleStyle.DEFAULT] before one) in the
-     * frame the engine has mpv place text subtitles in ([SubtitleFrame]): the whole surface, where they move up by
-     * [fraction] of it, or the picture (`sub-use-margins=no`), where they move up by the part of the controls over the
-     * picture, from mpv's `osd-dimensions` (nothing while the controls stay in the band below it), again whenever those
-     * change (a rotation, a resize, another file). The style may lift them further. `sub-pos` moves text and image
-     * subtitles (the latter, and ASS files, by a share of the picture's height; lines an ASS file positions itself
-     * stay). The app calls it as its controls come and go.
+     * [SubtitleStyle.position] of the latest style ([setSubtitleStyle]; [SubtitleStyle.DEFAULT] before one) for the
+     * subtitle shown (`current-tracks/sub/codec`) in the frame the engine has mpv place text subtitles in
+     * ([SubtitleFrame]): the whole surface, where they move up by [fraction] of it, or the picture
+     * (`sub-use-margins=no`), where they move up by the part of the controls over the picture, from mpv's
+     * `osd-dimensions` (nothing while the controls stay in the band below it), again whenever those or the subtitle
+     * change (a rotation, a resize, another file or track). The style may lift them further. `sub-pos` moves text,
+     * ASS and image subtitles (the latter two by a share of the picture's height; ASS lines with a position of their
+     * own, signs and top lines stay). The app calls it as its controls come and go.
      */
-    fun setSubtitleLift(fraction: Double)
+    public fun setSubtitleLift(fraction: Double)
 
     /**
      * Draws subtitles in [style] from now on, on the file playing too (a paused picture redraws): every mpv property
-     * of [SubtitleStyle.properties], and `sub-pos` again ([setSubtitleLift]). The style outlives files; the app sends
-     * it as playback starts and whenever the style changes.
+     * of [SubtitleStyle.properties], `sub-use-margins` ([SubtitleStyle.useMargins]) and `sub-pos` again
+     * ([setSubtitleLift]). The style outlives files; the app sends it as playback starts and whenever it changes.
      */
-    fun setSubtitleStyle(style: SubtitleStyle)
+    public fun setSubtitleStyle(style: SubtitleStyle)
 
-    /** 0–100 is the normal range; up to [VOLUME_MAX] amplifies (mpv `volume`, `volume-max`). */
-    fun setVolume(volume: Double)
-    fun setMuted(muted: Boolean)
+    /** 0–100 is the normal range; up to the engine's top ([MPV_VOLUME_MAX] by default) amplifies (mpv `volume`, `volume-max`). */
+    public fun setVolume(volume: Double)
+    public fun setMuted(muted: Boolean)
 
     /**
      * Shows the picture as [layout] says, from now on and for the files after this one ([VideoLayout]; the app sends
@@ -65,70 +78,163 @@ interface PlayerEngine {
      * an engine that places plain-text subtitles by the picture (`sub-use-margins=no`) places them by the surface while
      * the picture [VideoLayout.overflows] it, and lifts them for the controls in that frame ([setSubtitleLift]).
      */
-    fun setVideoLayout(layout: VideoLayout)
+    public fun setVideoLayout(layout: VideoLayout)
 
     /**
      * Runs the user shaders at [paths] over the picture, in order, from now on and for the files after this one; empty
-     * for none (mpv `glsl-shaders`, set as a whole list). The app sends what the shader preset needs
-     * ([ShaderPreset.files]). An output that renders no user shaders moves to one that does while the list isn't
-     * empty: Android leaves its video plane (`vo=mediacodec`) for the GPU output.
+     * for none. They go into mpv's `glsl-shaders` after the ones the user's mpv.conf lists ([MpvShaderList]). The app
+     * sends what the shader preset needs ([ShaderPreset.files]). An output that renders no user shaders moves to one
+     * that does while the list isn't empty: Android leaves its video plane (`vo=mediacodec`) for the GPU output.
      */
-    fun setShaders(paths: List<String>)
+    public fun setShaders(paths: List<String>)
 
     /**
-     * Evens out the loudness, or plays the audio as it is: [LOUDNESS_NORMALIZATION_FILTER] in mpv's `af` (empty for
-     * off), [ANDROID_LOUDNESS_NORMALIZATION_FILTER] on Android. A filter can't process a bitstream: while it is on,
-     * the audio is decoded, never passed through.
+     * Ambient lighting ([AmbientLightingShader]) with the shader at [shaderPath] ([ShaderFiles.ambientLighting]),
+     * or off for null; kept for the files after this one ([MpvAmbientLighting] has the order of mpv's writes). An
+     * output that runs no user shaders ignores it.
      */
-    fun setAudioNormalization(enabled: Boolean)
+    public fun setAmbientLighting(shaderPath: String?) {}
 
-    /** The most channels the audio plays with (mpv `audio-channels`, [AudioChannels.mpv]). */
-    fun setAudioChannels(channels: AudioChannels)
+    /**
+     * Evens out the loudness, or plays the audio as it is: the engine's normalization filter in mpv's `af` (empty for
+     * off; [LOUDNESS_NORMALIZATION_FILTER] by default, [ANDROID_LOUDNESS_NORMALIZATION_FILTER] on Android). A filter
+     * can't process a bitstream: while it is on, the audio is decoded, never passed through.
+     */
+    public fun setAudioNormalization(enabled: Boolean)
+
+    /**
+     * The most channels the audio plays with, folded down as [downmix] says (mpv: [channelLimitWrites]). The stereo
+     * limit decodes the audio, never passing it through; the 5.1 limit only shapes decoded audio.
+     */
+    public fun setAudioChannels(channels: AudioChannels, downmix: Downmix = Downmix())
 
     /**
      * Plays to [name], an entry of [EngineState.audioDevices] (mpv `audio-device`); "auto" is the system's choice. An
-     * engine whose platform routes audio itself (Android, iOS, tvOS) reports no devices and ignores this.
+     * engine whose platform routes audio itself (Android, iOS, tvOS) reports no devices and ignores this
+     * ([EngineFeatures.audioDevices]).
      */
-    fun setAudioDevice(name: String)
+    public fun setAudioDevice(name: String)
 
     /**
-     * Whether the playback info shows, which reads [EngineState.stats]: while [wanted], the engine reads them at once
-     * and then about once a second ([PlaybackStats] names mpv's properties), and publishes each reading; it reads
-     * nothing for them otherwise, and [EngineState.stats] is null. Off until called; it outlives files (a load drops
-     * the last file's reading, the next reading is the new file's). The app calls it as its playback info opens and
-     * closes.
+     * Whether the app shows what [EngineState.stats] holds: while [wanted], the engine reads them at once and then
+     * every [MPV_STATS_INTERVAL_MS] ([PlaybackStats] names mpv's properties), and publishes each reading; it reads nothing
+     * for them otherwise, and [EngineState.stats] is null. Off until called; it outlives files (a load drops the last
+     * file's reading, the next reading is the new file's).
      */
-    fun setStatsWanted(wanted: Boolean)
+    public fun setStatsWanted(wanted: Boolean)
 
     /** `id == null` turns the track kind off (e.g. no subtitles). */
-    fun selectTrack(kind: TrackKind, id: Long?)
+    public fun selectTrack(kind: TrackKind, id: Long?)
 
     /**
      * Shows subtitle track [id] as the second subtitle, at the top of the picture (mpv `secondary-sid`, drawn in the
      * subtitle style); null turns it off. mpv refuses a track that is the first subtitle here, and the second subtitle's
      * track as the first ([selectTrack]): the caller turns one off before it moves a track to the other.
      */
-    fun selectSecondSubtitle(id: Long?)
-    fun addSubtitle(url: String, title: String?, lang: String?)
-    fun setListener(listener: PlayerEngineListener?)
+    public fun selectSecondSubtitle(id: Long?)
+
+    /**
+     * Adds the subtitle file at [url] to the current file as a track, without selecting it ([selectTrack] does). mpv
+     * reads it as the file loads (or at once once it has): a local file never waits on a network.
+     */
+    public fun addSubtitle(url: String, title: String?, lang: String?)
+
+    /**
+     * Saves a screenshot of the video with its subtitles where the engine keeps them (mpv's `screenshot subtitles`, to
+     * its `screenshot-directory`); [onResult] hears whether it was saved. An engine without screenshots answers false.
+     */
+    public fun screenshot(onResult: (saved: Boolean) -> Unit) {
+        onResult(false)
+    }
+
+    /** Seeks to the next ([forward]) or previous subtitle line's start (mpv's `sub-seek`); nothing where the engine can't. */
+    public fun subtitleSeek(forward: Boolean) {}
+
+    /** What this engine offers beyond the common contract ([EngineFeatures]). */
+    public val features: EngineFeatures get() = EngineFeatures()
+
+    /**
+     * Whether the picture may go out as HDR: mpv's `target-colorspace-hint` (`auto`, or `no`, which tone-maps HDR video
+     * to SDR), or what the platform's video output decides by. [onResult] hears whether the engine took it: false where
+     * mpv refused the write, HDR was asked of an output that can never carry it, or the engine has no such control
+     * ([EngineFeatures.hdrControl]).
+     */
+    public fun setHdrOutput(enabled: Boolean, onResult: (applied: Boolean) -> Unit = {}) {
+        onResult(false)
+    }
+
+    /**
+     * What Dolby Vision Profile 7 becomes ([DolbyVisionConversion]), taken at the next Dolby Vision decoder the engine
+     * opens. Nothing where [EngineFeatures.dolbyVisionConversion] is false.
+     */
+    public fun setDolbyVisionConversion(mode: DolbyVisionConversion) {}
+
+    public fun setListener(listener: PlayerEngineListener?)
 
     /** Stops playback and frees native resources. The engine is unusable afterwards. */
-    fun release()
+    public fun release()
 }
 
-interface PlayerEngineListener {
-    fun onState(state: EngineState)
+/**
+ * What a [PlayerEngine] offers beyond the common contract, which differs by platform and output.
+ *
+ * @param hdrControl the engine switches HDR output while it plays ([PlayerEngine.setHdrOutput]).
+ * @param audioDevices the engine lists the outputs to pick from ([EngineState.audioDevices]; an empty list then means
+ *   none was found) and plays to the one picked ([PlayerEngine.setAudioDevice]). Elsewhere the platform routes the
+ *   audio and the list stays empty.
+ * @param dolbyVisionConversion the engine converts Dolby Vision Profile 7 ([PlayerEngine.setDolbyVisionConversion]).
+ */
+public data class EngineFeatures(
+    val hdrControl: Boolean = false,
+    val audioDevices: Boolean = false,
+    val dolbyVisionConversion: Boolean = false,
+)
+
+/** What Dolby Vision Profile 7 becomes as it decodes ([PlayerEngine.setDolbyVisionConversion]); [mpv] is the engine's value. */
+public enum class DolbyVisionConversion(public val mpv: String) {
+    /** The engine's choice for the device's decoders. */
+    AUTO("auto"),
+
+    /** As the file has it. */
+    DISABLED("disabled"),
+
+    /** Profile 8.1, for a decoder that takes profile 8 only. */
+    DV81("dv81"),
+
+    /** The HDR10 base layer, the Dolby Vision data stripped. */
+    HEVC_STRIP("hevc_strip"),
+}
+
+/**
+ * A hold on the video decoder of the file opening, so the app can switch the display's mode (refresh rate, HDR) before
+ * the first frame decodes for the old mode. An engine that can hold gives one out (Android's `holdDecoder()`).
+ */
+public interface DecoderHold {
+    /**
+     * The held file's video as its container declares it (rate, size; SDR) once the engine reached the hold; null when
+     * nothing was held: no video track, the open failed or was superseded, the engine went away.
+     */
+    public suspend fun video(): VideoInfo?
+
+    /** Lets the held decoder open; before the hold was reached, cancels it, so it can't hold a later file instead. */
+    public fun release()
+}
+
+public fun interface PlayerEngineListener {
+    public fun onState(state: EngineState)
 }
 
 /**
  * Every value of the load reaches mpv as its property, set right before a plain loadfile, never as a per-file option,
  * which mpv drops on the files it opens from the file's playlist (an HLS open that failed falls back to its entries).
+ * Its [toString] names the URL's origin and the headers' names only ([MpvRedactor]).
  *
  * @param url the final (already resolved) stream URL.
  * @param options the file's decoding and cache options, from the device's settings when it loads: the engine applies
- *   them to this file (a test run's own mpv option of the same name wins).
+ *   them to this file (an engine's own extra mpv option of the same name wins).
  * @param headers the stream's HTTP headers, for every request mpv makes for this load: mpv's `http-header-fields`, a
- *   `User-Agent` among them.
+ *   `User-Agent` among them. FFmpeg sends them to every host a redirect leads to, so a credential the URL can carry
+ *   (a token in its query) is better left out of them.
  * @param startSeconds where the file starts (mpv's `start`); 0 for its beginning.
  * @param demuxerFormat the lavf demuxer the file opens with instead of probing (mpv's `demuxer-lavf-format`): `hls`
  *   when the stream is known to be HLS; null to probe.
@@ -138,8 +244,11 @@ interface PlayerEngineListener {
  * @param live the file is known to play live before it opens: the title is a live one, or an earlier open of the file
  *   played live. It goes on after a stall only with a few seconds buffered, and starts so too unless [liveStartIndex]
  *   joins its playlist with the hold-back in hand ([MpvLoad.fileProperties]).
+ * @param server a media server's stream (a server's file, direct or transcoded, not a live one and not a download):
+ *   how the engine reads it over the network ([MpvLoad.fileProperties]) and what the server says of its picture before
+ *   it opens; null for any other file.
  */
-data class LoadRequest(
+public data class LoadRequest(
     val url: String,
     val options: PlaybackOptions,
     val title: String? = null,
@@ -148,9 +257,34 @@ data class LoadRequest(
     val demuxerFormat: String? = null,
     val liveStartIndex: Int? = null,
     val live: Boolean = false,
+    val server: ServerStream? = null,
+) {
+    override fun toString(): String =
+        "LoadRequest(url=${MpvRedactor.redact(url)}, options=$options, title=$title, headers=${headers.keys}, " +
+            "startSeconds=$startSeconds, demuxerFormat=$demuxerFormat, liveStartIndex=$liveStartIndex, live=$live, server=$server)"
+}
+
+/**
+ * A media server's stream as the server describes it before it opens ([LoadRequest.server]).
+ *
+ * @param transcode the server transcodes it (HLS); false for direct play.
+ * @param container / [bitrateKbps] the version's container (`mkv`, or lavf's alias list `mov,mp4,m4a,3gp,3g2,mj2`)
+ *   and total bitrate, where the server says.
+ * @param frameRate / [colorTransfer] the source video's frame rate and transfer (`smpte2084`, `arib-std-b67`, `bt709`)
+ *   for direct play; null for a transcode, whose picture the server may change (a tone-mapped HDR source).
+ * @param width / [height] the source video's size for direct play; null for a transcode, which the server may scale.
+ */
+public data class ServerStream(
+    val transcode: Boolean,
+    val container: String? = null,
+    val bitrateKbps: Int? = null,
+    val frameRate: Double? = null,
+    val colorTransfer: String? = null,
+    val width: Int? = null,
+    val height: Int? = null,
 )
 
-enum class TrackKind { VIDEO, AUDIO, SUBTITLE }
+public enum class TrackKind { VIDEO, AUDIO, SUBTITLE }
 
 /**
  * One entry of mpv's `track-list`.
@@ -162,8 +296,9 @@ enum class TrackKind { VIDEO, AUDIO, SUBTITLE }
  * @param sampleRate the audio's sample rate in Hz (`demux-samplerate`); null when unknown or not audio.
  * @param codecProfile the codec's profile as FFmpeg names it (`codec-profile`): "Main 10", "High", "LC", "DTS-HD MA",
  *   "Dolby TrueHD + Dolby Atmos", "DTS-HD MA + DTS:X"; null when the container or codec doesn't say.
+ * @param externalFilename the file an [external] track was added from (`external-filename`), as the engine got it.
  */
-data class Track(
+public data class Track(
     val id: Long,
     val kind: TrackKind,
     val title: String?,
@@ -179,12 +314,13 @@ data class Track(
     val codecProfile: String? = null,
     val secondary: Boolean = false,
     val sampleRate: Int? = null,
+    val externalFilename: String? = null,
 )
 
-enum class DynamicRange { SDR, HDR10, HLG, DOLBY_VISION }
+public enum class DynamicRange { SDR, HDR10, HLG, DOLBY_VISION }
 
 /** The video being shown, once the output is configured (mpv `video-params`, plus the track's Dolby Vision profile). */
-data class VideoInfo(
+public data class VideoInfo(
     val width: Int,
     val height: Int,
     val codec: String?,
@@ -197,31 +333,39 @@ data class VideoInfo(
      * sideways).
      */
     val rotation: Int = 0,
+    /** The frames' peak over SDR white (`video-params/sig-peak`: above 1 for PQ and HLG); null where mpv says none. */
+    val sigPeak: Double? = null,
+    /** The transfer as mpv names it (`video-params/gamma`: `pq`, `hlg`, `bt.1886`…). */
+    val gamma: String? = null,
+    /** The primaries as mpv names them (`video-params/primaries`: `bt.2020`, `bt.709`, `display-p3`…). */
+    val primaries: String? = null,
+    /** The colour matrix as mpv names it (`video-params/colormatrix`: `bt.2020-ncl`, `bt.709`, `dolbyvision`…). */
+    val colorMatrix: String? = null,
 ) {
     /** The picture as it shows, [rotation] counted, is taller than wide ([isTall]). */
     val tall: Boolean get() = isTall(width, height, rotation)
 
-    companion object {
+    public companion object {
         /**
          * A [width] × [height] picture shown turned by [rotation] degrees is taller than wide: a phone's player may
          * follow the device for it instead of holding landscape.
          */
-        fun isTall(width: Int, height: Int, rotation: Int): Boolean =
+        public fun isTall(width: Int, height: Int, rotation: Int): Boolean =
             if (rotation % 180 == 90) width > height else height > width
     }
 }
 
 /** The audio being played (mpv `audio-params` and the codec of the selected track). */
-data class AudioInfo(
+public data class AudioInfo(
     val codec: String?,
     val channels: Int?,
     val sampleRate: Int?,
 )
 
 /**
- * The playback info's details beyond the rest of [EngineState], read while the info shows
- * ([PlayerEngine.setStatsWanted]); in mpv's names and units, formatted by the shared code. A null field is one mpv (or
- * the platform) has no value for at the moment: mpv's bitrates, for one, need a few packets after a load or a seek.
+ * The details beyond the rest of [EngineState] that the app shows while it asks for them
+ * ([PlayerEngine.setStatsWanted]); in mpv's names and units. A null field is one mpv (or the platform) has no value
+ * for at the moment: mpv's bitrates, for one, need a few packets after a load or a seek.
  *
  * @param fileName mpv `filename`: the file's name from its path or URL, percent-encoding undone.
  * @param fileFormat mpv `file-format`, the demuxer's name for the container: "mkv", "mov,mp4,m4a,3gp,3g2,mj2", "hls",
@@ -253,8 +397,16 @@ data class AudioInfo(
  * @param cacheBytes `demuxer-cache-state/fw-bytes`: bytes buffered ahead of the position.
  * @param downloadBytesPerSecond mpv `cache-speed`: bytes per second coming in.
  * @param bufferingPercent mpv `cache-buffering-state` (0–100): how much of what playback waits for has arrived.
+ * @param estimatedFps mpv `estimated-vf-fps`: the frame rate the video output gets.
+ * @param aspectName `video-params/aspect-name` ("16:9", "2.39:1"); null where the shape has no common name.
+ * @param avSyncChange mpv `total-avsync-change` in seconds: the A/V sync correction so far.
+ * @param sourceSampleRate / [sourceChannelCount] the audio track's own (`current-tracks/audio/demux-samplerate`,
+ *   `demux-channel-count`): what a passthrough carrier hides.
+ * @param demuxerMaxBytes / [demuxerMaxBackBytes] mpv's forward and back demuxer cache bounds.
+ * @param dolbyVision what decodes a Dolby Vision file, where the engine routes it (Android); null for other files and
+ *   elsewhere.
  */
-data class PlaybackStats(
+public data class PlaybackStats(
     val fileName: String? = null,
     val fileFormat: String? = null,
     val fileSizeBytes: Long? = null,
@@ -282,24 +434,67 @@ data class PlaybackStats(
     val cacheBytes: Long? = null,
     val downloadBytesPerSecond: Long? = null,
     val bufferingPercent: Int? = null,
+    val estimatedFps: Double? = null,
+    val aspectName: String? = null,
+    val avSyncChange: Double? = null,
+    val sourceSampleRate: Int? = null,
+    val sourceChannelCount: Int? = null,
+    val demuxerMaxBytes: Long? = null,
+    val demuxerMaxBackBytes: Long? = null,
+    val dolbyVision: DolbyVisionStats? = null,
 )
 
-/** How the system renders the audio it plays ([PlaybackStats.audioRendering]): Apple's audio session rendering modes. */
-enum class AudioRendering { STEREO, SURROUND, SPATIAL_AUDIO, DOLBY_AUDIO, DOLBY_ATMOS }
+/**
+ * How a Dolby Vision file decodes ([PlaybackStats.dolbyVision]).
+ *
+ * @param sourceProfile the bitstream's Dolby Vision profile (its DOVI record).
+ * @param route the decoder's route ([DolbyVisionRoute]).
+ */
+public data class DolbyVisionStats(
+    val sourceProfile: Int? = null,
+    val route: DolbyVisionRoute? = null,
+)
 
-data class Chapter(val title: String?, val startSeconds: Double)
+/** What decodes a Dolby Vision file on Android's mpv; [id] is mpv-android's `GpuVoPolicy.DvRoute` id. */
+public enum class DolbyVisionRoute(public val id: String) {
+    /** The Dolby Vision MediaCodec decoder takes the stream as it is. */
+    DV_DECODER("dv-decoder"),
+
+    /** Profile 7 converted to 8.1 for a profile 8 Dolby Vision decoder. */
+    DV_DECODER_P81("dv-decoder-p81"),
+
+    /** No Dolby Vision decoder: the base layer decodes on its own. */
+    BASE_LAYER("base-layer"),
+
+    /** Software decode on gpu-next, which applies the RPU itself. */
+    RESHAPED("reshaped"),
+    ;
+
+    public companion object {
+        /** Null for an absent or unknown id. */
+        public fun of(id: String?): DolbyVisionRoute? = entries.firstOrNull { it.id == id }
+    }
+}
+
+/**
+ * How the system renders the audio it plays ([EngineState.audioRendering], [PlaybackStats.audioRendering]): Apple's
+ * audio session rendering modes.
+ */
+public enum class AudioRendering { STEREO, SURROUND, SPATIAL_AUDIO, DOLBY_AUDIO, DOLBY_ATMOS }
+
+public data class Chapter(val title: String?, val startSeconds: Double)
 
 /**
  * Why the engine stopped the file. [kind] (or [httpStatus]) is what the app tells the user; [message] is the engine's
- * own English text (mpv's error string, a log line), for the log, never for the interface.
+ * own English text (mpv's error string, a log line), redacted ([MpvRedactor]), for the log, never for the interface.
  */
-data class EngineError(val message: String, val httpStatus: Int? = null, val kind: EngineErrorKind = EngineErrorKind.OTHER)
+public data class EngineError(val message: String, val httpStatus: Int? = null, val kind: EngineErrorKind = EngineErrorKind.OTHER)
 
 /**
  * What went wrong in the engine, for the app to word. mpv's error codes map to it in [MpvState.errorKind], one rule for
  * every engine.
  */
-enum class EngineErrorKind {
+public enum class EngineErrorKind {
     /** The stream couldn't be opened or read: mpv's "loading failed". */
     OPEN,
 
@@ -312,7 +507,10 @@ enum class EngineErrorKind {
      */
     DECODE,
 
-    /** The device's audio output didn't open: no stream plays better. */
+    /**
+     * The device's audio output didn't open, or stopped taking audio: the device's fault, not the stream's, so no
+     * stream plays better.
+     */
     AUDIO_OUTPUT,
 
     /** Anything else: mpv failing to start, a command it refused. */
@@ -325,7 +523,7 @@ enum class EngineErrorKind {
     CUT_SHORT,
 }
 
-data class EngineState(
+public data class EngineState(
     /**
      * The load ([PlayerEngine.load]'s id) this state is of: everything else in it is that load's file's, or the player's
      * settings. 0 before the first load.
@@ -386,7 +584,7 @@ data class EngineState(
     val muted: Boolean = false,
     val video: VideoInfo? = null,
     /**
-     * How the picture goes out, kept current whether or not the playback info shows: an HDR format while the display
+     * How the picture goes out, kept current whether or not the stats are wanted: an HDR format while the display
      * gets HDR, [DynamicRange.SDR] while it gets SDR (an HDR video then tone-mapped); null until the output is
      * configured, or where neither mpv (`video-target-params/gamma`) nor the platform says.
      */
@@ -412,7 +610,7 @@ data class EngineState(
     val playbackRestarts: Int = 0,
     /** The audio goes to the receiver undecoded (passthrough in effect): the speed can't be nudged without a glitch. */
     val audioPassthrough: Boolean = false,
-    /** The playback info's details while it shows ([PlayerEngine.setStatsWanted]); null otherwise. */
+    /** The stats while they are wanted ([PlayerEngine.setStatsWanted]); null otherwise. */
     val stats: PlaybackStats? = null,
     /**
      * The HTTP error status the engine's HTTP client last logged for the current file's stream ("HTTP error 403
@@ -420,4 +618,19 @@ data class EngineState(
      * stream's. FFmpeg ends a read that failed this way as the file's end, so an [eof] with it is the stream failing.
      */
     val httpErrorStatus: Int? = null,
+    /**
+     * How the system renders the audio now, where the platform says and knows (Apple's audio session on iOS and tvOS
+     * 17.2+, for routes it renders itself); null while unknown, never read as "not Dolby".
+     */
+    val audioRendering: AudioRendering? = null,
+    /**
+     * The current file's stream logged a fault of its transport (FFmpeg's network layer: a connection reset, a read that
+     * ended short of the length, a reconnect), latched from the file's start: the fault behind an early end can be
+     * minutes older than the end, which the read-ahead plays out ([OpenFailureLog.isTransportFault]).
+     */
+    val transportFault: Boolean = false,
+    /** mpv `file-size` of the current file: the bytes the transport holds the stream to; null for a stream without one. */
+    val fileSizeBytes: Long? = null,
+    /** mpv `file-format` of the current file, lavf's demuxer names ("matroska,webm", "hls"); null until it opened. */
+    val fileFormat: String? = null,
 )

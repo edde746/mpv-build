@@ -3,14 +3,14 @@ package com.edde746.mpv.engine
 import kotlin.math.roundToLong
 
 /** What a chapter is, by its title, for skipping ([SkipSegments]). */
-enum class SkipKind { INTRO, RECAP, CREDITS, PREVIEW }
+public enum class SkipKind { INTRO, RECAP, CREDITS, PREVIEW }
 
 /**
  * A part of the video the player offers to skip: from [startSeconds] to [endSeconds].
  * @param toEnd credits that run to the end of the video (only previews follow them): skipping them ends the video,
  *   and with a next episode its prompt starts at [startSeconds].
  */
-data class SkipSegment(val kind: SkipKind, val startSeconds: Double, val endSeconds: Double, val toEnd: Boolean = false) {
+public data class SkipSegment(val kind: SkipKind, val startSeconds: Double, val endSeconds: Double, val toEnd: Boolean = false) {
     val lengthSeconds: Double get() = endSeconds - startSeconds
 }
 
@@ -34,14 +34,14 @@ data class SkipSegment(val kind: SkipKind, val startSeconds: Double, val endSeco
  * - Intros and recaps start in the first third of the video and last at most [MAX_OPENING_SECONDS] (a movie's long
  *   "Opening credits" are the film); credits start in its second half. Anything shorter than [MIN_SECONDS] is ignored.
  */
-object SkipSegments {
+public object SkipSegments {
     /** The cap on a chapter intro: 5–10 minute "Opening credits" in movies are content. */
-    const val MAX_OPENING_SECONDS = 180.0
+    public const val MAX_OPENING_SECONDS: Double = 180.0
 
-    const val MIN_SECONDS = 2.0
+    public const val MIN_SECONDS: Double = 2.0
 
     /** The segments of a video with [chapters] and [durationSeconds], by start; none while the duration is unknown. */
-    fun of(chapters: List<Chapter>, durationSeconds: Double): List<SkipSegment> {
+    public fun of(chapters: List<Chapter>, durationSeconds: Double): List<SkipSegment> {
         if (!(durationSeconds > 0) || chapters.isEmpty()) return emptyList()
         val starts = chapters
             .filter { it.startSeconds.isFinite() && it.startSeconds < durationSeconds }
@@ -113,10 +113,10 @@ object SkipSegments {
     }
 
     /** Where the credits to the end start, if [segments] have them: the next episode's prompt starts there. */
-    fun creditsStart(segments: List<SkipSegment>): Double? = segments.lastOrNull { it.toEnd }?.startSeconds
+    public fun creditsStart(segments: List<SkipSegment>): Double? = segments.lastOrNull { it.toEnd }?.startSeconds
 
     /** The kind a chapter titled [title] is, or null for content (or no title). */
-    fun kindOf(title: String?): SkipKind? {
+    public fun kindOf(title: String?): SkipKind? {
         val name = normalize(title ?: return null)
         if (name.isEmpty()) return null
         TITLES[name]?.let { return it }
