@@ -11,7 +11,8 @@ plugins {
     id("com.vanniktech.maven.publish.base")
 }
 
-description = "mpv-build's Android library: libmpv, FFmpeg and their JNI glue for every Android ABI."
+description = "The native runtime of dev.edde746:mpv-engine-android: libmpv, FFmpeg and their JNI glue for every " +
+    "Android ABI. No public API: apps use mpv-engine-android, and these classes may change in any release."
 
 // Not the dev.edde746 group the publication has: this project resolves dev.edde746:mpv-android, which Gradle would take
 // for this project itself under the same coordinates.

@@ -8,7 +8,7 @@ repository's libmpv, and of the Android library they run on:
 | `mpv-engine-core` | `dev.edde746:mpv-engine-core` | JVM, Android, iOS, tvOS, macOS (arm64 and the simulators) | The engine contract (`PlayerEngine`, `PlayerEngineListener`, `EngineState`), mpv's state machine (`MpvState`, `MpvLifecycle`), the `loadfile` builder (`MpvLoad`), the options every platform sets (`MpvOptions`, `AudioOptions`, `PlaybackOptions`), subtitle style, video layout, skip segments, chapter markers and shader presets |
 | `mpv-engine-desktop` | `dev.edde746:mpv-engine-desktop` | JVM (JDK 25) | The Windows and Linux engine: libmpv over the FFM API (jextract bindings), the Win32 child window and the X11/OpenGL render path under Compose |
 | `mpv-engine-android` | `dev.edde746:mpv-engine-android` | Android (minSdk 26) | The Android engine on the `mpv-android` AAR (`vo=mediacodec` with an OSD surface, `vo=gpu` fallback) |
-| `mpv-android` | `dev.edde746:mpv-android` | Android (minSdk 25) | This repository's `mpv-android` AAR as `artifacts.json` pins it, republished unchanged: libmpv, FFmpeg and their JNI glue for every ABI ([docs/android.md](android.md)) |
+| `mpv-android` | `dev.edde746:mpv-android` | Android (minSdk 25) | The Android engine's native runtime: this repository's `mpv-android` AAR as `artifacts.json` pins it, republished unchanged (libmpv, FFmpeg and their JNI glue for every ABI, [docs/android.md](android.md)). No public API: apps use `mpv-engine-android`, and the AAR's classes (`com.edde746.mpv`) may change in any release |
 
 The package is `dev.edde746.mpv.engine` (`.jvm`, `.android` for the platform
 modules). Every module's version is `mpvEngine.version` in
@@ -190,7 +190,10 @@ player's window.
 `mpv-engine-android` depends on `dev.edde746:mpv-android` at its own version:
 the AAR `artifacts.json` pins at the commit the `kotlin/v<version>` tag names,
 which the release checks against its sha256 and publishes unchanged to Maven
-Central. Nothing beyond `mavenCentral()` and `google()` is needed.
+Central. Nothing beyond `mavenCentral()` and `google()` is needed. It is the
+engine's native runtime and has no public API: the engine depends on it as an
+implementation detail (so an app doesn't compile against it), and its classes
+in `com.edde746.mpv` may change in any release. Apps use `mpv-engine-android`.
 
 An app that also pins `mpv-android` itself through the Ivy route of
 [docs/android.md](android.md) (`edde746:mpv-android:<key>@aar`) gets two
