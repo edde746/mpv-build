@@ -415,8 +415,8 @@ public class MpvPlayerEngine(
     /** `video-params` reported an HDR transfer since the current file started ([GpuVoPolicy.hardwareDroppedHdr]). */
     private var hdrTransferSeen = false
 
-    /** A load waiting for the bound host's first video Surface; executor-confined. */
-    private var pendingLoad: LoadRequest? = null
+    /** A load waiting for the bound host's first video Surface, with its id; executor-confined. */
+    private var pendingLoad: Pair<Long, LoadRequest>? = null
 
     /**
      * The current file decodes on a Dolby Vision decoder ([applyDvRouting]), which hands the video plane a Dolby
@@ -479,19 +479,30 @@ public class MpvPlayerEngine(
     override fun load(request: LoadRequest): Long {
         event("load") { it.onLoad() }
         val id = lifecycle.nextLoadId()
+        decoderHolds.onLoad(id)
         submit("load") {
             publish {
                 load(id)
                 initFailure?.let { fail(it) }
             }
             if (host != null && !onRealSurface()) {
-                pendingLoad = request
+                pendingLoad = id to request
                 return@submit
             }
             pendingLoad = null
-            loadFile(request)
+            loadFile(id, request)
         }
         return id
+    }
+
+    /** Opens load [id]'s file ([openFile]); a decoder hold armed for it is answered when mpv never took the file. */
+    private fun loadFile(id: Long, request: LoadRequest) {
+        var opened = false
+        try {
+            opened = openFile(id, request)
+        } finally {
+            if (!opened) decoderHolds.onLoadRefused(id)
+        }
     }
 
     /**
@@ -500,10 +511,10 @@ public class MpvPlayerEngine(
      * them. A `content://` document opens as a descriptor mpv takes over (`fdclose://`): mpv can't open the URI. A value
      * ([MpvLoad.refusalFailsLoad]), header list or loadfile mpv refuses, or a document that doesn't open, refuses the
      * load: it fails with the reason, then the file mpv plays on is current again ([MpvLifecycle.keepOutgoing]). A
-     * refused playback default is only logged.
+     * refused playback default is only logged. True once mpv took the file.
      */
-    private fun loadFile(request: LoadRequest) {
-        val p = player ?: return
+    private fun openFile(id: Long, request: LoadRequest): Boolean {
+        val p = player ?: return false
         val fd = if (request.url.startsWith(CONTENT_SCHEME)) {
             try {
                 contentFds.open(request.url)
@@ -511,7 +522,7 @@ public class MpvPlayerEngine(
                 log.w(TAG, e) { "Opening ${request.url} failed" }
                 publish { fail(EngineError(log.redact("The file can't be opened: ${e.message}"), kind = EngineErrorKind.OPEN)) }
                 publish { keepOutgoing() }
-                return
+                return false
             }
         } else {
             null
@@ -529,6 +540,7 @@ public class MpvPlayerEngine(
             for ((name, value) in fileProperties) {
                 if (MpvLoad.refusalFailsLoad(name)) p.setAppProperty(name, value) else mpvCall(name) { it.setAppProperty(name, value) }
             }
+            decoderHolds.onLoadfile(id)
             p.command("loadfile", if (fd != null) "fdclose://$fd" else request.url, "replace")
         } catch (e: Exception) {
             // mpv never took the descriptor.
@@ -536,10 +548,11 @@ public class MpvPlayerEngine(
             // mpv-build's MpvException carries no error code to tell the kind by.
             publish { fail(EngineError(log.redact(e.message ?: "loadfile failed"))) }
             publish { keepOutgoing() }
-            return
+            return false
         }
         liveFile = request.live
         event("loadfile") { it.onLoadfile() }
+        return true
     }
 
     /**
@@ -654,11 +667,13 @@ public class MpvPlayerEngine(
     }
 
     /**
-     * Holds the video decoder of the next file [load] opens at `on_preloaded`, once the demuxer has read the file and
-     * before any decoder exists, so the display can switch for it first ([DecoderHold]): a decoder made before an HDMI
-     * mode switch can stay bound to the old mode. Any thread; arm it right before the load. The hold answers the
-     * file's video as its container declares it (`demux-fps`, its size), or null when nothing was held; the decoder
-     * opens on [DecoderHold.release], at the latest [DECODER_HOLD_TIMEOUT_MS] later.
+     * Holds the video decoder of the file the next [load] opens at `on_preloaded`, once the demuxer has read the file
+     * and before any decoder exists, so the display can switch for it first ([DecoderHold]): a decoder made before an
+     * HDMI mode switch can stay bound to the old mode. Any thread; arm it right before the load: the hold is that
+     * load's. The hold answers the file's video as its container declares it (`demux-fps`, its size), or null when
+     * nothing was held: the load failed before mpv opened the file, the file failed before the hook, a newer hold or
+     * load came first, or the engine was released. The decoder opens on [DecoderHold.release], at the latest
+     * [DECODER_HOLD_TIMEOUT_MS] later.
      */
     public fun holdDecoder(): DecoderHold {
         val token = decoderHoldTokens.incrementAndGet()
@@ -1212,9 +1227,9 @@ public class MpvPlayerEngine(
     }
 
     private fun runPendingLoad() {
-        val request = pendingLoad ?: return
+        val (id, request) = pendingLoad ?: return
         pendingLoad = null
-        loadFile(request)
+        loadFile(id, request)
     }
 
     private fun handOff(reason: String) {

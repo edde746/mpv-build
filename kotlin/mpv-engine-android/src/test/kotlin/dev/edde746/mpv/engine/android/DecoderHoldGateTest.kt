@@ -15,7 +15,14 @@ import kotlin.test.assertTrue
 class DecoderHoldGateTest {
     private val answers = mutableListOf<Pair<Long, VideoInfo?>>()
 
-    private fun DecoderHoldGate.armRecording(token: Long) = arm(token) { answers += token to it }
+    /** Arms [token] for load [token], whose loadfile went to mpv. */
+    private fun DecoderHoldGate.armRecording(token: Long) {
+        armOnly(token)
+        onLoad(token)
+        onLoadfile(token)
+    }
+
+    private fun DecoderHoldGate.armOnly(token: Long) = arm(token) { answers += token to it }
 
     private val video = VideoInfo(3840, 2160, null, 23.976, DynamicRange.SDR)
 
@@ -61,6 +68,68 @@ class DecoderHoldGateTest {
         // The armed file failed before its hook.
         gate.onFileEnded()
         assertEquals(listOf<Pair<Long, VideoInfo?>>(1L to null), answers)
+        assertNull(gate.take())
+    }
+
+    @Test
+    fun aLoadFailingBeforeMpvTookItsFileAnswersItsArm() {
+        val gate = DecoderHoldGate()
+        gate.armOnly(1)
+        gate.onLoad(10)
+        // Another load's failure is not this one's.
+        gate.onLoadRefused(9)
+        assertTrue(answers.isEmpty())
+        // A document that didn't open, or an option mpv refused: no loadfile went.
+        gate.onLoadRefused(10)
+        assertEquals(listOf<Pair<Long, VideoInfo?>>(1L to null), answers)
+        assertNull(gate.take())
+    }
+
+    @Test
+    fun aLoadfileMpvRefusedAnswersItsArm() {
+        val gate = DecoderHoldGate()
+        gate.armOnly(1)
+        gate.onLoad(10)
+        gate.onLoadfile(10)
+        gate.onLoadRefused(10)
+        assertEquals(listOf<Pair<Long, VideoInfo?>>(1L to null), answers)
+        assertNull(gate.take())
+    }
+
+    @Test
+    fun aLaterLoadNeverTakesAnEarlierLoadsArm() {
+        val gate = DecoderHoldGate()
+        gate.armOnly(1)
+        gate.onLoad(10)
+        // Load 10 waits (for the host's Surface) and load 11, armed for by nobody, replaces it.
+        gate.onLoad(11)
+        assertEquals(listOf<Pair<Long, VideoInfo?>>(1L to null), answers)
+        gate.onLoadfile(11)
+        gate.onFileStarted()
+        assertNull(gate.take())
+    }
+
+    @Test
+    fun theHookOfAFileBeforeTheLoadfileLeavesTheArmToItsLoad() {
+        val gate = DecoderHoldGate()
+        gate.armOnly(1)
+        gate.onLoad(10)
+        // The playing file's playlist opens its next entry before load 10's loadfile runs.
+        gate.onFileStarted()
+        assertNull(gate.take())
+        gate.onFileEnded()
+        assertTrue(answers.isEmpty())
+
+        gate.onLoadfile(10)
+        gate.onFileStarted()
+        assertEquals(1L, gate.take()!!.token)
+    }
+
+    @Test
+    fun anArmNoLoadOwnsIsNeverTaken() {
+        val gate = DecoderHoldGate()
+        gate.armOnly(1)
+        gate.onFileStarted()
         assertNull(gate.take())
     }
 

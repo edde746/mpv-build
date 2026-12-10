@@ -11,10 +11,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  * mode: a Fire TV Stick 4K's Dolby Vision decoder ran through a 59.94 → 23.976 Hz switch and the TV, still in Dolby
  * Vision mode, showed the picture green and purple.
  *
- * The output arms a hold with its own token before the open ([arm]). The file's `on_preloaded` takes it ([take]),
- * answers the arm with the file's declared video and waits until that token is [release]d. An arm never outlives its
- * open: a newer arm supersedes it, its file ending before the hook cancels it, a release before the hook cancels it,
- * and [close] answers everything. Each arm is answered exactly once. Any thread.
+ * The output arms a hold with its own token before the load ([arm]); the load made next owns it ([onLoad]) and gives it
+ * to mpv with its loadfile ([onLoadfile]). Only then may its file's `on_preloaded` take it ([take]), answer the arm with
+ * the file's declared video and wait until that token is [release]d. An arm never outlives its load: a newer arm or a
+ * newer load supersedes it, its load failing before mpv opened the file cancels it ([onLoadRefused]), its file ending
+ * before the hook cancels it, a release before the hook cancels it, and [close] answers everything. Each arm is
+ * answered exactly once. Any thread.
  */
 internal class DecoderHoldGate {
     class Hold(val token: Long, private val onVideo: (VideoInfo?) -> Unit) {
@@ -23,7 +25,13 @@ internal class DecoderHoldGate {
         /** Completes once the output released the hold (or the engine closed). */
         val released = CompletableDeferred<Unit>()
 
-        /** mpv started a file after this arm: the arm belongs to that file. */
+        /** The load this arm belongs to; null until one is made. Under the gate's lock. */
+        var loadId: Long? = null
+
+        /** Its load's loadfile went to mpv: the next file mpv starts is this arm's. Under the gate's lock. */
+        var opening = false
+
+        /** mpv started a file after this arm's loadfile: the arm belongs to that file. Under the gate's lock. */
         var fileStarted = false
 
         /** Delivers the held file's declared video, or null when nothing is held. */
@@ -37,16 +45,46 @@ internal class DecoderHoldGate {
     private var active: Hold? = null
     private var closed = false
 
-    /** Arms a hold for the next file's `on_preloaded`; one still armed is answered with nothing. */
+    /** Arms a hold for the next load's file; one still armed is answered with nothing. */
     fun arm(token: Long, onVideo: (VideoInfo?) -> Unit) {
         val hold = Hold(token, onVideo)
         val unanswered = synchronized(lock) { if (closed) hold else armed.also { armed = hold } }
         unanswered?.answer(null)
     }
 
-    /** mpv started a file: an arm made before it now belongs to it. */
+    /**
+     * The engine took load [id]: an arm no load owns yet is now that load's; one an earlier load owns is answered with
+     * nothing, as this load replaces that load's file.
+     */
+    fun onLoad(id: Long) {
+        val superseded = synchronized(lock) {
+            val hold = armed ?: return
+            when (hold.loadId) {
+                null -> {
+                    hold.loadId = id
+                    null
+                }
+                id -> null
+                else -> hold.also { armed = null }
+            }
+        }
+        superseded?.answer(null)
+    }
+
+    /** Load [id]'s loadfile goes to mpv now: its arm waits for the file mpv starts next. */
+    fun onLoadfile(id: Long) {
+        synchronized(lock) { armed?.takeIf { it.loadId == id }?.opening = true }
+    }
+
+    /** Load [id] failed before mpv took its file (a document that didn't open, an option or loadfile mpv refused). */
+    fun onLoadRefused(id: Long) {
+        val refused = synchronized(lock) { armed?.takeIf { it.loadId == id }?.also { armed = null } }
+        refused?.answer(null)
+    }
+
+    /** mpv started a file: an arm whose loadfile went before it now belongs to it. */
     fun onFileStarted() {
-        synchronized(lock) { armed?.fileStarted = true }
+        synchronized(lock) { armed?.takeIf { it.opening }?.fileStarted = true }
     }
 
     /**
@@ -58,9 +96,9 @@ internal class DecoderHoldGate {
         cancelled?.answer(null)
     }
 
-    /** The armed hold, now holding the hook; null when nothing is armed. */
+    /** The armed hold whose loadfile went to mpv, now holding the hook; null when there is none. */
     fun take(): Hold? = synchronized(lock) {
-        armed?.also {
+        armed?.takeIf { it.opening }?.also {
             armed = null
             active = it
         }

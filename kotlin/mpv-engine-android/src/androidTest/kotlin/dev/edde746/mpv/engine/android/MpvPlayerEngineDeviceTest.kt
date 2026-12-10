@@ -31,6 +31,9 @@ import dev.edde746.mpv.engine.PlayerEngineListener
 import dev.edde746.mpv.engine.ServerStream
 import dev.edde746.mpv.engine.SubtitleStyle
 import dev.edde746.mpv.engine.TrackKind
+import dev.edde746.mpv.engine.VideoInfo
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -46,6 +49,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
 
@@ -278,6 +282,33 @@ class MpvPlayerEngineDeviceTest {
         } finally {
             broken.release()
         }
+    }
+
+    /**
+     * A decoder hold armed for a load that fails before mpv opens its file (an mpv that didn't start, a document that
+     * doesn't open, a file option mpv refuses) is answered with nothing at once, and the next load's hold is its own.
+     */
+    @Test
+    fun aDecoderHoldIsAnsweredWhenItsLoadFailsBeforeMpvOpensTheFile() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val broken = MpvPlayerEngine(context, AndroidEngineOptions { extraOptions = mapOf("ao" to "null", "no-such-option" to "yes") })
+        try {
+            assertNull(heldVideo(broken, LoadRequest(url = url, options = OPTIONS)), "an mpv that didn't start")
+        } finally {
+            broken.release()
+        }
+        val missing = "content://${context.packageName}.missing/${Int.MAX_VALUE}"
+        assertNull(heldVideo(engine, LoadRequest(url = missing, options = OPTIONS)), "a document that doesn't open")
+        assertNull(heldVideo(engine, LoadRequest(url = url, options = OPTIONS.copy(demuxerMaxBytes = -1))), "a file option mpv refuses")
+
+        val hold = engine.holdDecoder()
+        engine.load(LoadRequest(url = url, options = OPTIONS))
+        val video = try {
+            runBlocking { withTimeout(20_000) { hold.video() } }
+        } finally {
+            hold.release()
+        }
+        assertEquals(1920 to 1080, video?.width to video?.height, "the next load's own hold")
     }
 
     /**
@@ -717,6 +748,17 @@ class MpvPlayerEngineDeviceTest {
             p = engine.properties(read)
         }
         return p
+    }
+
+    /** Arms a decoder hold on [target], makes [request] and waits for the hold's answer. */
+    private fun heldVideo(target: MpvPlayerEngine, request: LoadRequest): VideoInfo? {
+        val hold = target.holdDecoder()
+        target.load(request)
+        return try {
+            runBlocking { withTimeout(10_000) { hold.video() } }
+        } finally {
+            hold.release()
+        }
     }
 
     private fun awaitError(error: AtomicReference<EngineError?>): EngineError {
