@@ -17,6 +17,44 @@ of everything built here, ship as the `_MPVKit` target's resources
 `MPVKit__MPVKit.bundle/licenses/`; see
 [Licence texts](../README.md#licence-texts).
 
+## The MpvEngine product
+
+`MpvEngine` (`Sources/MpvEngine/`) is a Swift engine over the package's
+libmpv, for iOS, tvOS and macOS. It holds no player logic: a player decides
+what to set, observe and show, and builds on these pieces.
+
+- `MpvEngine`: one libmpv handle. `start(_:)` creates it from an
+  `MpvConfiguration` (the options in order, `wid`, the TLS roots file FFmpeg
+  trusts, a config directory, the observed properties); the first libmpv call
+  that fails ends the handle and is thrown as an `MpvError`. Commands,
+  property writes and reads use libmpv's async API, each with an optional
+  completion. Events (`MpvEvent`: property changes as `MpvValue`, file
+  start, load, restart and end, log lines, a failed request without a
+  completion, and `drained` after each batch) arrive in `onEvent`.
+  `destroy()` ends the handle.
+- Threading: the engine is confined to its serial `queue`; every call is made
+  there and every event and completion runs there. Nothing blocks on libmpv,
+  as vo_avfoundation `dispatch_sync`s layer work to the main thread.
+- `MpvAppleOutput`: vo_avfoundation's and the audio outputs' options for each
+  platform, the `ao` list, and the formats passthrough names in `audio-spdif`.
+- `MpvConfiguration.fallbackFontDirectory(font:in:)`: a config directory whose
+  `subfont.ttf` links to a font, libass's last resort where FreeType can't read
+  the system's CJK fallback.
+- `AVSampleBufferDisplayLayer` (vo_avfoundation's `wid`): `place(in:scale:)`,
+  `show(gravity:zoom:stretchX:stretchY:logger:clip:)` (fit, stretch and zoom
+  by the layer's transform, which keeps HDR and Dolby Vision) and
+  `showExtendedDynamicRange(_:logger:)`.
+- `MpvDisplayFormat`: what the display should be set up for while a video
+  plays, with the Dolby Vision profile the decoder outputs (profile 7 becomes
+  8.1), and `formatDescription(range:)` for tvOS's `AVDisplayCriteria`.
+
+`swift test` covers what runs without a video: value conversion, option
+building, the font directory, the display format and its Dolby Vision record,
+and a real handle with `vo=null` and `ao=null` (start, a failing option,
+property writes, reads and observation, command failures, the end). What
+needs a picture (the display layer, EDR, the display mode switch, playback
+through vo_avfoundation) runs only in an app, on a device or a simulator.
+
 ## Testing a local build in the Demo apps
 
 The Demo projects (`Demo/Demo.xcworkspace`) reference this package by local
