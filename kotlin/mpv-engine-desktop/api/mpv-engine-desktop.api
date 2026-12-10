@@ -87,7 +87,7 @@ public final class dev/edde746/mpv/engine/jvm/MpvPlayerEngine : dev/edde746/mpv/
 	public fun <init> (Ldev/edde746/mpv/engine/jvm/MpvEngineOptions;)V
 	public synthetic fun <init> (Ldev/edde746/mpv/engine/jvm/MpvEngineOptions;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public fun addSubtitle (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
-	public final fun awaitReleased-LRDsOJo (J)Z
+	public final fun awaitReleased-LRDsOJo (J)Ldev/edde746/mpv/engine/jvm/ReleaseOutcome;
 	public final fun getCurrentState ()Ldev/edde746/mpv/engine/EngineState;
 	public fun getFeatures ()Ldev/edde746/mpv/engine/EngineFeatures;
 	public final fun getHardwareDecoder ()Ldev/edde746/mpv/engine/HardwareDecoder;
@@ -130,6 +130,15 @@ public final class dev/edde746/mpv/engine/jvm/MpvPlayerEngine : dev/edde746/mpv/
 
 public final class dev/edde746/mpv/engine/jvm/MpvVideoSurfaceKt {
 	public static final fun MpvVideoSurface (Ldev/edde746/mpv/engine/jvm/MpvPlayerEngine;Ljava/awt/Window;Landroidx/compose/ui/Modifier;Landroidx/compose/runtime/Composer;II)V
+}
+
+public final class dev/edde746/mpv/engine/jvm/ReleaseOutcome : java/lang/Enum {
+	public static final field ABANDONED Ldev/edde746/mpv/engine/jvm/ReleaseOutcome;
+	public static final field PENDING Ldev/edde746/mpv/engine/jvm/ReleaseOutcome;
+	public static final field RELEASED Ldev/edde746/mpv/engine/jvm/ReleaseOutcome;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Ldev/edde746/mpv/engine/jvm/ReleaseOutcome;
+	public static fun values ()[Ldev/edde746/mpv/engine/jvm/ReleaseOutcome;
 }
 
 public final class dev/edde746/mpv/engine/jvm/SubtitleFontFiles {

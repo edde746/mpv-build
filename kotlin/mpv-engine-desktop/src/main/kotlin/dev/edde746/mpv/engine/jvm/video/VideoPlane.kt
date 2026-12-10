@@ -36,7 +36,6 @@ import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
 /**
@@ -49,7 +48,7 @@ import kotlin.concurrent.withLock
  * Threads: [create] and the geometry calls ([setRect], [setVisible], [parentFrame]) run on the UI thread; everything
  * else (the plane's private event queue, EGL, mpv's render API, the colour management) on the plane's own [PlaneLoop].
  * Every request that changes the plane surface's committed state holds [surfaceLock], so a UI-side geometry change never
- * lands between a frame request and the commit of the frame it paces.
+ * lands between a frame request and the commit of the frame it paces. [destroy] never takes it ([PlaneGuard]).
  *
  * Presentation is paced by the surface's own frame callbacks ([WaylandFrames]) with a swap interval of 0: a frame is
  * presented only when mpv has a new one (or the plane owes a redraw: a new size, shown again, a colour change), and the
@@ -126,8 +125,9 @@ internal class VideoPlane private constructor(
         private set
 
     private val loop = PlaneLoop("video-plane", log, ::turn, ::waitForEvents) { Posix.signal(wakeFd) }
-    private val surfaceLock = ReentrantLock()
-    @Volatile private var destroyed = false
+    private val guard = PlaneGuard(loop)
+    private val surfaceLock = guard.lock
+    private val destroyed get() = guard.destroyed
 
     // Geometry (under surfaceLock): logical units in the window's surface, the buffer in physical pixels at the window's
     // scale or the output's own (bufferScale).
@@ -468,13 +468,10 @@ internal class VideoPlane private constructor(
 
     /**
      * Destroys the plane: every Wayland and EGL object, then the thread. False when the thread didn't finish within 5 s
-     * (stuck in a driver call): then nothing it might still touch is freed, mpv's core included.
+     * (stuck in a driver call, eglSwapBuffers under [surfaceLock] included): then nothing it might still touch is freed,
+     * mpv's core included. Never waits on [surfaceLock].
      */
-    fun destroy(): Boolean {
-        surfaceLock.withLock { destroyed = true }
-        loop.post(::destroyOnLoop)
-        return loop.shutdownAndJoin(SHUTDOWN_TIMEOUT_MS)
-    }
+    fun destroy(): Boolean = guard.destroy(::destroyOnLoop, SHUTDOWN_TIMEOUT_MS)
 
     /** The plane's state for diagnostics and test reports. */
     fun stats(): Map<String, Any?> {
@@ -540,6 +537,7 @@ internal class VideoPlane private constructor(
     }
 
     private fun destroyOnLoop() {
+        // Its surfaceLock waits out a geometry call already in it; every later one sees destroyed.
         detachOnLoop()
         Egl.releaseCurrent(eglDisplay)
         if (eglSurface.address() != 0L) Egl.destroySurface(eglDisplay, eglSurface)

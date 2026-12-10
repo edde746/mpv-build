@@ -104,9 +104,7 @@ internal class WaylandVideoHost(private val log: EngineLog) : VideoHost {
     }
 
     /** With a bound core the plane goes in [awaitUnbound], after the render context; without one, here. */
-    override fun close() {
-        if (!bound) destroyPlane()
-    }
+    override fun close(): Boolean = bound || destroyPlane()
 
     private fun destroyPlane(): Boolean {
         val p = plane ?: return true

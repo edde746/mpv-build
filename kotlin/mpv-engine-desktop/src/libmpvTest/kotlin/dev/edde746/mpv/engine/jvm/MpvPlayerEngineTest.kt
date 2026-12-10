@@ -654,10 +654,33 @@ class MpvPlayerEngineTest {
     }
 
     /**
-     * `vo=null` needs no window: nothing to attach or let go of. [failure] fails mpv's start (the host's options),
-     * [bindError] the video output as it binds; [onVideoReady] is the engine's, once bound.
+     * A release ends released only once mpv's core is destroyed: a video output that never lets go of the core leaves
+     * the release abandoned (the core alive), never released, so the app keeps the window.
      */
-    private class WindowlessHost(private val failure: String? = null, private val bindError: String? = null) : VideoHost {
+    @Test
+    fun aReleaseIsReleasedOnlyOnceTheVideoOutputLetGoOfTheCore() {
+        val stuck = MpvPlayerEngine(WINDOWLESS, WindowlessHost(unbinds = false))
+        stuck.startWithoutWindow()
+        engine.startWithoutWindow()
+        assertNotNull(stuck.properties(listOf("pause"))["pause"], "a core is running")
+        assertNotNull(engine.properties(listOf("pause"))["pause"], "a core is running")
+        assertEquals(ReleaseOutcome.PENDING, engine.awaitReleased(0.seconds), "before release")
+        stuck.release()
+        engine.release()
+        assertEquals(ReleaseOutcome.ABANDONED, stuck.awaitReleased(10.seconds))
+        assertEquals(ReleaseOutcome.RELEASED, engine.awaitReleased(10.seconds))
+    }
+
+    /**
+     * `vo=null` needs no window: nothing to attach or let go of. [failure] fails mpv's start (the host's options),
+     * [bindError] the video output as it binds; [onVideoReady] is the engine's, once bound. [unbinds] false: a host
+     * that never lets go of the core (stuck in a driver call).
+     */
+    private class WindowlessHost(
+        private val failure: String? = null,
+        private val bindError: String? = null,
+        private val unbinds: Boolean = true,
+    ) : VideoHost {
         override val hardwareDecoder = HardwareDecoder.LINUX
         @Volatile var onVideoReady: ((String?) -> Unit)? = null
 
@@ -678,9 +701,9 @@ class MpvPlayerEngineTest {
 
         override fun unbind(core: MpvCore) = Unit
 
-        override fun awaitUnbound(): Boolean = true
+        override fun awaitUnbound(): Boolean = unbinds
 
-        override fun close() = Unit
+        override fun close() = true
 
         @Composable
         override fun Content(modifier: Modifier) = Unit

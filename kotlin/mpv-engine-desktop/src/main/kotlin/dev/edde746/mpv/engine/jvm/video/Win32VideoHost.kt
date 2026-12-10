@@ -44,6 +44,8 @@ internal class Win32VideoHost(private val windowClass: String, private val log: 
     /** Guarded by [Companion]: this host counts in [exemptHosts]; [destroyed] once its child is gone or going. */
     private var exempting = false
     private var destroyed = false
+    /** The pump thread didn't end ([destroyChild]): its child window is left over the canvas for good. Mpv's thread. */
+    private var childLeft = false
     private val fitOnResize = object : ComponentAdapter() {
         override fun componentResized(e: ComponentEvent) = fit()
     }
@@ -130,28 +132,33 @@ internal class Win32VideoHost(private val windowClass: String, private val log: 
     override fun bind(core: MpvCore, onVideoReady: (error: String?) -> Unit) = onVideoReady(null)
 
     /** Dispose order: the event loop has stopped; destroy the host window, then mpv terminates. */
-    override fun unbind(core: MpvCore) = destroyChild()
+    override fun unbind(core: MpvCore) {
+        destroyChild()
+    }
 
     /** mpv renders into the child window on its own thread: nothing of the core is left here once [unbind] returns. */
     override fun awaitUnbound() = true
 
-    override fun close() = destroyChild()
+    override fun close(): Boolean = destroyChild()
 
-    private fun destroyChild() {
+    /** True once the child window and its pump thread are gone; false when the thread didn't end, now or before. */
+    private fun destroyChild(): Boolean {
         canvas?.removeComponentListener(fitOnResize)
         synchronized(Companion) { destroyed = true }
-        val thread = pump ?: return
+        val thread = pump ?: return !childLeft
         // A close right after attach can come before the pump thread has its child, or before [hwnd] is set from it:
         // wait for the creation itself, then post DESTROY whenever a child exists, so the pump always gets to end.
         val child = runCatching { created?.get(3, TimeUnit.SECONDS) }.getOrNull()
         if (child == null) log.e(TAG) { "video host window creation didn't finish within 3 s: the child may outlive its player" }
         else if (child != 0L && !Win32.postThreadMessage(pumpThreadId, DESTROY)) log.e(TAG) { "could not post DESTROY to the video host thread" }
         thread.join(3000)
-        if (thread.isAlive) log.e(TAG) { "video host thread didn't end within 3 s: its child window is left over the canvas" }
+        childLeft = thread.isAlive
+        if (childLeft) log.e(TAG) { "video host thread didn't end within 3 s: its child window is left over the canvas" }
         created = null
         hwnd = 0L
         pump = null
         releaseExemption()
+        return !childLeft
     }
 
     /** Counts this host among those keeping the process exempt from power throttling; the first one asks Windows. */

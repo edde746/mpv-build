@@ -67,7 +67,7 @@ import kotlin.time.Duration.Companion.seconds
  * [release] stops the thread and the file, lets the video host go, and runs `mpv_terminate_destroy` on a throwaway
  * thread holding nothing but the handle, since it can block on network teardown (stop the event loop, drop the video
  * host, terminate); that thread first waits for the host to let go of the core, and leaves the core alive when it never
- * may be destroyed.
+ * may be destroyed. [awaitReleased] tells which happened ([ReleaseOutcome]), and so whether the window may go.
  *
  * The JVM must let the library call native code: an engine fails as it is made unless the JVM was started with
  * `--enable-native-access` for it (`ALL-UNNAMED` on the class path).
@@ -89,6 +89,7 @@ public class MpvPlayerEngine internal constructor(
     private val commands = LinkedBlockingQueue<Command>()
     private val coreLock = Any()
     private val terminated = CountDownLatch(1)
+    @Volatile private var releaseOutcome = ReleaseOutcome.PENDING
 
     @Volatile private var listener: PlayerEngineListener? = null
     @Volatile private var released = false
@@ -539,11 +540,15 @@ public class MpvPlayerEngine internal constructor(
     }
 
     /**
-     * Waits until [release] has finished (mpv_terminate_destroy returned, or the core was left alive); false on timeout.
-     * An app disposes the player's window only after this: the video output lets go of the window and of mpv's core
-     * until then.
+     * Waits at most [timeout] for [release] to finish, and says how it ended: [ReleaseOutcome.PENDING] while it hasn't.
+     * The video output holds the player's window until then, so an app disposes that window only on
+     * [ReleaseOutcome.RELEASED]; on [ReleaseOutcome.ABANDONED] a native call never returned, the video output is left
+     * on the window, and the app keeps the window (hidden) or leaks it deliberately, and logs it.
      */
-    public fun awaitReleased(timeout: Duration): Boolean = terminated.await(timeout.inWholeMilliseconds, TimeUnit.MILLISECONDS)
+    public fun awaitReleased(timeout: Duration): ReleaseOutcome {
+        terminated.await(timeout.inWholeMilliseconds, TimeUnit.MILLISECONDS)
+        return releaseOutcome
+    }
 
     /** The system woke from sleep: the audio output is reloaded, twice ([AudioRecovery]). Any thread. */
     public fun onSystemResume() {
@@ -885,22 +890,32 @@ public class MpvPlayerEngine internal constructor(
         val c = core
         synchronized(coreLock) { core = null }
         if (c == null) {
-            host.close()
-            terminated.countDown()
+            finishRelease(host.close())
             return
         }
         // Nothing plays on while the host lets go, however long that takes (a Linux window that doesn't draw).
         logIfFailed("stop", c.command("stop"))
         host.unbind(c)
-        host.close()
+        val closed = host.close()
         Thread({
+            var destroyed = false
             try {
                 // Never under a render context still on the core: libmpv needs it freed first.
-                if (host.awaitUnbound()) c.terminateDestroy()
+                if (host.awaitUnbound()) {
+                    c.terminateDestroy()
+                    destroyed = closed
+                }
             } finally {
-                terminated.countDown()
+                finishRelease(destroyed)
             }
         }, "mpv-terminate").apply { isDaemon = true; start() }
+    }
+
+    /** Ends [release] ([awaitReleased]): [released], or abandoned with something native left alive on the window. */
+    private fun finishRelease(released: Boolean) {
+        if (!released) log.e(TAG) { "release: the video output was left alive in a native call; the window must outlive it" }
+        releaseOutcome = if (released) ReleaseOutcome.RELEASED else ReleaseOutcome.ABANDONED
+        terminated.countDown()
     }
 
     /**

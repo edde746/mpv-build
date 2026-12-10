@@ -59,8 +59,11 @@ internal interface VideoHost {
      */
     fun awaitUnbound(): Boolean
 
-    /** Frees UI-side resources; the host is unusable afterwards. */
-    fun close()
+    /**
+     * Frees UI-side resources; the host is unusable afterwards. False when some were left alive, still on the window
+     * (a thread stuck in a native call): the window must then outlive them.
+     */
+    fun close(): Boolean
 
     /** The Compose element standing for the video: transparent where the video shows through it. */
     @Composable
@@ -127,7 +130,7 @@ internal class UnsupportedVideoHost(private val reason: String) : VideoHost {
 
     override fun awaitUnbound() = true
 
-    override fun close() = Unit
+    override fun close() = true
 
     @Composable
     override fun Content(modifier: Modifier) = Box(modifier.drawBehind { drawRect(Color.Black) })

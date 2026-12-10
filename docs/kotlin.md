@@ -141,9 +141,10 @@ color-management-v1).
   `WAYLAND_DISPLAY`, it does nothing.
 - **Window:** while `WaylandSession.active`, the app's window is a
   `WaylandWindow` (a `JFrame` holding a `ComposePanel`; `setContent { … }`),
-  the window `MpvVideoSurface(engine, window)` is given. Dispose it only after
-  the engine let go (`release()`, then `awaitReleased`), since the video plane
-  lives under its surface. Its title bar takes the app's theme with
+  the window `MpvVideoSurface(engine, window)` is given. Dispose it only once
+  the engine let go (`release()`, then `awaitReleased` answering `RELEASED`;
+  see Releasing), since the video plane lives under its surface. Its title bar
+  takes the app's theme with
   `WaylandSession.useChrome(dark)` where KWin offers its decoration palette
   (kmp-kit's `DesktopWindow.useChrome` covers Windows and X11).
 - **System:** a compositor with `wl_subcompositor` and `wp_viewporter`, and EGL
@@ -183,8 +184,16 @@ user's mpv.conf (`userConfig`) wins over both.
 
 #### Releasing
 
-`engine.release()`, then `engine.awaitReleased(timeout)` before disposing the
-player's window.
+`engine.release()`, then `engine.awaitReleased(timeout)`, which says how the
+release ended (`ReleaseOutcome`):
+
+- `RELEASED`: mpv's core is destroyed and the video output let go of the
+  window. Dispose the window now.
+- `ABANDONED`: a native call (a video driver's, typically) never returned, so
+  the video output, and maybe mpv's core, are left alive on the window. Never
+  dispose it: hide it and keep it, or leak it deliberately, and log it.
+- `PENDING`: not finished within `timeout` (mpv's own teardown can wait on the
+  network). Wait again, or keep the window as for `ABANDONED`.
 
 #### Changes from the engine's earlier, app-internal form
 
@@ -193,6 +202,8 @@ player's window.
   `dev.edde746.mpv.dir` and `dev.edde746.mpv.preload`; the library no longer
   reads the `MPV_DIR` environment variable (this build's own `libmpvTest` task
   still takes `-Pmpv.dir` or `MPV_DIR`).
+- `awaitReleased` answers a `ReleaseOutcome` instead of a `Boolean`: `true`
+  meant only that the release ended, not that the window could go.
 
 ### Android natives
 
