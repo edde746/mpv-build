@@ -24,9 +24,10 @@ jobs:
         run: python3 scripts/patches.py check
 
       # test_audiotrack_truehd.sh encodes its TrueHD fixtures with the host
-      # ffmpeg's truehd encoder and spdif muxer.
-      - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      # ffmpeg's truehd encoder and spdif muxer; test_tls_numeric_host.sh
+      # builds FFmpeg's OpenSSL backend against libssl-dev.
+      - name: Install ffmpeg and OpenSSL's headers
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg libssl-dev
 
       - name: Test patch framework
         run: bash scripts/test_patches.sh
@@ -163,6 +164,7 @@ jobs:
                 subprocess.run(['bash', 'scripts/test_spdif_truehd_branch.sh', str(dest)], check=True)
                 subprocess.run(['bash', 'scripts/test_tcp_family_lookup.sh', str(dest)], check=True)
                 subprocess.run(['bash', 'scripts/test_http_persistent.sh', str(dest)], check=True)
+                subprocess.run(['bash', 'scripts/test_tls_numeric_host.sh', str(dest)], check=True)
 
           if checked == 0:
             raise SystemExit('no (component, group) series resolved; expected at least mpv/apple')

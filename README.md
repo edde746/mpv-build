@@ -289,6 +289,7 @@ header says what it covers. "PR" is `ci.yml`, "main" is `publish.yml`.
 | `test_player_video_restart.sh` | restored video syncs to already-running audio (patch 0210) | PR |
 | `test_spdif_truehd_branch.sh` | TrueHD units keep their IEC 61937 carrier offsets across seamless-branch timing jumps (patch 0039) | PR, main |
 | `test_tcp_family_lookup.sh` | per-family hostname lookup and connection race (patch 0029) | PR, main |
+| `test_tls_numeric_host.sh` | with `tls_verify`, an IPv4 or IPv6 literal host takes only a certificate for that address, a name only one for that name, `verifyhost` overrides either, and nothing changes with verification off (FFmpeg patch 0044; builds a minimal host FFmpeg with OpenSSL) | PR, main |
 | `test_android_glue.sh` | the mpv-android JNI glue; see [docs/android.md](docs/android.md#tests) | PR, main |
 
 ## Debug symbols
