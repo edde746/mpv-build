@@ -56,6 +56,13 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
     /** A load went out and mpv hasn't started its file: mpv's events until then are the replaced file's. */
     private var startFilePending = false
 
+    /**
+     * The file properties mpv reported while [startFilePending], the last value of each in the order they came: the
+     * playing file's, which is current again if the load is refused ([keepOutgoing] applies them), and gone once the
+     * load's file starts.
+     */
+    private val heldFileProperties = LinkedHashMap<String, Pair<Format, Any?>>()
+
     /** The current file's first `playback-restart` came: [EngineState.loaded]. */
     private var frameShown = false
     private var pausedForCache = false
@@ -120,7 +127,11 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
      * mpv refused the last load ([load]) before it replaced the file: a value of the file or its `loadfile`, which the
      * engine reported as the load's error ([fail]) first. mpv plays on the file it had, so that file is current again
      * as the load found it: its load id, position and length, read-ahead, tracks and chapters, its first frame and
-     * end, and its track lists count again. The player's settings and what the outputs report stay as mpv last said.
+     * end, and its track lists count again. Of the file properties mpv reports ([FILE_PROPERTIES]: position, length,
+     * end, read-ahead, chapters, tracks, format, size), each takes the last value mpv reported while the load was out,
+     * so a seek or an end meanwhile shows. Everything else of the file is as the load found it: its seekability, the
+     * HTTP status and error lines its log gave, its stats. The player's settings and what the outputs report stay as
+     * mpv last said.
      */
     public fun keepOutgoing() {
         val before = checkNotNull(outgoing) { "no load to take back" }
@@ -155,12 +166,17 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
                 fileFormat = file.fileFormat,
             ),
         )
+        // What mpv said of the playing file while the load was out.
+        val held = heldFileProperties.map { (name, reading) -> name to reading }
+        heldFileProperties.clear()
+        for ((name, reading) in held) change(name, reading.first, reading.second)
     }
 
     /** mpv's `start-file`: the load's file starts, or a file its playlist names after a redirect. */
     public fun startFile() {
         open = true
         startFilePending = false
+        heldFileProperties.clear()
         newFile(state)
     }
 
@@ -368,8 +384,12 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
     private fun change(name: String, format: Format, value: Any?) {
         require(FORMATS[name] == format) { "mpv's $name isn't observed as $format" }
         // Until the load's file starts, mpv's file properties are still the replaced file's: the load's own come after
-        // its start-file, which [load] waits for.
-        if (startFilePending && name in FILE_PROPERTIES) return
+        // its start-file, which [load] waits for. They are held for a refusal, which makes that file current again.
+        if (startFilePending && name in FILE_PROPERTIES) {
+            heldFileProperties.remove(name)
+            heldFileProperties[name] = format to value
+            return
+        }
         val s = state
         set(
             when (name) {
@@ -585,8 +605,9 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
 
         /**
          * The properties of the file mpv plays, which a new file starts afresh ([newFile]): while a load waits for its
-         * file to start, mpv's are the replaced file's, and change nothing. The player's settings (speed, volume, the
-         * delays, pause, the audio output) and what the decoders and outputs report carry over.
+         * file to start, mpv's are the replaced file's, and change the load's state in nothing (a refusal applies them
+         * to that file, current again). The player's settings (speed, volume, the delays, pause, the audio output) and
+         * what the decoders and outputs report carry over.
          */
         private val FILE_PROPERTIES: Set<String> = setOf(
             "time-pos", "duration", "eof-reached", "demuxer-cache-state", "chapter-list", "track-list", "file-format", "file-size",

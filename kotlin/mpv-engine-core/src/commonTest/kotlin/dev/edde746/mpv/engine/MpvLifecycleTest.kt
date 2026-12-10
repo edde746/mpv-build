@@ -194,6 +194,68 @@ class MpvLifecycleTest {
         assertEquals(2, mpv.state.playbackRestarts)
     }
 
+    /**
+     * The playing file goes on while a load is out that mpv then refuses: what mpv said of it meanwhile (its position,
+     * its end, a new track list) is its state again once it is current, not lost to the load's wait.
+     */
+    @Test
+    fun aRefusedLoadKeepsWhatThePlayingFileReportedMeanwhile() {
+        playing()
+        mpv.double("time-pos", 188.0)
+        mpv.double("duration", 439.968)
+
+        mpv.load(2)
+        mpv.double("time-pos", 189.5)
+        mpv.text("track-list", """[{"id":1,"type":"video","selected":true,"codec":"hevc"},{"id":2,"type":"audio","selected":true,"codec":"aac"}]""")
+        mpv.double("time-pos", 190.0)
+        mpv.flag("eof-reached", true)
+        assertEquals(0.0, mpv.state.positionSeconds, "nothing of it is the load's")
+        assertFalse(mpv.state.eof)
+
+        mpv.keepOutgoing()
+        with(mpv.state) {
+            assertEquals(1L, loadId)
+            assertEquals(190.0, positionSeconds, "its last position")
+            assertEquals(439.968, durationSeconds)
+            assertTrue(eof, "its end")
+            assertEquals(2L, tracks.single { it.kind == TrackKind.AUDIO }.id, "its last track list")
+        }
+    }
+
+    /** A paused file the viewer seeks while a load is out shows the new position once mpv refused the load. */
+    @Test
+    fun aPausedFileSeekedWhileALoadIsOutShowsTheSeekOnceTheLoadIsRefused() {
+        playing()
+        mpv.flag("pause", true)
+        mpv.double("time-pos", 60.0)
+        mpv.load(2)
+        // The seek's report, the only one: the file is paused, so mpv reports nothing more.
+        mpv.flag("seeking", true)
+        mpv.double("time-pos", 300.0)
+        mpv.flag("seeking", false)
+        mpv.keepOutgoing()
+        assertEquals(1L, mpv.state.loadId)
+        assertEquals(300.0, mpv.state.positionSeconds)
+        assertTrue(mpv.state.paused)
+    }
+
+    /** What the replaced file reported while a load was out is gone once the load's file starts. */
+    @Test
+    fun aStartedLoadDropsWhatTheReplacedFileReportedMeanwhile() {
+        playing()
+        mpv.load(2)
+        mpv.double("time-pos", 42.0)
+        mpv.flag("eof-reached", true)
+        mpv.startFile()
+        // A later load mpv refuses goes back to the started file, without the replaced one's values.
+        mpv.double("time-pos", 3.0)
+        mpv.load(3)
+        mpv.keepOutgoing()
+        assertEquals(2L, mpv.state.loadId)
+        assertEquals(3.0, mpv.state.positionSeconds)
+        assertFalse(mpv.state.eof)
+    }
+
     /** A load mpv took is gone from under a later one mpv refuses: that one goes back to the taken load, still to start. */
     @Test
     fun aRefusedLoadAfterATakenOneGoesBackToTheTakenOne() {
