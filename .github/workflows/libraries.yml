@@ -50,8 +50,9 @@ jobs:
 
   desktop-libmpv:
     name: Desktop engine on libmpv (Linux)
-    # The desktop engine windowless (vo=null) against the libmpv-linux tarball artifacts.json pins.
-    runs-on: ubuntu-26.04
+    # The desktop engine windowless (vo=null) against the libmpv-linux tarball artifacts.json pins, on Ubuntu 24.04: the
+    # release libmpv-linux is built in (toolchain/linux.txt), whose sonames it links.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,12 +72,12 @@ jobs:
           echo "$checksum  $RUNNER_TEMP/$asset" | sha256sum -c -
           mkdir "$RUNNER_TEMP/libmpv"
           tar -xf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP/libmpv"
-      # The system libraries libmpv links: Ubuntu's own libmpv brings nearly all of them; lua 5.2 and mujs are the
-      # ones it may lack. ldd then proves nothing is missing.
+      # The system libraries libmpv links: Ubuntu's own libmpv brings nearly all of them; lua 5.2, mujs and
+      # libdisplay-info are the ones it may lack. ldd then proves nothing is missing.
       - name: Install libmpv's system libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libmpv2 liblua5.2-0 libmujs3
+          sudo apt-get install -y --no-install-recommends libmpv2 liblua5.2-0 libmujs3 libdisplay-info1
           missing="$(LD_LIBRARY_PATH="$RUNNER_TEMP/libmpv/lib" ldd "$RUNNER_TEMP"/libmpv/lib/x86_64-linux-gnu/libmpv.so.2 | grep 'not found' || true)"
           [[ -z "$missing" ]] || { echo "$missing"; exit 1; }
       - name: Run the desktop engine's libmpv tests
