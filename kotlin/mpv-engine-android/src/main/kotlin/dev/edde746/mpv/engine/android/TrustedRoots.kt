@@ -20,29 +20,34 @@ import kotlin.io.encoding.Base64
 internal object TrustedRoots {
     private const val FILE_NAME = "mpv-engine-ca.pem"
 
-    private var written: File? = null
+    /** The roots' PEM text, read from the platform by the first call of the process. */
+    private var text: ByteArray? = null
 
     /**
-     * The roots as one PEM file in [directory], written by the first call of each process (a CA the user added or
-     * removed counts from the next start); later calls return that file. Throws when the platform names no roots or the
-     * file can't be written.
+     * The roots as one PEM file in [directory]. The roots are read by the first call of each process (a CA the user
+     * added or removed counts from the next start); each call checks the file is there at its size and writes it again
+     * when it isn't (the app's cache cleared while it runs). Throws when the platform names no roots or the file can't
+     * be written.
      */
     @Synchronized
-    fun pemFile(directory: File): File = written ?: run {
-        val roots = platformTrustManager().acceptedIssuers
-        check(roots.isNotEmpty()) { "the platform's trust manager accepts no root certificates" }
-        if (!directory.isDirectory && !directory.mkdirs()) throw IOException("can't create $directory")
+    fun pemFile(directory: File): File {
+        val bytes = text ?: run {
+            val roots = platformTrustManager().acceptedIssuers
+            check(roots.isNotEmpty()) { "the platform's trust manager accepts no root certificates" }
+            pem(roots.asList()).toByteArray().also { text = it }
+        }
         val file = File(directory, FILE_NAME)
+        if (file.length() == bytes.size.toLong()) return file
+        if (!directory.isDirectory && !directory.mkdirs()) throw IOException("can't create $directory")
         // Another process of the app may read the file meanwhile: it only ever sees a whole one.
         val partial = File.createTempFile(FILE_NAME, ".partial", directory)
         try {
-            partial.writeText(pem(roots.asList()))
+            partial.writeBytes(bytes)
             if (!partial.renameTo(file)) throw IOException("can't move $partial to $file")
         } finally {
             partial.delete()
         }
-        written = file
-        file
+        return file
     }
 
     private fun platformTrustManager(): X509TrustManager {
