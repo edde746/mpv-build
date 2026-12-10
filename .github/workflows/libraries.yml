@@ -1,0 +1,114 @@
+name: Libraries
+
+# Builds and tests the libraries this repository publishes besides its binaries, on every pull request and every push
+# to main: the Kotlin engine (kotlin/), the mpv-artifacts Gradle plugin (gradle-plugin/) and the Swift MpvEngine
+# (swift test). The Kotlin and plugin jobs also stage their publications and build consumers against them
+# (consumer-check/), as the release workflows do before an upload. A tag publishes only a main commit this workflow
+# passed on (publish-kotlin.yml, publish-gradle-plugin.yml). No path filters: every main commit gets a result.
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  kotlin:
+    name: Kotlin engine
+    # macOS: the Apple targets build and test only there.
+    runs-on: macos-26
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: kotlin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+      # The mpv-android AAR artifacts.json pins is the one this commit's platforms/android/lib builds: the release
+      # republishes it with those sources.
+      - name: Check the pinned Android libraries against this commit
+        working-directory: .
+        run: python3 scripts/keys.py verify --platform-group android
+      # Tests, ABI dumps (checkKotlinAbi), the AAR's sha256 (verifyAar), lint.
+      - run: ./gradlew build
+      - run: ./gradlew publishAllPublicationsToStagingRepository
+      - name: Build consumers against the staged publication
+        run: consumer-check/run.sh
+
+  desktop-libmpv:
+    name: Desktop engine on libmpv (Linux)
+    # The desktop engine windowless (vo=null) against the libmpv-linux tarball artifacts.json pins.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+      - name: Fetch the pinned libmpv-linux x86_64
+        run: |
+          read -r base asset checksum < <(jq -r '.platforms.linux as $g
+            | $g.libraries["libmpv-linux"].prebuilt.x86_64
+            | [(.assetBase // $g.assetBase), .asset, .checksum] | @tsv' artifacts.json)
+          curl -fsSL -o "$RUNNER_TEMP/$asset" "$base/$asset"
+          echo "$checksum  $RUNNER_TEMP/$asset" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/libmpv"
+          tar -xf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP/libmpv"
+      # The system libraries libmpv links: Ubuntu's own libmpv brings nearly all of them; lua 5.2 and mujs are the
+      # ones it may lack. ldd then proves nothing is missing.
+      - name: Install libmpv's system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libmpv2 liblua5.2-0 libmujs3
+          missing="$(LD_LIBRARY_PATH="$RUNNER_TEMP/libmpv/lib" ldd "$RUNNER_TEMP"/libmpv/lib/x86_64-linux-gnu/libmpv.so.2 | grep 'not found' || true)"
+          [[ -z "$missing" ]] || { echo "$missing"; exit 1; }
+      - name: Run the desktop engine's libmpv tests
+        working-directory: kotlin
+        run: ./gradlew :mpv-engine-jvm:libmpvTest -Pmpv.dir="$RUNNER_TEMP/libmpv"
+
+  gradle-plugin:
+    name: Gradle plugin
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: gradle-plugin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+      - run: ./gradlew build
+      - run: ./gradlew publishAllPublicationsToStagingRepository
+      - name: Apply the staged plugin and fetch through it
+        run: consumer-check/run.sh
+
+  swift:
+    name: Swift MpvEngine
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: swift build
+      - run: swift test
