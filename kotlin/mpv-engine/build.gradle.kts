@@ -1,6 +1,7 @@
 // The engine API every platform's mpv engine implements (PlayerEngine and its types), what a load sets in mpv and how
-// mpv's events and properties become the engine's state (MpvLoad, MpvLifecycle, MpvState), the shader presets, and
-// the chapter-based skip segments with their classifier.
+// mpv's events and properties become the engine's state (MpvLoad, MpvLifecycle, MpvState), the engine log and its
+// redaction, the audio-only player (MpvAudioPlayer over a platform's MpvAudioCore), subtitle styles and fonts, the
+// shader presets, and the chapter-based skip segments with their classifier.
 import java.util.Base64
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
@@ -18,7 +19,11 @@ kotlin {
     explicitApi()
 
     jvm {
-        compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
+        // Built with JDK 25, for Java 17: -Xjdk-release keeps the JDK API it compiles against at 17's too.
+        compilerOptions {
+            jvmTarget.set(JvmTarget.JVM_17)
+            freeCompilerArgs.add("-Xjdk-release=17")
+        }
     }
 
     android {
