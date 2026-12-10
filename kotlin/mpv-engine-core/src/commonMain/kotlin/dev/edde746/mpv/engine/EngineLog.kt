@@ -175,8 +175,11 @@ public class MpvRedactor(sensitiveHeaders: Set<String> = SENSITIVE_HEADERS) {
 
         private val HEADER_NAME = Regex("""[A-Za-z0-9*][A-Za-z0-9*-]*""")
 
-        /** An unescaped quote that closes mpv's echo of a value: ` -> 1`, ` (flags = 16)`, `]`, `}` or the line's end. */
-        private const val ECHO_CLOSE = """(?<!\\)["']\s*(?:->|\(|]|}|[\r\n]|$)"""
+        /**
+         * An unescaped quote that closes mpv's echo of a value: ` -> 1`, ` (flags = 16)`, `]`, `}` or the line's end.
+         * `]` and `}` are escaped: Android's regex engine (ICU) refuses the pattern with them bare.
+         */
+        private const val ECHO_CLOSE = """(?<!\\)["']\s*(?:->|\(|\]|\}|[\r\n]|$)"""
 
         /** The next item of a header list: an unescaped `,` (after a closing quote, in JSON) before another `Name:`. */
         private const val NEXT_ITEM = """(?:(?<!\\)["'])?(?<!\\),\s*["']?[A-Za-z][A-Za-z0-9-]*["']?\s*:"""
