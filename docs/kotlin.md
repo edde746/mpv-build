@@ -94,8 +94,8 @@ The app passes in what is its own:
 - **JDK 25 or later** (the FFM API). The JVM must let the library call native
   code: start it with `--enable-native-access=ALL-UNNAMED` (or the module's
   name on the module path). Without it, `MpvPlayerEngine(...)` and
-  `desktopAudioPlayer(...)` throw at construction, naming the flag. The engine
-  needs no `--add-exports`.
+  `desktopAudioPlayer(...)` throw at construction, naming the flag. On Windows
+  the engine needs no `--add-exports`; on Linux see below.
 - **Compose Multiplatform 1.12.1 exactly** (Skiko 0.150.1). The video hosts
   read Compose's Skiko canvas, whose internals change between releases, so the
   module declares Compose `strictly`: a build that resolves another version
@@ -103,10 +103,22 @@ The app passes in what is its own:
 - **Windows:** set the system property `compose.interop.blending=true` before
   Compose starts: mpv renders into a child window under Compose's
   DirectComposition layer, and Compose's transparent pixels show the video.
-- **Linux:** JetBrains Runtime in a Wayland session, with AWT on JBR's Wayland
-  toolkit (WLToolkit): mpv renders into a Wayland subsurface below the window.
-  In an X11 session the app runs, but every playback fails with an error saying
-  video needs a Wayland session.
+- **Linux:** JetBrains Runtime 25 in a Wayland session, with AWT on JBR's
+  Wayland toolkit (WLToolkit; checked on JBR 25.0.4.1 b623.69): mpv renders
+  into a Wayland subsurface below the window.
+  - Call `WaylandSession.useNativeToolkit()` (`com.edde746.mpv.engine.jvm`)
+    first thing in `main`, before anything touches AWT. It selects WLToolkit
+    itself (no `-Dawt.toolkit.name`), does nothing outside Linux or without
+    `WAYLAND_DISPLAY`, and fails at start naming whatever below is missing.
+  - JVM flags: `--enable-native-access=ALL-UNNAMED
+    --add-exports=java.desktop/sun.awt=ALL-UNNAMED
+    --add-exports=java.desktop/sun.awt.wl=ALL-UNNAMED`.
+  - The app's window is a `WaylandWindow` (a `JFrame` holding Compose in a
+    `ComposePanel`, `setContent { }`); `MpvVideoSurface(engine, window, …)`
+    needs it there. `WaylandSession.active` says whether the session is in
+    use; `WaylandSession.useChrome(dark)` sets KWin's title-bar palette.
+  - In an X11 session the app runs, but every playback fails with an error
+    saying video needs a Wayland session.
 
 #### libmpv
 
