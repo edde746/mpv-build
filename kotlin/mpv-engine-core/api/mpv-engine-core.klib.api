@@ -791,6 +791,44 @@ final class dev.edde746.mpv.engine/Chapter { // dev.edde746.mpv.engine/Chapter|n
     final fun toString(): kotlin/String // dev.edde746.mpv.engine/Chapter.toString|toString(){}[0]
 }
 
+final class dev.edde746.mpv.engine/ChapterMarkerClassifier { // dev.edde746.mpv.engine/ChapterMarkerClassifier|null[0]
+    final fun pick(kotlin.collections/List<dev.edde746.mpv.engine/ChapterMarkerClassifier.Span>): dev.edde746.mpv.engine/ChapterMarkerClassifier.Picks // dev.edde746.mpv.engine/ChapterMarkerClassifier.pick|pick(kotlin.collections.List<dev.edde746.mpv.engine.ChapterMarkerClassifier.Span>){}[0]
+
+    final class Picks { // dev.edde746.mpv.engine/ChapterMarkerClassifier.Picks|null[0]
+        final val credits // dev.edde746.mpv.engine/ChapterMarkerClassifier.Picks.credits|{}credits[0]
+            final fun <get-credits>(): kotlin/Int? // dev.edde746.mpv.engine/ChapterMarkerClassifier.Picks.credits.<get-credits>|<get-credits>(){}[0]
+        final val intro // dev.edde746.mpv.engine/ChapterMarkerClassifier.Picks.intro|{}intro[0]
+            final fun <get-intro>(): kotlin/Int? // dev.edde746.mpv.engine/ChapterMarkerClassifier.Picks.intro.<get-intro>|<get-intro>(){}[0]
+    }
+
+    final class Span { // dev.edde746.mpv.engine/ChapterMarkerClassifier.Span|null[0]
+        constructor <init>(kotlin/String?, kotlin/Long, kotlin/Long) // dev.edde746.mpv.engine/ChapterMarkerClassifier.Span.<init>|<init>(kotlin.String?;kotlin.Long;kotlin.Long){}[0]
+
+        final val endMs // dev.edde746.mpv.engine/ChapterMarkerClassifier.Span.endMs|{}endMs[0]
+            final fun <get-endMs>(): kotlin/Long // dev.edde746.mpv.engine/ChapterMarkerClassifier.Span.endMs.<get-endMs>|<get-endMs>(){}[0]
+        final val startMs // dev.edde746.mpv.engine/ChapterMarkerClassifier.Span.startMs|{}startMs[0]
+            final fun <get-startMs>(): kotlin/Long // dev.edde746.mpv.engine/ChapterMarkerClassifier.Span.startMs.<get-startMs>|<get-startMs>(){}[0]
+        final val title // dev.edde746.mpv.engine/ChapterMarkerClassifier.Span.title|{}title[0]
+            final fun <get-title>(): kotlin/String? // dev.edde746.mpv.engine/ChapterMarkerClassifier.Span.title.<get-title>|<get-title>(){}[0]
+
+        final fun component1(): kotlin/String? // dev.edde746.mpv.engine/ChapterMarkerClassifier.Span.component1|component1(){}[0]
+        final fun component2(): kotlin/Long // dev.edde746.mpv.engine/ChapterMarkerClassifier.Span.component2|component2(){}[0]
+        final fun component3(): kotlin/Long // dev.edde746.mpv.engine/ChapterMarkerClassifier.Span.component3|component3(){}[0]
+        final fun copy(kotlin/String? = ..., kotlin/Long = ..., kotlin/Long = ...): dev.edde746.mpv.engine/ChapterMarkerClassifier.Span // dev.edde746.mpv.engine/ChapterMarkerClassifier.Span.copy|copy(kotlin.String?;kotlin.Long;kotlin.Long){}[0]
+        final fun equals(kotlin/Any?): kotlin/Boolean // dev.edde746.mpv.engine/ChapterMarkerClassifier.Span.equals|equals(kotlin.Any?){}[0]
+        final fun hashCode(): kotlin/Int // dev.edde746.mpv.engine/ChapterMarkerClassifier.Span.hashCode|hashCode(){}[0]
+        final fun toString(): kotlin/String // dev.edde746.mpv.engine/ChapterMarkerClassifier.Span.toString|toString(){}[0]
+    }
+
+    final object Companion { // dev.edde746.mpv.engine/ChapterMarkerClassifier.Companion|null[0]
+        final const val MAX_INTRO_MS // dev.edde746.mpv.engine/ChapterMarkerClassifier.Companion.MAX_INTRO_MS|{}MAX_INTRO_MS[0]
+            final fun <get-MAX_INTRO_MS>(): kotlin/Long // dev.edde746.mpv.engine/ChapterMarkerClassifier.Companion.MAX_INTRO_MS.<get-MAX_INTRO_MS>|<get-MAX_INTRO_MS>(){}[0]
+
+        final val bundled // dev.edde746.mpv.engine/ChapterMarkerClassifier.Companion.bundled|{}bundled[0]
+            final fun <get-bundled>(): dev.edde746.mpv.engine/ChapterMarkerClassifier // dev.edde746.mpv.engine/ChapterMarkerClassifier.Companion.bundled.<get-bundled>|<get-bundled>(){}[0]
+    }
+}
+
 final class dev.edde746.mpv.engine/CustomShader { // dev.edde746.mpv.engine/CustomShader|null[0]
     constructor <init>(kotlin/String, kotlin/String, kotlin/String) // dev.edde746.mpv.engine/CustomShader.<init>|<init>(kotlin.String;kotlin.String;kotlin.String){}[0]
 

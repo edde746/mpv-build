@@ -348,6 +348,36 @@ public final class dev/edde746/mpv/engine/Chapter {
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class dev/edde746/mpv/engine/ChapterMarkerClassifier {
+	public static final field Companion Ldev/edde746/mpv/engine/ChapterMarkerClassifier$Companion;
+	public static final field MAX_INTRO_MS J
+	public final fun pick (Ljava/util/List;)Ldev/edde746/mpv/engine/ChapterMarkerClassifier$Picks;
+}
+
+public final class dev/edde746/mpv/engine/ChapterMarkerClassifier$Companion {
+	public final fun getBundled ()Ldev/edde746/mpv/engine/ChapterMarkerClassifier;
+}
+
+public final class dev/edde746/mpv/engine/ChapterMarkerClassifier$Picks {
+	public final fun getCredits ()Ljava/lang/Integer;
+	public final fun getIntro ()Ljava/lang/Integer;
+}
+
+public final class dev/edde746/mpv/engine/ChapterMarkerClassifier$Span {
+	public fun <init> (Ljava/lang/String;JJ)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()J
+	public final fun component3 ()J
+	public final fun copy (Ljava/lang/String;JJ)Ldev/edde746/mpv/engine/ChapterMarkerClassifier$Span;
+	public static synthetic fun copy$default (Ldev/edde746/mpv/engine/ChapterMarkerClassifier$Span;Ljava/lang/String;JJILjava/lang/Object;)Ldev/edde746/mpv/engine/ChapterMarkerClassifier$Span;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getEndMs ()J
+	public final fun getStartMs ()J
+	public final fun getTitle ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public abstract interface class dev/edde746/mpv/engine/ContentFds {
 	public abstract fun close (I)V
 	public abstract fun open (Ljava/lang/String;)I

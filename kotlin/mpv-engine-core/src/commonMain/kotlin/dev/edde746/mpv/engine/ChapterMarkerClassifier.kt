@@ -9,7 +9,9 @@ import kotlin.math.min
 import kotlin.math.sqrt
 
 /**
- * Picks a video's intro and credits chapter from its chapter list alone: titles plus start and end times.
+ * Picks a video's intro and credits chapter from its chapter list alone: titles plus start and end times. The engines
+ * use it for their own skip segments ([SkipSegments]); an app classifies the chapters its media server lists (Plex's,
+ * Jellyfin's) with [bundled]'s [pick]. An instance never changes, so one is safe to share between threads.
  *
  * A boosted-tree ensemble scores every chapter as other, intro or credits from 48 numbers: where the chapter sits and
  * how long it and its neighbours run, whether its title is generic ("Chapter 3", a timestamp, empty), intro and
@@ -19,7 +21,7 @@ import kotlin.math.sqrt
  * trained on the chapter lists of real media libraries (titles and times only); the feature code mirrors the training
  * script line for line, and `ChapterMarkerClassifierTest` holds the script's probabilities for its reference inputs.
  */
-internal class ChapterMarkerClassifier private constructor(
+public class ChapterMarkerClassifier private constructor(
     private val featureCount: Int,
     private val buckets: Int,
     private val embedDim: Int,
@@ -36,25 +38,39 @@ internal class ChapterMarkerClassifier private constructor(
     private val nodeValue: DoubleArray,
     private val nodeRight: IntArray,
 ) {
-    /** A chapter as the classifier sees it: its title and its span in milliseconds, [endMs] ≥ [startMs]. */
-    data class Span(val title: String?, val startMs: Long, val endMs: Long)
-
     /**
-     * The chapters picked, as indices into the spans given ([intro], [credits]), and whether the model is as sure of
-     * another chapter ([isIntro], [isCredits]: an intro or credits split over chapters), the duration rules applied.
+     * A chapter as the classifier sees it: its [title] (null or empty for none) and its span in milliseconds from the
+     * video's start. Where a server lists starts only, a chapter ends where the next one starts, the last one at the
+     * video's end. Throws [IllegalArgumentException] when [endMs] is before [startMs].
      */
-    class Picks(val intro: Int?, val credits: Int?, private val probabilities: List<DoubleArray>) {
-        fun isIntro(index: Int): Boolean = probabilities[index][INTRO] >= THRESHOLD
-
-        fun isCredits(index: Int): Boolean = probabilities[index][CREDITS] >= THRESHOLD
+    public data class Span(val title: String?, val startMs: Long, val endMs: Long) {
+        init {
+            require(endMs >= startMs) { "A chapter span ends before it starts: $startMs to $endMs ms" }
+        }
     }
 
     /**
-     * The intro and credits chapters, if the model is confident: per kind, the most probable chapter that lasts at
-     * least [MIN_MARKER_MS] (and at most [MAX_INTRO_MS] for an intro), when its probability reaches [THRESHOLD]. One
+     * What [pick] found: the [intro] and the [credits] chapter, each an index into the spans given, null for none. One
      * chapter is never both.
      */
-    fun pick(spans: List<Span>): Picks {
+    public class Picks internal constructor(
+        public val intro: Int?,
+        public val credits: Int?,
+        private val probabilities: List<DoubleArray>,
+    ) {
+        /** Whether the model is as sure of chapter [index] being an intro as of a pick: an intro split over chapters. */
+        internal fun isIntro(index: Int): Boolean = probabilities[index][INTRO] >= THRESHOLD
+
+        /** Whether the model is as sure of chapter [index] being credits as of a pick: credits split over chapters. */
+        internal fun isCredits(index: Int): Boolean = probabilities[index][CREDITS] >= THRESHOLD
+    }
+
+    /**
+     * The intro and credits chapters of [spans], a video's chapters in order, where the model is confident: per kind,
+     * the most probable chapter that lasts at least 5 seconds (and at most [MAX_INTRO_MS] for an intro), when its
+     * probability reaches 0.8. Empty [spans] pick nothing.
+     */
+    public fun pick(spans: List<Span>): Picks {
         if (spans.isEmpty()) return Picks(null, null, emptyList())
         val probs = probabilities(spans)
         spans.forEachIndexed { i, span ->
@@ -188,18 +204,22 @@ internal class ChapterMarkerClassifier private constructor(
         return counts
     }
 
-    companion object {
-        /** The model that ships with this library, decoded on first use. */
-        val bundled: ChapterMarkerClassifier by lazy { decode(Base64.decode(ChapterMarkerModel.base64())) }
+    public companion object {
+        /** The model that ships with this library, decoded on first use (164 KB, once per process). */
+        public val bundled: ChapterMarkerClassifier by lazy { decode(Base64.decode(ChapterMarkerModel.base64())) }
 
         /** The least probability a pick needs. */
-        const val THRESHOLD = 0.8
+        internal const val THRESHOLD = 0.8
 
         /** A chapter shorter than this is never picked. */
-        const val MIN_MARKER_MS = 5_000L
+        internal const val MIN_MARKER_MS = 5_000L
 
-        /** A chapter longer than this is never the intro: a movie's "Opening Credits" can run 5–10 minutes of picture. */
-        const val MAX_INTRO_MS = 180_000L
+        /**
+         * The longest chapter [pick] takes for an intro, in milliseconds: a movie's "Opening Credits" can run 5–10
+         * minutes of picture. An app that marks intros from chapters by rules of its own (a title pattern the user
+         * set) can hold them to the same bound.
+         */
+        public const val MAX_INTRO_MS: Long = 180_000L
 
         private const val LEAF = 0xFF
         private const val INTRO = 1
