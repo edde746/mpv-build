@@ -1,7 +1,8 @@
 import Foundation
 import Libmpv
 
-/// What the engine reports from libmpv's event queue (`MpvEngine.onEvent`), on the engine's queue.
+/// What the core reports from libmpv's event queue (`MpvCore.start`'s `onEvent`), on the core's queue. More cases come
+/// as the core reports more of libmpv's events: a switch over it keeps a `default`.
 public enum MpvEvent: Sendable {
     /// An observed property changed (`MpvConfiguration.observedProperties`).
     case propertyChanged(name: String, value: MpvValue)
@@ -14,11 +15,14 @@ public enum MpvEvent: Sendable {
     case endFile(MpvEndFile)
     /// A line of mpv's log, at or above `MpvConfiguration.logLevel`.
     case logMessage(MpvLogMessage)
-    /// A request without a completion failed (`MpvEngine.command`, `setProperty`).
+    /// mpv refused a request without a completion (`MpvCore.command`, `setProperty`).
     case requestFailed(MpvError)
-    /// The engine has handed over every event libmpv had queued: what changed in this batch is all in, and the
+    /// The core has handed over every event libmpv had queued: what changed in this batch is all in, and the
     /// caller can act on it once (publish its state, apply what the batch decided).
     case drained
+    /// mpv shut down by itself (MPV_EVENT_SHUTDOWN, after a `quit` command): the core ended its handle, as `destroy`
+    /// does, and the requests in flight have completed. The last event of the start.
+    case shutdown
 }
 
 /// A file ended (MPV_EVENT_END_FILE).

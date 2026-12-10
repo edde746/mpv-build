@@ -1,32 +1,26 @@
 @testable import MpvEngine
-import QuartzCore
 import XCTest
 
 final class MpvConfigurationTests: XCTestCase {
-    func testStartupOptionsKeepTheCallersOrderThenTlsThenConfig() {
+    func testStartupOptionsAreTlsThenTheCallersThenConfig() {
         let configuration = MpvConfiguration(
+            tls: .verify(caFile: "/roots.pem"),
             options: [MpvOption("keep-open", "yes"), MpvOption("load-scripts", "no", ifAvailable: true)],
-            tlsCAFile: "/roots.pem",
             configDirectory: "/config"
         )
         XCTAssertEqual(configuration.startupOptions, [
+            MpvOption("tls-verify", "yes"),
+            MpvOption("tls-ca-file", "/roots.pem"),
             MpvOption("keep-open", "yes"),
             MpvOption("load-scripts", "no", ifAvailable: true),
-            MpvOption("tls-ca-file", "/roots.pem"),
             MpvOption("config", "yes"),
             MpvOption("config-dir", "/config"),
         ])
     }
 
-    func testStartupOptionsWithoutTlsOrConfigAreTheCallers() {
+    func testInsecureTlsTurnsVerificationOff() {
         let options = [MpvOption("vo", "null")]
-        XCTAssertEqual(MpvConfiguration(options: options).startupOptions, options)
-    }
-
-    func testWidIsTheLayersAddress() {
-        let layer = CALayer()
-        let wid = MpvConfiguration.wid(of: layer)
-        XCTAssertEqual(UnsafeRawPointer(bitPattern: Int(wid)), UnsafeRawPointer(Unmanaged.passUnretained(layer).toOpaque()))
+        XCTAssertEqual(MpvConfiguration(tls: .insecure, options: options).startupOptions, [MpvOption("tls-verify", "no")] + options)
     }
 
     #if os(macOS)

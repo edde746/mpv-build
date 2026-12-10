@@ -1,5 +1,4 @@
 import Foundation
-import QuartzCore
 
 /// One mpv option set before `mpv_initialize`.
 public struct MpvOption: Equatable, Sendable {
@@ -16,7 +15,7 @@ public struct MpvOption: Equatable, Sendable {
     }
 }
 
-/// A property the engine observes from its start: its changes arrive as `MpvEvent.propertyChanged`, read in `format`.
+/// A property the core observes from its start: its changes arrive as `MpvEvent.propertyChanged`, read in `format`.
 public struct MpvObservation: Equatable, Sendable {
     public var name: String
     public var format: MpvFormat
@@ -27,56 +26,59 @@ public struct MpvObservation: Equatable, Sendable {
     }
 }
 
-/// How `MpvEngine.start` sets the handle up.
+/// How FFmpeg's TLS checks the server of an HTTPS stream. mpv-build's FFmpeg uses OpenSSL, which reads neither the
+/// system's trust store nor the app's: its roots come from a PEM file the app ships or writes, such as Mozilla's
+/// (curl's `cacert.pem`) with any the app trusts besides.
+public enum MpvTLS: Equatable, Sendable {
+    /// Every server is checked against the roots in the PEM file at `caFile` (`tls-verify=yes`, `tls-ca-file`).
+    /// `MpvCore.start` fails when the file can't be read or holds no certificate.
+    case verify(caFile: String)
+    /// No server is checked (`tls-verify=no`, mpv's own default): an HTTPS stream's server may be anyone, and what the
+    /// request carries (its headers, a token in its URL) goes to whoever answers.
+    case insecure
+}
+
+/// How `MpvCore.start` sets the handle up.
 public struct MpvConfiguration: Equatable, Sendable {
-    /// mpv's `wid`: the layer the video output presents into (`MpvConfiguration.wid(of:)`); nil for none. The caller
-    /// keeps the layer alive until the engine is destroyed.
-    public var wid: Int64?
-    /// The least severe log level the engine reports (`mpv_request_log_messages`: `no`, `fatal`, `error`, `warn`,
+    /// How HTTPS streams check their server. It has no default: a configuration names its roots, or opts out.
+    public var tls: MpvTLS
+    /// The least severe log level the core reports (`mpv_request_log_messages`: `no`, `fatal`, `error`, `warn`,
     /// `info`, `v`, `debug`, `trace`).
     public var logLevel: String
     /// The caller's options, in order.
     public var options: [MpvOption]
-    /// The PEM file of the roots FFmpeg's TLS trusts (`tls-ca-file`), which it doesn't take from the system: with
-    /// `tls-verify=yes` among the options, HTTPS streams check their server against it. Nil leaves mpv's default.
-    public var tlsCAFile: String?
     /// mpv's config directory (`config=yes`, `config-dir`); nil reads no config. `fallbackFontDirectory` makes one that
     /// holds only libass's last-resort font.
     public var configDirectory: String?
     public var observedProperties: [MpvObservation]
 
     public init(
-        wid: Int64? = nil,
+        tls: MpvTLS,
         logLevel: String = "warn",
         options: [MpvOption] = [],
-        tlsCAFile: String? = nil,
         configDirectory: String? = nil,
         observedProperties: [MpvObservation] = []
     ) {
-        self.wid = wid
+        self.tls = tls
         self.logLevel = logLevel
         self.options = options
-        self.tlsCAFile = tlsCAFile
         self.configDirectory = configDirectory
         self.observedProperties = observedProperties
     }
 
-    /// The string options `start` sets after `wid`, in order: `options`, then `tls-ca-file`, then the config
-    /// directory's.
+    /// The string options `start` sets after the layer, in order: `tls`'s, `options`, then the config directory's. One
+    /// of `options` or the config file that changes `tls`'s fails the start.
     public var startupOptions: [MpvOption] {
-        var startup = options
-        if let tlsCAFile { startup.append(MpvOption("tls-ca-file", tlsCAFile)) }
+        var startup = switch tls {
+        case let .verify(caFile): [MpvOption("tls-verify", "yes"), MpvOption("tls-ca-file", caFile)]
+        case .insecure: [MpvOption("tls-verify", "no")]
+        }
+        startup += options
         if let configDirectory {
             startup.append(MpvOption("config", "yes"))
             startup.append(MpvOption("config-dir", configDirectory))
         }
         return startup
-    }
-
-    /// `layer` as mpv's `wid`: its address. vo_avfoundation presents into an `AVSampleBufferDisplayLayer` and adds its
-    /// subtitle layer to that layer's superlayer.
-    public static func wid(of layer: CALayer) -> Int64 {
-        Int64(Int(bitPattern: Unmanaged.passUnretained(layer).toOpaque()))
     }
 
     /// Makes `directory` a config directory whose `subfont.ttf` links to `font`, and returns its path: libass's

@@ -1,0 +1,367 @@
+import Libmpv
+import MpvEngine
+import QuartzCore
+import XCTest
+
+/// A real libmpv core with no video or audio output: start, requests, observed properties, TLS, and every way it ends.
+final class MpvCoreTests: XCTestCase {
+    private var core: MpvCore!
+    /// What the core reported, on its queue; read after a `queue.sync`.
+    private var events: [MpvEvent] = []
+    private var onEvent: ((MpvEvent) -> Void)?
+
+    override func setUp() {
+        core = MpvCore()
+        events = []
+        onEvent = nil
+    }
+
+    override func tearDown() {
+        core.queue.sync { core.destroy() }
+        core = nil
+    }
+
+    func testStartsAndEnds() throws {
+        try start()
+        XCTAssertTrue(core.queue.sync { core.isRunning })
+        core.queue.sync { core.destroy() }
+        XCTAssertFalse(core.queue.sync { core.isRunning })
+    }
+
+    func testAFailingOptionEndsTheStartWithItsName() {
+        XCTAssertThrowsError(try start(extra: [MpvOption("no-such-option", "1")])) { error in
+            let error = error as? MpvError
+            XCTAssertEqual(error?.code, MPV_ERROR_OPTION_NOT_FOUND.rawValue)
+            XCTAssertEqual(error?.description, "no-such-option: option not found")
+        }
+        XCTAssertFalse(core.queue.sync { core.isRunning })
+    }
+
+    func testAnUnavailableOptionIsSkippedWhenAllowed() throws {
+        try start(extra: [MpvOption("no-such-option", "1", ifAvailable: true)])
+        XCTAssertTrue(core.queue.sync { core.isRunning })
+    }
+
+    func testTheLayerIsMpvsWid() throws {
+        let layer = CALayer()
+        try start(layer: layer)
+        let address = Int64(Int(bitPattern: Unmanaged.passUnretained(layer).toOpaque()))
+        XCTAssertEqual(try read("wid", .int64), .int64(address))
+    }
+
+    func testObservedPropertyReportsAWrite() throws {
+        try start()
+        let changed = expectation(description: "volume 42")
+        onEvent = { event in
+            if case let .propertyChanged("volume", value) = event, value == .double(42) { changed.fulfill() }
+        }
+        let written = expectation(description: "write accepted")
+        core.queue.async { [core] in
+            core!.setProperty("volume", 42) { error in
+                XCTAssertNil(error)
+                written.fulfill()
+            }
+        }
+        wait(for: [written, changed], timeout: 10)
+    }
+
+    func testReadsAProperty() throws {
+        try start()
+        XCTAssertTrue(try read("mpv-version", .string).string?.hasPrefix("mpv") == true)
+    }
+
+    func testReadingAnUnknownPropertyFails() throws {
+        try start()
+        XCTAssertThrowsError(try read("no-such-property", .double)) { error in
+            XCTAssertEqual((error as? MpvError)?.description, "get no-such-property failed: property not found")
+        }
+    }
+
+    func testAFailedCommandReachesItsCompletion() throws {
+        try start()
+        let failed = expectation(description: "failed")
+        core.queue.async { [core] in
+            core!.command(["no-such-command"]) { error in
+                XCTAssertTrue(error?.description.hasPrefix("no-such-command failed: ") == true)
+                failed.fulfill()
+            }
+        }
+        wait(for: [failed], timeout: 10)
+    }
+
+    func testAFailedWriteWithoutCompletionIsAnEvent() throws {
+        try start()
+        let failed = expectation(description: "failed")
+        onEvent = { event in
+            if case let .requestFailed(error) = event {
+                // A secret write names the property without its value.
+                XCTAssertEqual(error.description, "set no-such-property failed: property not found")
+                failed.fulfill()
+            }
+        }
+        core.queue.async { [core] in core!.setProperty("no-such-property", "token", secret: true) }
+        wait(for: [failed], timeout: 10)
+    }
+
+    func testABatchOfEventsEndsDrained() throws {
+        try start()
+        let drained = expectation(description: "drained")
+        drained.assertForOverFulfill = false
+        onEvent = { event in
+            if case .drained = event { drained.fulfill() }
+        }
+        core.queue.async { [core] in core!.setProperty("mute", "yes") }
+        wait(for: [drained], timeout: 10)
+    }
+
+    func testTheLogLevelChangesWhileRunning() throws {
+        try start()
+        let verbose = expectation(description: "a verbose line")
+        verbose.assertForOverFulfill = false
+        onEvent = { event in
+            if case let .logMessage(message) = event, message.level > .warn { verbose.fulfill() }
+        }
+        try core.queue.sync {
+            try core.setLogLevel("v")
+            core.setProperty("mute", "yes")
+        }
+        wait(for: [verbose], timeout: 10)
+        XCTAssertThrowsError(try core.queue.sync { try core.setLogLevel("no-such-level") })
+    }
+
+    // MARK: TLS
+
+    func testTlsVerifiesAgainstTheRootsFile() throws {
+        let roots = try systemRoots()
+        try start(tls: .verify(caFile: roots))
+        XCTAssertEqual(try read("tls-verify", .flag), .flag(true))
+        XCTAssertEqual(try read("tls-ca-file", .string), .string(roots))
+    }
+
+    func testInsecureTlsIsAnExplicitChoice() throws {
+        try start(tls: .insecure)
+        XCTAssertEqual(try read("tls-verify", .flag), .flag(false))
+    }
+
+    func testARootsFileWithoutACertificateFailsTheStart() throws {
+        let file = try temporaryFile("roots.pem", contents: "not a certificate\n")
+        XCTAssertThrowsError(try start(tls: .verify(caFile: file))) { error in
+            XCTAssertEqual((error as? MpvError)?.description, "tls-ca-file \(file): no PEM certificate to read")
+        }
+        XCTAssertFalse(core.queue.sync { core.isRunning })
+    }
+
+    func testAMissingRootsFileFailsTheStart() {
+        XCTAssertThrowsError(try start(tls: .verify(caFile: "/no/such/roots.pem"))) { error in
+            XCTAssertEqual((error as? MpvError)?.description, "tls-ca-file /no/such/roots.pem: no PEM certificate to read")
+        }
+    }
+
+    func testAnOptionThatTurnsVerificationOffFailsTheStart() throws {
+        XCTAssertThrowsError(try start(tls: .verify(caFile: try systemRoots()), extra: [MpvOption("tls-verify", "no")])) { error in
+            XCTAssertEqual((error as? MpvError)?.code, MPV_ERROR_OPTION_ERROR.rawValue)
+            XCTAssertTrue((error as? MpvError)?.description.hasPrefix("tls-verify=no ") == true)
+        }
+        XCTAssertFalse(core.queue.sync { core.isRunning })
+    }
+
+    // MARK: Locale
+
+    func testANumericLocaleOtherThanCFailsTheStartByName() throws {
+        guard setlocale(LC_NUMERIC, "de_DE.UTF-8") != nil else { throw XCTSkip("no de_DE.UTF-8 locale") }
+        defer { setlocale(LC_NUMERIC, "C") }
+        XCTAssertThrowsError(try start()) { error in
+            XCTAssertEqual((error as? MpvError)?.description, "mpv_create failed (LC_NUMERIC is \"de_DE.UTF-8\"; libmpv runs only in \"C\")")
+        }
+        // The core leaves the process's locale as it was.
+        XCTAssertEqual(String(cString: setlocale(LC_NUMERIC, nil)), "de_DE.UTF-8")
+    }
+
+    // MARK: The end
+
+    func testRequestsWhileNotRunningCompleteAtOnce() throws {
+        var errors: [Int32] = []
+        core.queue.sync {
+            core.command(["stop"]) { errors.append($0?.code ?? 0) }
+        }
+        try start()
+        core.queue.sync {
+            core.destroy()
+            core.getProperty("volume", format: .double) { result in
+                guard case let .failure(error) = result else { return XCTFail("read \(result)") }
+                errors.append(error.code)
+            }
+        }
+        XCTAssertEqual(errors, [MPV_ERROR_UNINITIALIZED.rawValue, MPV_ERROR_UNINITIALIZED.rawValue])
+    }
+
+    func testDestroyCompletesTheRequestsInFlightOnce() throws {
+        var answers: [String] = []
+        try core.queue.sync {
+            try core.start(configuration(), onEvent: record)
+            core.getProperty("mpv-version", format: .string) { result in
+                guard case let .failure(error) = result else { return XCTFail("read \(result)") }
+                answers.append(error.description)
+            }
+            core.setProperty("volume", 42) { answers.append($0?.description ?? "accepted") }
+            core.destroy()
+        }
+        XCTAssertEqual(answers, [
+            "get mpv-version failed: the core ended before mpv answered",
+            "set volume=42.0 failed: the core ended before mpv answered",
+        ])
+        flush()
+        XCTAssertEqual(answers.count, 2)
+    }
+
+    func testADroppedCoreEndsItsHandleOnItsQueue() throws {
+        var dropped: MpvCore? = MpvCore()
+        let queue = dropped!.queue
+        let configuration = try configuration()
+        weak var shownLayer: CALayer?
+        try autoreleasepool {
+            let layer = CALayer()
+            shownLayer = layer
+            try queue.sync { try dropped!.start(configuration, layer: layer) { _ in } }
+        }
+        var answers: [String] = []
+        let answered = expectation(description: "answered")
+        let requested = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        // The queue stays busy until the core is let go of, so mpv's answer can't be handed over before.
+        queue.async {
+            dropped!.getProperty("mpv-version", format: .string) { result in
+                guard case let .failure(error) = result else { return answers.append("read \(result)") }
+                answers.append(error.description)
+                answered.fulfill()
+            }
+            requested.signal()
+            release.wait()
+        }
+        requested.wait()
+        dropped = nil
+        XCTAssertNotNil(shownLayer, "the layer outlives the handle that presents into it")
+        release.signal()
+        wait(for: [answered], timeout: 10)
+        queue.sync {}
+        XCTAssertNil(shownLayer, "the core let go of its layer once its handle was gone")
+        XCTAssertEqual(answers, ["get mpv-version failed: the core ended before mpv answered"])
+    }
+
+    func testMpvsShutdownEndsTheHandle() throws {
+        try start()
+        let shutdown = expectation(description: "shutdown")
+        onEvent = { event in
+            if case .shutdown = event { shutdown.fulfill() }
+        }
+        core.queue.async { [core] in core!.command(["quit"]) }
+        wait(for: [shutdown], timeout: 10)
+        XCTAssertFalse(core.queue.sync { core.isRunning })
+        flush()
+        guard case .shutdown = events.last else { return XCTFail("after shutdown: \(events.suffix(3))") }
+    }
+
+    func testACallbackThatDestroysEndsTheBatch() throws {
+        try start()
+        let destroyed = expectation(description: "destroyed")
+        var eventsAtDestroy = -1
+        core.queue.async { [self] in
+            core.setProperty("volume", 42) { [self] _ in
+                core.destroy()
+                eventsAtDestroy = events.count
+                destroyed.fulfill()
+            }
+        }
+        wait(for: [destroyed], timeout: 10)
+        flush()
+        XCTAssertEqual(events.count, eventsAtDestroy, "no event after destroy: \(events.suffix(3))")
+    }
+
+    func testACallbackCanStartTheCoreAgain() throws {
+        try start()
+        let changed = expectation(description: "volume 42 in the new start")
+        var oldEventsAfterRestart = 0
+        var restarted = false
+        onEvent = { _ in if restarted { oldEventsAfterRestart += 1 } }
+        core.queue.async { [self] in
+            // Its reply comes in a drain of the first start.
+            core.setProperty("mute", "yes") { [self] _ in
+                core.destroy()
+                do {
+                    try core.start(configuration()) { event in
+                        if case let .propertyChanged("volume", value) = event, value == .double(42) { changed.fulfill() }
+                    }
+                } catch {
+                    XCTFail("restart: \(error)")
+                }
+                restarted = true
+                core.setProperty("volume", 42)
+            }
+        }
+        wait(for: [changed], timeout: 10)
+        flush()
+        XCTAssertEqual(oldEventsAfterRestart, 0, "the first start's events stop at its end")
+    }
+
+    // MARK: Helpers
+
+    private func configuration(tls: MpvTLS? = nil, extra: [MpvOption] = []) throws -> MpvConfiguration {
+        MpvConfiguration(
+            tls: try tls ?? .verify(caFile: systemRoots()),
+            options: [
+                MpvOption("vo", "null"),
+                MpvOption("ao", "null"),
+                MpvOption("load-scripts", "no", ifAvailable: true),
+                MpvOption("osc", "no", ifAvailable: true),
+            ] + extra,
+            observedProperties: [MpvObservation("volume", .double)]
+        )
+    }
+
+    private func start(tls: MpvTLS? = nil, extra: [MpvOption] = [], layer: CALayer? = nil) throws {
+        let configuration = try configuration(tls: tls, extra: extra)
+        try core.queue.sync { try core.start(configuration, layer: layer, onEvent: record) }
+    }
+
+    private var record: (MpvEvent) -> Void {
+        { [unowned self] event in
+            events.append(event)
+            onEvent?(event)
+        }
+    }
+
+    /// Reads `name` on the core's queue and waits for mpv's answer.
+    private func read(_ name: String, _ format: MpvFormat) throws -> MpvValue {
+        let answered = expectation(description: "read \(name)")
+        var answer: Result<MpvValue, MpvError>?
+        core.queue.async { [core] in
+            core!.getProperty(name, format: format) {
+                answer = $0
+                answered.fulfill()
+            }
+        }
+        wait(for: [answered], timeout: 10)
+        return try XCTUnwrap(answer).get()
+    }
+
+    /// Runs what the core's queue holds; nothing can join it once the handle is gone.
+    private func flush() {
+        core.queue.sync {}
+    }
+
+    /// macOS's own PEM of the roots it trusts.
+    private func systemRoots() throws -> String {
+        let path = "/etc/ssl/cert.pem"
+        guard FileManager.default.isReadableFile(atPath: path) else { throw XCTSkip("no \(path)") }
+        return path
+    }
+
+    private func temporaryFile(_ name: String, contents: String) throws -> String {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent(name)
+        try Data(contents.utf8).write(to: file)
+        return file.path
+    }
+}

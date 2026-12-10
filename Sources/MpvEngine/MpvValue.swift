@@ -9,7 +9,7 @@ func mpvString(_ cString: UnsafePointer<CChar>) -> String {
     return String(String.UnicodeScalarView(bytes.map { Unicode.Scalar($0) }))
 }
 
-/// The formats the engine reads properties in (`MpvEngine.getProperty`, `MpvObservation`). A node property read as a
+/// The formats the core reads properties in (`MpvCore.getProperty`, `MpvObservation`). A node property read as a
 /// string is mpv's JSON of the node.
 public enum MpvFormat: Sendable {
     case string
@@ -28,35 +28,37 @@ public enum MpvFormat: Sendable {
 }
 
 /// One property value mpv reported (an observed change, a read), copied out of libmpv's event memory (which is only
-/// valid until the next `mpv_wait_event`). At most one field is set, by the format the property was read in; none
-/// when the property is unavailable. A double that is not finite reads as none.
-public struct MpvValue: Equatable, Sendable {
-    public private(set) var double: Double?
-    public private(set) var int: Int64?
-    public private(set) var flag: Bool?
-    public private(set) var string: String?
+/// valid until the next `mpv_wait_event`): one value of the format the property was read in, or `unavailable`.
+public enum MpvValue: Equatable, Sendable {
+    /// mpv has no value for the property, or reported a double that is not finite.
+    case unavailable
+    case flag(Bool)
+    case int64(Int64)
+    case double(Double)
+    case string(String)
 
-    public init(double: Double? = nil, int: Int64? = nil, flag: Bool? = nil, string: String? = nil) {
-        self.double = double.flatMap { $0.isFinite ? $0 : nil }
-        self.int = int
-        self.flag = flag
-        self.string = string
-    }
+    public var flag: Bool? { if case let .flag(value) = self { value } else { nil } }
+    public var int64: Int64? { if case let .int64(value) = self { value } else { nil } }
+    public var double: Double? { if case let .double(value) = self { value } else { nil } }
+    public var string: String? { if case let .string(value) = self { value } else { nil } }
 
     init(_ property: mpv_event_property) {
-        guard let data = property.data else { return }
+        guard let data = property.data else {
+            self = .unavailable
+            return
+        }
         switch property.format {
         case MPV_FORMAT_DOUBLE:
             let value = data.assumingMemoryBound(to: Double.self).pointee
-            double = value.isFinite ? value : nil
+            self = value.isFinite ? .double(value) : .unavailable
         case MPV_FORMAT_INT64:
-            int = data.assumingMemoryBound(to: Int64.self).pointee
+            self = .int64(data.assumingMemoryBound(to: Int64.self).pointee)
         case MPV_FORMAT_FLAG:
-            flag = data.assumingMemoryBound(to: Int32.self).pointee != 0
+            self = .flag(data.assumingMemoryBound(to: Int32.self).pointee != 0)
         case MPV_FORMAT_STRING:
-            string = data.assumingMemoryBound(to: UnsafePointer<CChar>?.self).pointee.map(mpvString)
+            self = data.assumingMemoryBound(to: UnsafePointer<CChar>?.self).pointee.map { .string(mpvString($0)) } ?? .unavailable
         default:
-            break
+            self = .unavailable
         }
     }
 }

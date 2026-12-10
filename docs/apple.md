@@ -23,37 +23,73 @@ of everything built here, ship as the `_MPVKit` target's resources
 libmpv, for iOS, tvOS and macOS. It holds no player logic: a player decides
 what to set, observe and show, and builds on these pieces.
 
-- `MpvEngine`: one libmpv handle. `start(_:)` creates it from an
-  `MpvConfiguration` (the options in order, `wid`, the TLS roots file FFmpeg
-  trusts, a config directory, the observed properties); the first libmpv call
+- **Requirements.** Swift 6.2 (Xcode 26) or later: the product builds against
+  the iOS, tvOS and macOS 26 SDKs, and an older compiler stops at an `#error`
+  saying so. The manifest stays at tools version 5.8, MPVKit's own floor;
+  an app that depends only on `MPVKit` never builds `MpvEngine`.
+- **Versions.** `MpvEngine` has no version of its own. A consumer pins a
+  commit of this repository, as it does for MPVKit's binaries; a commit that
+  changes `MpvEngine`'s API marks its subject as a breaking change
+  (`feat(apple)!:`).
+- `MpvCore`: one libmpv core. `start(_:layer:onEvent:)` creates its handle
+  from an `MpvConfiguration` (TLS, the options in order, a config directory,
+  the observed properties) with `layer` as mpv's `wid`; the first libmpv call
   that fails ends the handle and is thrown as an `MpvError`. Commands,
-  property writes and reads use libmpv's async API, each with an optional
-  completion. Events (`MpvEvent`: property changes as `MpvValue`, file
-  start, load, restart and end, log lines, a failed request without a
-  completion, and `drained` after each batch) arrive in `onEvent`.
-  `destroy()` ends the handle.
-- Threading: the engine is confined to its serial `queue`; every call is made
-  there and every event and completion runs there. Nothing blocks on libmpv,
-  as vo_avfoundation `dispatch_sync`s layer work to the main thread.
+  property writes and reads use libmpv's async API. Events (`MpvEvent`:
+  property changes as `MpvValue`, file start, load, restart and end, log
+  lines, a failed request without a completion, `drained` after each batch,
+  and `shutdown`) go to `onEvent` until the handle ends; `setLogLevel(_:)`
+  changes the log level the start set. `MpvEvent` gains cases as the core
+  reports more of libmpv's events: a switch over it keeps a `default`.
+- **Threading.** The core is confined to its own serial `queue`: every call
+  is made there, which every build checks (a call from elsewhere traps), and
+  every event and completion runs there. vo_avfoundation `dispatch_sync`s
+  layer work to the main thread, so the main thread never waits for `queue`.
+  `queue` waits for the player only in `start` and `destroy`
+  (`mpv_initialize`, `mpv_terminate_destroy`).
+- **The end.** `destroy()`, mpv's own shutdown (a `quit`: the core ends the
+  handle, then reports `shutdown`), or letting go of a running core, which
+  then ends on its queue. The core keeps `layer` until its handle is gone.
+  Every request completes exactly once: with mpv's answer, or with
+  `MPV_ERROR_UNINITIALIZED` when the core isn't running or ends first. A
+  callback may destroy or start the core again: the batch it came from ends
+  there, and no event of an ended start follows.
+- **TLS.** `MpvConfiguration.tls` has no default. `.verify(caFile:)` sets
+  `tls-verify=yes` with a PEM of the roots to trust: mpv-build's FFmpeg uses
+  OpenSSL, which reads neither the system's trust store nor the app's, so
+  the app ships or writes that file (Mozilla's roots, as curl publishes them
+  in `cacert.pem`, with any it trusts besides). `start` fails when the file
+  holds no certificate. `.insecure` (`tls-verify=no`) is the explicit opt-out.
+  An option or a config file that changes either value fails the start.
+- **Locale.** libmpv runs only in the C numeric locale, which Apple processes
+  start in. The core never changes it: in another, `start` fails with an
+  error naming it, and an app that calls `setlocale(LC_ALL, "")` sets
+  `LC_NUMERIC` back to `"C"` itself before starting a core.
 - `MpvAppleOutput`: vo_avfoundation's and the audio outputs' options for each
   platform, the `ao` list, and the formats passthrough names in `audio-spdif`.
 - `MpvConfiguration.fallbackFontDirectory(font:in:)`: a config directory whose
   `subfont.ttf` links to a font, libass's last resort where FreeType can't read
   the system's CJK fallback.
-- `AVSampleBufferDisplayLayer` (vo_avfoundation's `wid`): `place(in:scale:)`,
-  `show(gravity:zoom:stretchX:stretchY:logger:clip:)` (fit, stretch and zoom
-  by the layer's transform, which keeps HDR and Dolby Vision) and
-  `showExtendedDynamicRange(_:logger:)`.
+- `MpvDisplayLayer`, on the main thread, where vo_avfoundation reads its
+  layer: `place(_:in:scale:)`, `show(_:gravity:zoom:stretchX:stretchY:logger:clip:)`
+  (fit, stretch and zoom by the layer's transform, which keeps HDR and Dolby
+  Vision), `showExtendedDynamicRange(_:_:logger:)` (iOS 17 and macOS 14 on)
+  and `capture(_:)`: the frame on screen with vo_avfoundation's subtitles over
+  it, which mpv's `screenshot` can't take of a hardware-decoded frame (iOS and
+  tvOS 17.4, macOS 14.4 on).
 - `MpvDisplayFormat`: what the display should be set up for while a video
   plays, with the Dolby Vision profile the decoder outputs (profile 7 becomes
-  8.1), and `formatDescription(range:)` for tvOS's `AVDisplayCriteria`.
+  8.1), the video's peak and colour tags (`extendsDynamicRange`: EDR only for
+  a video brighter than SDR white), and `formatDescription(range:)` for
+  tvOS's `AVDisplayCriteria`.
 
 `swift test` covers what runs without a video: value conversion, option
 building, the font directory, the display format and its Dolby Vision record,
-and a real handle with `vo=null` and `ao=null` (start, a failing option,
-property writes, reads and observation, command failures, the end). What
-needs a picture (the display layer, EDR, the display mode switch, playback
-through vo_avfoundation) runs only in an app, on a device or a simulator.
+and a real core with `vo=null` and `ao=null` (start, a failing option, TLS as
+mpv took it, the locale, property writes, reads and observation, command
+failures, and every way it ends). What needs a picture (the display layer,
+EDR, frame capture, the display mode switch, playback through
+vo_avfoundation) runs only in an app, on a device or a simulator.
 
 ## Testing a local build in the Demo apps
 

@@ -1,4 +1,6 @@
 // swift-tools-version:5.8
+// MPVKit's floor. The MpvEngine product needs Swift 6.2 (Xcode 26) and says so when built with less; MPVKit's own
+// consumers never build it.
 
 import PackageDescription
 
@@ -10,8 +12,8 @@ let package = Package(
             name: "MPVKit",
             targets: ["_MPVKit"]
         ),
-        // A Swift engine over libmpv: the handle, its options and event loop, typed property values, async requests,
-        // and the display layer and format of vo_avfoundation's video (Sources/MpvEngine).
+        // A Swift engine over libmpv: the core (its handle, options, event loop and async requests), typed property
+        // values, and the display layer and format of vo_avfoundation's video (Sources/MpvEngine, docs/apple.md).
         .library(
             name: "MpvEngine",
             targets: ["MpvEngine"]
@@ -73,7 +75,9 @@ let package = Package(
             // `_MPVKit` rather than `Libmpv` alone: it links everything libmpv needs (FFmpeg, libass, the system
             // frameworks) and brings the licence bundle.
             dependencies: ["_MPVKit"],
-            path: "Sources/MpvEngine"
+            path: "Sources/MpvEngine",
+            // Concurrency checked in full, as the Swift 6 language mode checks it.
+            swiftSettings: [.enableUpcomingFeature("StrictConcurrency")]
         ),
         .testTarget(
             name: "MpvEngineTests",

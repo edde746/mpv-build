@@ -14,39 +14,46 @@ final class MpvValueTests: XCTestCase {
     }
 
     func testDoubleProperty() {
-        XCTAssertEqual(value(of: 23.976, MPV_FORMAT_DOUBLE), MpvValue(double: 23.976))
+        XCTAssertEqual(value(of: 23.976, MPV_FORMAT_DOUBLE), .double(23.976))
     }
 
-    func testNonFiniteDoubleReadsAsNone() {
-        XCTAssertEqual(value(of: Double.nan, MPV_FORMAT_DOUBLE), MpvValue())
-        XCTAssertEqual(value(of: Double.infinity, MPV_FORMAT_DOUBLE), MpvValue())
-        XCTAssertNil(MpvValue(double: .nan).double)
+    func testNonFiniteDoubleReadsAsUnavailable() {
+        XCTAssertEqual(value(of: Double.nan, MPV_FORMAT_DOUBLE), .unavailable)
+        XCTAssertEqual(value(of: Double.infinity, MPV_FORMAT_DOUBLE), .unavailable)
     }
 
     func testInt64Property() {
-        XCTAssertEqual(value(of: Int64(-7), MPV_FORMAT_INT64), MpvValue(int: -7))
+        XCTAssertEqual(value(of: Int64(-7), MPV_FORMAT_INT64), .int64(-7))
     }
 
     func testFlagProperty() {
-        XCTAssertEqual(value(of: Int32(1), MPV_FORMAT_FLAG), MpvValue(flag: true))
-        XCTAssertEqual(value(of: Int32(0), MPV_FORMAT_FLAG), MpvValue(flag: false))
+        XCTAssertEqual(value(of: Int32(1), MPV_FORMAT_FLAG), .flag(true))
+        XCTAssertEqual(value(of: Int32(0), MPV_FORMAT_FLAG), .flag(false))
     }
 
     func testStringProperty() {
         "hevc".withCString { text in
-            XCTAssertEqual(value(of: Optional(text), MPV_FORMAT_STRING), MpvValue(string: "hevc"))
+            XCTAssertEqual(value(of: Optional(text), MPV_FORMAT_STRING), .string("hevc"))
         }
+    }
+
+    func testAValueHasOnlyItsFormat() {
+        let value = MpvValue.double(2)
+        XCTAssertEqual(value.double, 2)
+        XCTAssertNil(value.int64)
+        XCTAssertNil(value.flag)
+        XCTAssertNil(value.string)
     }
 
     func testUnavailablePropertyHasNoValue() {
         "volume".withCString { name in
             let property = mpv_event_property(name: name, format: MPV_FORMAT_NONE, data: nil)
-            XCTAssertEqual(MpvValue(property), MpvValue())
+            XCTAssertEqual(MpvValue(property), .unavailable)
         }
     }
 
     func testNodePropertyIsNotRead() {
-        XCTAssertEqual(value(of: Int64(0), MPV_FORMAT_NODE), MpvValue())
+        XCTAssertEqual(value(of: Int64(0), MPV_FORMAT_NODE), .unavailable)
     }
 
     func testErrorMessageIsMpvs() {
