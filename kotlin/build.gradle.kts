@@ -1,5 +1,24 @@
+import com.android.build.api.artifact.ScopedArtifact
+import com.android.build.api.variant.LibraryAndroidComponentsExtension
+import com.android.build.api.variant.ScopedArtifacts
 import com.vanniktech.maven.publish.DeploymentValidation
 import com.vanniktech.maven.publish.MavenPublishBaseExtension
+import java.util.jar.JarFile
+import kotlinx.validation.api.dump
+import kotlinx.validation.api.filterOutNonPublic
+import kotlinx.validation.api.loadApiFromJvmClasses
+import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
+import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
+import org.jetbrains.kotlin.gradle.dsl.abi.ExperimentalAbiValidation
+
+buildscript {
+    dependencies {
+        // The JVM API reader of DumpAndroidAbi: the library Kotlin's own ABI validation grew from, and what it reads with.
+        classpath(libs.binary.compatibility.validator)
+        classpath(libs.kotlin.metadata.jvm)
+        classpath(libs.asm.tree)
+    }
+}
 
 plugins {
     alias(libs.plugins.kotlin.multiplatform) apply false
@@ -12,16 +31,125 @@ plugins {
     alias(libs.plugins.maven.publish) apply false
 }
 
+/**
+ * The public JVM API of an Android library's release classes ([jars] and [dirs]) into [dump], in the format of Kotlin's
+ * ABI validation. It reads AGP's output because Kotlin's ABI validation doesn't see the classes of AGP's built-in
+ * Kotlin.
+ */
+abstract class DumpAndroidAbi : DefaultTask() {
+    @get:Classpath
+    abstract val jars: ListProperty<RegularFile>
+
+    @get:Classpath
+    abstract val dirs: ListProperty<Directory>
+
+    @get:OutputFile
+    abstract val dump: RegularFileProperty
+
+    @TaskAction
+    fun write() {
+        val fromJars = jars.get().flatMap { JarFile(it.asFile).use { jar -> jar.loadApiFromJvmClasses() } }
+        val fromDirs = dirs.get().asSequence()
+            .flatMap { dir -> dir.asFile.walk().filter { it.isFile && it.name.endsWith(".class") } }
+            .map { it.readBytes().inputStream() }
+            .loadApiFromJvmClasses()
+        dump.get().asFile.writeText((fromJars + fromDirs).filterOutNonPublic().dump(StringBuilder()).toString())
+    }
+}
+
+/** Fails unless [actual] (the code's API) equals [reference] (the committed dump). */
+abstract class CheckAndroidAbi : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val actual: RegularFileProperty
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val reference: ConfigurableFileCollection
+
+    @TaskAction
+    fun check() {
+        val committed = reference.singleFile
+        if (!committed.isFile) throw GradleException("No ABI dump $committed: run updateKotlinAbi and commit it")
+        if (committed.readText() != actual.get().asFile.readText()) {
+            throw GradleException(
+                "The public API differs from $committed. A deliberate change: run updateKotlinAbi and commit the dump. " +
+                    "Its API now:\n${actual.get().asFile.readText()}",
+            )
+        }
+    }
+}
+
 // Every module publishes as dev.edde746:<module> at gradle.properties' mpvEngine.version. Maven Central:
-// `./gradlew publishToMavenCentral` uploads, signs and releases, with the credentials and the signing key in
+// `./gradlew publishToMavenCentral` uploads and signs every module as one deployment and waits until Central has
+// validated it; it is released from the Central Portal (Deployments, Publish). The credentials and the signing key are
 // ORG_GRADLE_PROJECT_mavenCentralUsername, ..._mavenCentralPassword, ..._signingInMemoryKey and
-// ..._signingInMemoryKeyPassword (the publish-kotlin workflow sets them from the repository's secrets).
+// ..._signingInMemoryKeyPassword (the publish-kotlin workflow sets them from the `release` environment).
 subprojects {
     group = "dev.edde746"
     version = providers.gradleProperty("mpvEngine.version").get()
-    plugins.withId("com.vanniktech.maven.publish") {
+
+    // Every archive a module publishes (jars, sources and javadoc jars, AARs, klibs) carries the GPL's text and the
+    // notice, under a folder of the module's own so a fat jar or an APK keeps every module's.
+    val licenses = files(rootProject.file("../LICENSE"), rootProject.file("NOTICE"))
+    val licenseDir = "META-INF/licenses/${project.name}"
+    tasks.withType<AbstractArchiveTask>().configureEach {
+        from(licenses) { into(licenseDir) }
+    }
+
+    // The public API's dump, api/ in each module: `./gradlew updateKotlinAbi` rewrites it after a deliberate change,
+    // `check` fails while the code's API differs from it (checkKotlinAbi).
+    for (id in listOf("org.jetbrains.kotlin.multiplatform", "org.jetbrains.kotlin.jvm")) {
+        pluginManager.withPlugin(id) {
+            @OptIn(ExperimentalAbiValidation::class)
+            val check = when (val kotlin = extensions.getByName("kotlin")) {
+                is KotlinMultiplatformExtension -> kotlin.abiValidation.checkTaskProvider
+                is KotlinJvmProjectExtension -> kotlin.abiValidation.checkTaskProvider
+                else -> throw GradleException("${project.path}: no ABI validation for ${kotlin::class}")
+            }
+            tasks.named("check") { dependsOn(check) }
+        }
+    }
+    // An Android library: the same tasks and dump over its release classes.
+    pluginManager.withPlugin("com.android.library") {
+        val dump = tasks.register<DumpAndroidAbi>("dumpAndroidAbi") {
+            dump.set(layout.buildDirectory.file("abi/${project.name}.api"))
+        }
+        extensions.configure<LibraryAndroidComponentsExtension> {
+            onVariants(selector().withBuildType("release")) { variant ->
+                variant.artifacts.forScope(ScopedArtifacts.Scope.PROJECT)
+                    .use(dump)
+                    .toGet(ScopedArtifact.CLASSES, DumpAndroidAbi::jars, DumpAndroidAbi::dirs)
+            }
+        }
+        val committed = layout.projectDirectory.file("api/${project.name}.api")
+        tasks.register<Copy>("updateKotlinAbi") {
+            description = "Writes the public API's dump to api/."
+            from(dump.flatMap { it.dump })
+            into(layout.projectDirectory.dir("api"))
+        }
+        val check = tasks.register<CheckAndroidAbi>("checkKotlinAbi") {
+            description = "Checks the public API against its dump in api/."
+            group = "verification"
+            actual.set(dump.flatMap { it.dump })
+            reference.from(committed)
+        }
+        tasks.named("check") { dependsOn(check) }
+    }
+
+    plugins.withId("com.vanniktech.maven.publish.base") {
+        // `./gradlew publishAllPublicationsToStagingRepository`: the publication as Central would get it, in
+        // build/staging-repo, for the consumer check (consumer-check/) before a release.
+        extensions.configure<PublishingExtension> {
+            repositories {
+                maven {
+                    name = "staging"
+                    url = uri(rootProject.layout.buildDirectory.dir("staging-repo"))
+                }
+            }
+        }
         extensions.configure<MavenPublishBaseExtension> {
-            publishToMavenCentral(automaticRelease = true, validateDeployment = DeploymentValidation.PUBLISHED)
+            publishToMavenCentral(automaticRelease = false, validateDeployment = DeploymentValidation.VALIDATED)
             // Central needs every file signed; without a key (publishToMavenLocal, a local build) nothing is.
             if (providers.gradleProperty("signingInMemoryKey").isPresent) {
                 signAllPublications()
@@ -33,7 +161,7 @@ subprojects {
                 inceptionYear.set("2026")
                 licenses {
                     license {
-                        name.set("GPL-3.0")
+                        name.set("GPL-3.0-only")
                         url.set("https://www.gnu.org/licenses/gpl-3.0.txt")
                         distribution.set("repo")
                     }

@@ -15,6 +15,10 @@ kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serializa
 kotlinx-io-core = { module = "org.jetbrains.kotlinx:kotlinx-io-core", version.ref = "kotlinx-io" }
 compose-foundation = { module = "org.jetbrains.compose.foundation:foundation", version.ref = "compose-multiplatform" }
 androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidx-test-runner" }
+# The build's own: the Android modules' ABI dump (build.gradle.kts).
+binary-compatibility-validator = { module = "org.jetbrains.kotlinx:binary-compatibility-validator", version = "0.18.2" }
+kotlin-metadata-jvm = { module = "org.jetbrains.kotlin:kotlin-metadata-jvm", version.ref = "kotlin" }
+asm-tree = { module = "org.ow2.asm:asm-tree", version = "9.9" }
 
 [plugins]
 kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }
