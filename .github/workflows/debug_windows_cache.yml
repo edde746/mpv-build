@@ -50,19 +50,26 @@ jobs:
           echo "===== matching non-log files ====="
           find build/windows -path "*${{ inputs.pattern }}*" ! -name '*.log' -maxdepth 6 | head -40
 
-      # What the restored tree built: every git package's recorded remote and
-      # ref (its gitinfo.txt) beside the commit its source sits at, and the
-      # rust toolchain. platforms/windows/packages.json pins come from here.
+      # What the restored tree built: every git package's recorded remote
+      # beside the commit its source sits at, the upstream commit that is
+      # (winbuild's `git am` patch steps commit on top of it) and the branch
+      # it tracks, and the rust toolchain.
       - name: Print the source revisions
         run: |
-          printf 'REV\tpackage\tcommit\trecorded\n'
+          printf 'REV\tpackage\thead\tupstream base\ttracked\trecorded\n'
           find build/windows/${{ inputs.arch }} -name '*-gitinfo.txt' -path '*-stamp/*' | sort | while read -r info; do
             pkg="$(basename "$info" -gitinfo.txt)"
             src="$(sed -n 's/^source_dir=//p' "$info")"
             head="$(git -C "$src" rev-parse HEAD 2> /dev/null || echo none)"
+            tracked="$(git -C "$src" rev-parse --abbrev-ref '@{u}' 2> /dev/null || echo -)"
+            base="$(git -C "$src" merge-base HEAD '@{u}' 2> /dev/null || echo "$head")"
             recorded="$(grep -E '^(repository|remote|tag)=' "$info" | paste -sd ' ')"
-            printf 'REV\t%s\t%s\t%s\n' "$pkg" "$head" "$recorded"
+            printf 'REV\t%s\t%s\t%s\t%s\t%s\n' "$pkg" "$head" "$base" "$tracked" "$recorded"
           done
           find build/windows/rustup -path '*/toolchains/*/bin/rustc' | while read -r rustc; do
             printf 'RUST\t%s\t%s\n' "$rustc" "$("$rustc" --version)"
           done
+          # cppwinrt generates its headers from a Windows.winmd it downloads.
+          find build/windows/${{ inputs.arch }} -name Windows.winmd -exec sha256sum {} + | sed 's/^/WINMD\t/'
+          find build/windows/${{ inputs.arch }} -path '*cppwinrt-stamp/cppwinrt-install' \
+            -printf 'WINMD\t%p\t%TY-%Tm-%TdT%TH:%TM:%TS\n'
