@@ -661,7 +661,6 @@ public final class com/edde746/mpv/engine/HardwareDecoder : java/lang/Enum {
 	public static final field APPLE Lcom/edde746/mpv/engine/HardwareDecoder;
 	public static final field APPLE_SIMULATOR Lcom/edde746/mpv/engine/HardwareDecoder;
 	public static final field LINUX Lcom/edde746/mpv/engine/HardwareDecoder;
-	public static final field LINUX_EGL Lcom/edde746/mpv/engine/HardwareDecoder;
 	public static final field WINDOWS Lcom/edde746/mpv/engine/HardwareDecoder;
 	public static fun getEntries ()Lkotlin/enums/EnumEntries;
 	public final fun getHwdec ()Ljava/lang/String;

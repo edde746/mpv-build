@@ -16,17 +16,10 @@ public enum class HardwareDecoder(public val hwdec: String) {
     WINDOWS("auto"),
 
     /**
-     * Copy-back decoding, for a GLX context (the GL video host's, through Skiko): mpv's VAAPI GL interop needs EGL
-     * (mpv's manual: `vaapi` works with an `x11egl`, `wayland` or `drm` context, not GLX), so `vaapi-copy` is the most
-     * AMD and Intel get there; NVIDIA's `nvdec` copies back too.
+     * mpv's own probe, for the Linux video plane: mpv renders through an EGL context on the Wayland connection, where
+     * VAAPI's GL interop shows decoded frames without a copy (`vaapi`, AMD and Intel).
      */
-    LINUX("auto-copy"),
-
-    /**
-     * mpv's own probe, for a host that renders through an EGL context on Wayland (a video plane): VAAPI's zero-copy GL
-     * interop works there.
-     */
-    LINUX_EGL("auto"),
+    LINUX("auto"),
 
     /** VideoToolbox, on iPhones, iPads, Apple TVs and Macs. */
     APPLE("videotoolbox"),

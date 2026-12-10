@@ -198,7 +198,6 @@ final enum class com.edde746.mpv.engine/HardwareDecoder : kotlin/Enum<com.edde74
     enum entry APPLE // com.edde746.mpv.engine/HardwareDecoder.APPLE|null[0]
     enum entry APPLE_SIMULATOR // com.edde746.mpv.engine/HardwareDecoder.APPLE_SIMULATOR|null[0]
     enum entry LINUX // com.edde746.mpv.engine/HardwareDecoder.LINUX|null[0]
-    enum entry LINUX_EGL // com.edde746.mpv.engine/HardwareDecoder.LINUX_EGL|null[0]
     enum entry WINDOWS // com.edde746.mpv.engine/HardwareDecoder.WINDOWS|null[0]
 
     final val entries // com.edde746.mpv.engine/HardwareDecoder.entries|#static{}entries[0]
