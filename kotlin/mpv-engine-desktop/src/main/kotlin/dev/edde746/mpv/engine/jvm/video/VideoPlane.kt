@@ -460,11 +460,12 @@ internal class VideoPlane private constructor(
     }
 
     /**
-     * Frees mpv's render context on the plane's thread and takes the video off screen; [unbound] counts down once done
-     * (it must be, before mpv_terminate_destroy).
+     * Frees mpv's render context on the plane's thread and takes the video off screen, then calls [done] with true;
+     * with false when that failed or the plane's thread had stopped, when the context may still be on mpv's core (and
+     * mpv_terminate_destroy must not run).
      */
-    fun detach(unbound: CountDownLatch) {
-        if (!loop.post { detachOnLoop(); unbound.countDown() }) unbound.countDown()
+    fun detach(done: (detached: Boolean) -> Unit) {
+        guard.acknowledged(::detachOnLoop, done)
     }
 
     /**

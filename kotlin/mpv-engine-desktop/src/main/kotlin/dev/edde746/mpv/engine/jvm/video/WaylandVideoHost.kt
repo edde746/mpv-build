@@ -43,6 +43,8 @@ internal class WaylandVideoHost(private val log: EngineLog) : VideoHost {
     @Volatile private var planeError: String? = null
     @Volatile private var bound = false
     private val unbound = CountDownLatch(1)
+    /** The plane acknowledged freeing mpv's render context ([unbind]); only then may the core go. */
+    @Volatile private var detached = false
     @Volatile private var hdrAllowed = false
     @Volatile private var toneMapping = HdrToneMapping.COMPOSITOR
     private val parentPainted: () -> Unit = { plane?.parentFrame() }
@@ -93,11 +95,19 @@ internal class WaylandVideoHost(private val log: EngineLog) : VideoHost {
 
     override fun unbind(core: MpvCore) {
         val p = plane
-        if (p != null && bound) p.detach(unbound) else unbound.countDown()
+        if (p != null && bound) {
+            p.detach { ok ->
+                detached = ok
+                unbound.countDown()
+            }
+        } else {
+            detached = true
+            unbound.countDown()
+        }
     }
 
     override fun awaitUnbound(): Boolean {
-        val freed = unbound.await(UNBIND_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        val freed = unbound.await(UNBIND_TIMEOUT_SECONDS, TimeUnit.SECONDS) && detached
         val destroyed = destroyPlane()
         if (!freed || !destroyed) log.e(TAG) { "the video plane did not let go of mpv: the plane and the mpv core are left alive" }
         return freed && destroyed
