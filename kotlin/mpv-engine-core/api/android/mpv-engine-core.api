@@ -713,6 +713,7 @@ public final class dev/edde746/mpv/engine/ImportedSubtitleFont {
 
 public final class dev/edde746/mpv/engine/ImportedSubtitleFonts {
 	public fun <init> (Ljava/lang/String;)V
+	public fun <init> (Ljava/lang/String;Lkotlinx/coroutines/CoroutineDispatcher;)V
 	public final fun getDirectory ()Ljava/lang/String;
 	public final fun import ([BLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun list (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -1208,6 +1209,7 @@ public final class dev/edde746/mpv/engine/ServerStream {
 
 public final class dev/edde746/mpv/engine/ShaderDirectories : dev/edde746/mpv/engine/ShaderFiles {
 	public fun <init> (Ldev/edde746/mpv/engine/ShaderRenderer;Ldev/edde746/mpv/engine/BundledShaders;Ljava/lang/String;Ljava/lang/String;)V
+	public fun <init> (Ldev/edde746/mpv/engine/ShaderRenderer;Ldev/edde746/mpv/engine/BundledShaders;Ljava/lang/String;Ljava/lang/String;Lkotlinx/coroutines/CoroutineDispatcher;)V
 	public fun ambientLighting (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun delete (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun getRenderer ()Ldev/edde746/mpv/engine/ShaderRenderer;

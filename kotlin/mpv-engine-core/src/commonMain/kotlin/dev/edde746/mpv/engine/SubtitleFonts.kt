@@ -160,8 +160,12 @@ public class NotAFontException : Exception("Not a TrueType or OpenType font")
  * The fonts the user imported for the subtitles: copies in [directory], the app's own folder, each named by a random
  * id with the format's extension (`.ttf`, `.otf`), so nothing the user picked names a file here. A font of the same
  * full name as one imported before replaces it. An engine gives mpv every one of them (`sub-fonts-dir`).
+ *
+ * @param io where the file work runs: [Dispatchers.IO] for the constructor without it; an app's test passes its test
+ *   dispatcher.
  */
-public class ImportedSubtitleFonts internal constructor(public val directory: String, private val io: CoroutineDispatcher) {
+public class ImportedSubtitleFonts(public val directory: String, private val io: CoroutineDispatcher) {
+    /** Fonts whose file work runs on [Dispatchers.IO]. */
     public constructor(directory: String) : this(directory, Dispatchers.IO)
 
     private val lock = Mutex()

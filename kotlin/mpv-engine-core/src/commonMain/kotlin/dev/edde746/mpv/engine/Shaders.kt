@@ -206,14 +206,18 @@ public sealed interface BundledShaders {
  * a partial file, and loads of the same file at once wait for the one copy. Ambient lighting's shader is written into
  * [cacheDirectory] the same way. [customDirectory] holds the imported shaders, each named by a random id. A copy that
  * can't be written fails the call with the file system's error.
+ *
+ * @param io where the file work runs: [Dispatchers.IO] for the constructor without it; an app's test passes its test
+ *   dispatcher.
  */
-public class ShaderDirectories internal constructor(
+public class ShaderDirectories(
     override val renderer: ShaderRenderer,
     private val bundled: BundledShaders,
     private val cacheDirectory: String,
     private val customDirectory: String,
     private val io: CoroutineDispatcher,
 ) : ShaderFiles {
+    /** Directories whose file work runs on [Dispatchers.IO]. */
     public constructor(renderer: ShaderRenderer, bundled: BundledShaders, cacheDirectory: String, customDirectory: String) :
         this(renderer, bundled, cacheDirectory, customDirectory, Dispatchers.IO)
 

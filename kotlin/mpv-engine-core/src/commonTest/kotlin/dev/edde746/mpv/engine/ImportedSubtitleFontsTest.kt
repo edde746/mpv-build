@@ -1,5 +1,7 @@
 package dev.edde746.mpv.engine
 
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.io.buffered
@@ -11,6 +13,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.uuid.Uuid
 
@@ -65,5 +68,16 @@ class ImportedSubtitleFontsTest {
         fonts.remove("Inter")
         assertEquals(listOf(fira), fonts.list())
         assertEquals(listOf(fira.fileName), files())
+    }
+
+    @Test
+    fun theFileWorkWaitsForTheDispatcherGiven() = runTest {
+        val fonts = ImportedSubtitleFonts(directory, StandardTestDispatcher(testScheduler))
+        var imported: ImportedSubtitleFont? = null
+        launch(UnconfinedTestDispatcher(testScheduler)) { imported = fonts.import(TestFonts.font("Inter")) }
+        assertNull(imported)
+        assertEquals(emptyList(), files(), "nothing written before the test's scheduler runs the work")
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf(checkNotNull(imported).fileName), files())
     }
 }

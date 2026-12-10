@@ -1090,6 +1090,7 @@ final class dev.edde746.mpv.engine/ImportedSubtitleFont { // dev.edde746.mpv.eng
 
 final class dev.edde746.mpv.engine/ImportedSubtitleFonts { // dev.edde746.mpv.engine/ImportedSubtitleFonts|null[0]
     constructor <init>(kotlin/String) // dev.edde746.mpv.engine/ImportedSubtitleFonts.<init>|<init>(kotlin.String){}[0]
+    constructor <init>(kotlin/String, kotlinx.coroutines/CoroutineDispatcher) // dev.edde746.mpv.engine/ImportedSubtitleFonts.<init>|<init>(kotlin.String;kotlinx.coroutines.CoroutineDispatcher){}[0]
 
     final val directory // dev.edde746.mpv.engine/ImportedSubtitleFonts.directory|{}directory[0]
         final fun <get-directory>(): kotlin/String // dev.edde746.mpv.engine/ImportedSubtitleFonts.directory.<get-directory>|<get-directory>(){}[0]
@@ -1461,6 +1462,7 @@ final class dev.edde746.mpv.engine/ServerStream { // dev.edde746.mpv.engine/Serv
 
 final class dev.edde746.mpv.engine/ShaderDirectories : dev.edde746.mpv.engine/ShaderFiles { // dev.edde746.mpv.engine/ShaderDirectories|null[0]
     constructor <init>(dev.edde746.mpv.engine/ShaderRenderer, dev.edde746.mpv.engine/BundledShaders, kotlin/String, kotlin/String) // dev.edde746.mpv.engine/ShaderDirectories.<init>|<init>(dev.edde746.mpv.engine.ShaderRenderer;dev.edde746.mpv.engine.BundledShaders;kotlin.String;kotlin.String){}[0]
+    constructor <init>(dev.edde746.mpv.engine/ShaderRenderer, dev.edde746.mpv.engine/BundledShaders, kotlin/String, kotlin/String, kotlinx.coroutines/CoroutineDispatcher) // dev.edde746.mpv.engine/ShaderDirectories.<init>|<init>(dev.edde746.mpv.engine.ShaderRenderer;dev.edde746.mpv.engine.BundledShaders;kotlin.String;kotlin.String;kotlinx.coroutines.CoroutineDispatcher){}[0]
 
     final val renderer // dev.edde746.mpv.engine/ShaderDirectories.renderer|{}renderer[0]
         final fun <get-renderer>(): dev.edde746.mpv.engine/ShaderRenderer // dev.edde746.mpv.engine/ShaderDirectories.renderer.<get-renderer>|<get-renderer>(){}[0]
