@@ -1,0 +1,507 @@
+package com.edde746.mpv.engine.jvm
+
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.awt.ComposeWindow
+import com.edde746.mpv.engine.AudioChannels
+import com.edde746.mpv.engine.EngineError
+import com.edde746.mpv.engine.EngineState
+import com.edde746.mpv.engine.HardwareDecoder
+import com.edde746.mpv.engine.LoadRequest
+import com.edde746.mpv.engine.PlaybackOptions
+import com.edde746.mpv.engine.PlayerEngineListener
+import com.edde746.mpv.engine.jvm.core.MpvCore
+import com.edde746.mpv.engine.jvm.video.VideoHost
+import com.sun.net.httpserver.HttpServer
+import com.sun.net.httpserver.HttpsConfigurator
+import com.sun.net.httpserver.HttpsServer
+import java.net.InetSocketAddress
+import java.nio.file.Files
+import java.nio.file.Path
+import java.security.KeyStore
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+import kotlin.test.fail
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * The desktop engine on this machine's libmpv, without a window (`vo=null`) and, but for the passthrough playback on
+ * this machine's own output, without audio output (`ao=null`).
+ */
+class MpvPlayerEngineTest {
+    private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    private val engine = MpvPlayerEngine(WINDOWLESS, WindowlessHost())
+
+    @AfterTest
+    fun stop() {
+        engine.release()
+        engine.awaitReleased(10.seconds)
+        server.stop(0)
+    }
+
+    /**
+     * A file the server refuses fails with its status from the first error the engine publishes, even when the
+     * engine's thread is busy as the refusal comes in (here a listener callback on the stats read the test asks for).
+     * mpv buffers the log line naming the status ("HTTP error 404 Not Found") apart from its events and hands out the
+     * end-file it explains first. The app decides on the first error whether a link expired.
+     */
+    @Test
+    fun aRefusedFileFailsWithItsStatusWhileTheEngineIsBusy() {
+        val asked = CountDownLatch(1)
+        val answer = CountDownLatch(1)
+        server.createContext("/") { exchange ->
+            asked.countDown()
+            answer.await(10, TimeUnit.SECONDS)
+            exchange.sendResponseHeaders(404, -1)
+            exchange.close()
+        }
+        server.start()
+        val firstError = AtomicReference<EngineError?>()
+        val failed = CountDownLatch(1)
+        engine.setListener(object : PlayerEngineListener {
+            override fun onState(state: EngineState) {
+                if (state.stats != null && answer.count > 0) {
+                    // The server answers while this callback holds the engine's thread.
+                    answer.countDown()
+                    Thread.sleep(1_000)
+                }
+                state.error?.let { if (firstError.compareAndSet(null, it)) failed.countDown() }
+            }
+        })
+        engine.startWithoutWindow()
+        val url = "http://127.0.0.1:${server.address.port}/missing.mkv"
+        engine.load(LoadRequest(url = url, options = OPTIONS))
+        assertTrue(asked.await(10, TimeUnit.SECONDS), "mpv never asked for the file")
+        engine.setStatsWanted(true)
+        assertTrue(failed.await(10, TimeUnit.SECONDS), "no error; last state ${engine.currentState}")
+        assertEquals(404, firstError.get()?.httpStatus, "the first error: ${firstError.get()}")
+    }
+
+    /**
+     * An HTTPS stream whose certificate no authority the engine trusts signed never gets the request: the engine
+     * checks certificates (`tls-verify`), here against mpv's own roots, which hold no test authority.
+     */
+    @Test
+    fun anHttpsServerNoTrustedAuthorityVouchesForNeverGetsTheRequest() {
+        val certificates = TestCertificates(Files.createTempDirectory("tls"))
+        assertFalse(httpsRequestArrives(engine, certificates.server("localhost", "dns:localhost")))
+    }
+
+    /**
+     * Under an authority the engine trusts (the roots the app passes, [MpvEngineOptions.tlsCaFile]) an HTTPS stream
+     * gets the request, but only when its certificate names the stream's host.
+     */
+    @Test
+    fun anHttpsServerUnderATrustedAuthorityGetsTheRequestForItsOwnNameOnly() {
+        val certificates = TestCertificates(Files.createTempDirectory("tls"))
+        val options = WINDOWLESS.copy(tlsCaFile = { certificates.authority.toString() })
+        val trusting = MpvPlayerEngine(options, WindowlessHost())
+        try {
+            assertTrue(httpsRequestArrives(trusting, certificates.server("localhost", "dns:localhost")), "its own name")
+            assertFalse(httpsRequestArrives(trusting, certificates.server("other", "dns:other.test")), "another name")
+        } finally {
+            trusting.release()
+            trusting.awaitReleased(10.seconds)
+        }
+    }
+
+    /** Whether an HTTPS server on [tls] at `localhost` gets [engine]'s request for a file, which it refuses (404). */
+    private fun httpsRequestArrives(engine: MpvPlayerEngine, tls: SSLContext): Boolean {
+        val https = HttpsServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        https.httpsConfigurator = HttpsConfigurator(tls)
+        val asked = AtomicBoolean()
+        https.createContext("/") { exchange ->
+            asked.set(true)
+            exchange.sendResponseHeaders(404, -1)
+            exchange.close()
+        }
+        https.start()
+        try {
+            val reports = Reports()
+            engine.setListener(reports)
+            engine.startWithoutWindow()
+            val url = "https://localhost:${https.address.port}/file.mkv"
+            val id = engine.load(LoadRequest(url = url, options = OPTIONS))
+            reports.await("the load's error") { it.loadId == id && it.error != null }
+            return asked.get()
+        } finally {
+            https.stop(0)
+        }
+    }
+
+    /**
+     * A load starts the file's own values over (its tracks, position and length) and keeps what mpv's decoder and
+     * outputs reported, here the audio, until mpv reports the next file's: mpv sends a property only when it differs
+     * from what it sent last, so a next episode's identical value wouldn't come again.
+     */
+    @Test
+    fun aLoadStartsTheFilesOwnValuesOverAndKeepsWhatTheDecoderReported() {
+        val file = silentAc3()
+        try {
+            val reports = CopyOnWriteArrayList<EngineState>()
+            val playing = CountDownLatch(1)
+            val failed = CountDownLatch(1)
+            engine.setListener(object : PlayerEngineListener {
+                override fun onState(state: EngineState) {
+                    reports += state
+                    if (state.loaded && state.audio != null && state.tracks.isNotEmpty()) playing.countDown()
+                    if (state.error != null) failed.countDown()
+                }
+            })
+            engine.startWithoutWindow()
+            engine.load(LoadRequest(url = file.toString(), options = OPTIONS))
+            assertTrue(playing.await(20, TimeUnit.SECONDS), "never played: ${engine.currentState}")
+            val before = reports.size
+            engine.load(LoadRequest(url = "$file.missing", options = OPTIONS))
+            assertTrue(failed.await(20, TimeUnit.SECONDS), "no error; last state ${engine.currentState}")
+            val first = reports.drop(before).first { !it.loaded }
+            assertEquals(emptyList(), first.tracks, "the load's first report: $first")
+            assertNotNull(first.audio, "the load's first report: $first")
+        } finally {
+            Files.deleteIfExists(file)
+        }
+    }
+
+    /**
+     * The display matching's hold while the display switches mode reports buffering only for a file that plays: never
+     * over a failure, which the player shows (and a watch-together room must not wait for).
+     */
+    @Test
+    fun aDisplayHoldOverAFailedFileIsNoBuffering() {
+        val failed = CountDownLatch(1)
+        engine.setListener(object : PlayerEngineListener {
+            override fun onState(state: EngineState) {
+                if (state.error != null) failed.countDown()
+            }
+        })
+        engine.startWithoutWindow()
+        val missing = Files.createTempDirectory("missing").resolve("missing.mkv")
+        engine.load(LoadRequest(url = missing.toString(), options = OPTIONS))
+        assertTrue(failed.await(20, TimeUnit.SECONDS), "no error; last state ${engine.currentState}")
+        engine.holdForDisplay(true)
+        // The mpv thread runs calls in order: once this read returns, the hold has run.
+        engine.properties(emptyList())
+        val s = engine.currentState
+        assertNotNull(s.error, "the failure stays: $s")
+        assertFalse(s.buffering, "held over a failure: $s")
+    }
+
+    /**
+     * A file value mpv refuses (here a negative demuxer cache, as a broken setting would give) fails that load with
+     * mpv's reason, and nothing opens: the player shows the error instead of playing the file without the value.
+     */
+    @Test
+    fun aFileValueMpvRefusesFailsTheLoad() {
+        val file = silentAc3()
+        try {
+            val reports = CopyOnWriteArrayList<EngineState>()
+            val failed = CountDownLatch(1)
+            engine.setListener(object : PlayerEngineListener {
+                override fun onState(state: EngineState) {
+                    reports += state
+                    if (state.error != null) failed.countDown()
+                }
+            })
+            engine.startWithoutWindow()
+            val options = OPTIONS.copy(demuxerMaxBytes = -1)
+            engine.load(LoadRequest(url = file.toString(), options = options))
+            assertTrue(failed.await(20, TimeUnit.SECONDS), "no error; last state ${engine.currentState}")
+            // The mpv thread runs calls in order: once this read returns, anything the load set off has run.
+            engine.properties(emptyList())
+            val s = engine.currentState
+            assertNotNull(s.error, "the state after the load: $s")
+            assertFalse(reports.any { it.loaded }, "the file opened: ${reports.firstOrNull { it.loaded }}")
+        } finally {
+            Files.deleteIfExists(file)
+        }
+    }
+
+    /**
+     * The Passthrough setting in mpv's options: on, `audio-spdif` names every format mpv wraps for a receiver, from the
+     * core's start when set before it, and goes back to mpv's default while the audio must be decoded (normalized,
+     * mixed down to stereo, played at another speed than 1) and returns after; a 5.1 mix only shapes decoded audio and
+     * leaves it. Off, mpv's default. `audio-exclusive` stays off throughout: it would open decoded audio exclusively too,
+     * around the system's mixer.
+     */
+    @Test
+    fun passthroughSetsMpvsOptionsAndStepsAsideWhileTheAudioMustBeDecoded() {
+        val on = mapOf("audio-spdif" to "ac3,eac3,dts,dts-hd,truehd", "audio-exclusive" to "no")
+        val off = mapOf("audio-spdif" to "", "audio-exclusive" to "no")
+        fun options() = engine.properties(listOf("audio-spdif", "audio-exclusive"))
+        engine.setAudioPassthrough(true)
+        engine.startWithoutWindow()
+        assertEquals(on, options(), "set before the core")
+        engine.setAudioNormalization(true)
+        assertEquals(off, options(), "normalized")
+        engine.setAudioNormalization(false)
+        assertEquals(on, options(), "normalized no more")
+        engine.setAudioChannels(AudioChannels.STEREO)
+        assertEquals(off, options(), "mixed down to stereo")
+        engine.setAudioChannels(AudioChannels.SURROUND_51)
+        assertEquals(on, options(), "mixed down to 5.1")
+        engine.setSpeed(1.5)
+        assertEquals(off, options(), "at 1.5×")
+        engine.setSpeed(1.0)
+        assertEquals(on, options(), "at 1×")
+        engine.setAudioPassthrough(false)
+        assertEquals(off, options(), "the setting off")
+        engine.setAudioNormalization(true)
+        engine.setAudioPassthrough(true)
+        assertEquals(off, options(), "turned on while normalized")
+        engine.setAudioNormalization(false)
+        assertEquals(on, options(), "then normalized no more")
+    }
+
+    /** Passthrough offers what the output takes undecoded, asked again for an output picked while it plays. */
+    @Test
+    fun passthroughFollowsTheFormatsOfTheOutput() {
+        val formats = mapOf("auto" to listOf("ac3", "eac3"), "pipewire/hdmi" to listOf("ac3", "eac3", "dts", "truehd"))
+        val output = MpvPlayerEngine(WINDOWLESS.copy(passthroughCodecs = { formats[it].orEmpty() }), WindowlessHost())
+        try {
+            fun spdif() = output.properties(listOf("audio-spdif"))["audio-spdif"]
+            output.setAudioPassthrough(true)
+            output.startWithoutWindow()
+            assertEquals("ac3,eac3", spdif(), "the system's output")
+            output.setAudioDevice("pipewire/hdmi")
+            assertEquals("ac3,eac3,dts,truehd", spdif(), "a receiver picked")
+            output.setAudioDevice("pipewire/headphones")
+            assertEquals("", spdif(), "an output that takes none")
+        } finally {
+            output.release()
+            output.awaitReleased(10.seconds)
+        }
+    }
+
+    /**
+     * With the setting on, a Dolby Digital track plays on this machine's own audio output, whatever that takes: mpv
+     * opens the output with the bitstream where it takes one, and decodes where it refuses it (no receiver), so the
+     * playback goes on either way. The track is silent, the decoded audio muted; the output and its format are printed.
+     */
+    @Test
+    fun aDolbyTrackPlaysOnThisMachinesOutputWithPassthroughOn() {
+        val file = silentAc3()
+        val output = MpvPlayerEngine(MpvEngineOptions(extraOptions = mapOf("vo" to "null", "mute" to "yes")), WindowlessHost())
+        try {
+            val error = AtomicReference<EngineError?>()
+            val played = CountDownLatch(1)
+            output.setListener(object : PlayerEngineListener {
+                override fun onState(state: EngineState) {
+                    state.error?.let(error::set)
+                    if (state.error != null || state.positionSeconds >= 2.5) played.countDown()
+                }
+            })
+            output.setAudioPassthrough(true)
+            output.startWithoutWindow()
+            output.load(LoadRequest(url = file.toString(), options = OPTIONS))
+            val reached = played.await(20, TimeUnit.SECONDS)
+            val audio = output.properties(listOf("current-ao", "audio-out-params/format", "audio-spdif", "audio-exclusive"))
+            println("passthrough on this machine's output: $audio, position ${output.currentState.positionSeconds} s")
+            assertTrue(reached && error.get() == null, "no 2.5 s played within 20 s: error ${error.get()}, $audio, state ${output.currentState}")
+            assertNotNull(audio["audio-out-params/format"], "the audio output never opened: $audio")
+        } finally {
+            output.release()
+            output.awaitReleased(10.seconds)
+            Files.deleteIfExists(file)
+        }
+    }
+
+    /** A silent AC-3 file, 150 frames of 1536 samples at 48 kHz: 4.8 s. */
+    private fun silentAc3(): Path {
+        val frame = SILENT_AC3_FRAME.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val file = Files.createTempFile("silent", ".ac3")
+        Files.write(file, ByteArray(frame.size * 150) { frame[it % frame.size] })
+        return file
+    }
+
+    /**
+     * mpv that couldn't start fails the load waiting for it and every later one (a retry, the next stream), each of
+     * which would otherwise wait for an mpv that never comes.
+     */
+    @Test
+    fun mpvThatCouldNotStartFailsEveryLoad() = assertEveryLoadFails(WindowlessHost(failure = "no display"))
+
+    /** A video output that couldn't start fails the load waiting for it and every later one. */
+    @Test
+    fun aVideoOutputThatCouldNotStartFailsEveryLoad() = assertEveryLoadFails(WindowlessHost(bindError = "no GL context"))
+
+    /** A video output that stops working during a playback (a frame it can't render) fails it and every later load. */
+    @Test
+    fun aVideoOutputFailingDuringPlaybackFailsItAndEveryLaterLoad() {
+        val file = silentAc3()
+        val host = WindowlessHost()
+        val failing = MpvPlayerEngine(WINDOWLESS, host)
+        try {
+            val reports = Reports()
+            failing.setListener(reports)
+            failing.startWithoutWindow()
+            val first = failing.load(LoadRequest(url = file.toString(), options = OPTIONS))
+            reports.await("the file loaded") { it.loadId == first && it.loaded }
+            checkNotNull(host.onVideoReady)("framebuffer incomplete")
+            reports.await("the playing file's error") { it.loadId == first && it.error != null }
+            val next = failing.load(LoadRequest(url = file.toString(), options = OPTIONS))
+            reports.await("the next load's error") { it.loadId == next && it.error != null }
+        } finally {
+            failing.release()
+            failing.awaitReleased(10.seconds)
+            Files.deleteIfExists(file)
+        }
+    }
+
+    /**
+     * What fails on the engine's thread as it hands out mpv's events (here the listener, as the file loads) is logged
+     * and the thread goes on: else the playback, and every later call, would stop with it.
+     */
+    @Test
+    fun aListenerFailingOnAnEventLeavesTheEngineRunning() {
+        val file = silentAc3()
+        try {
+            val thrown = CountDownLatch(1)
+            engine.setListener(object : PlayerEngineListener {
+                override fun onState(state: EngineState) {
+                    if (state.loaded && thrown.count > 0) {
+                        thrown.countDown()
+                        error("the listener failed")
+                    }
+                }
+            })
+            engine.startWithoutWindow()
+            engine.load(LoadRequest(url = file.toString(), options = OPTIONS))
+            assertTrue(thrown.await(20, TimeUnit.SECONDS), "never loaded: ${engine.currentState}")
+            assertEquals(file.toString(), engine.properties(listOf("path"))["path"], "the engine's thread stopped")
+        } finally {
+            Files.deleteIfExists(file)
+        }
+    }
+
+    /** Two loads in turn on an engine with [host], each failing. */
+    private fun assertEveryLoadFails(host: WindowlessHost) {
+        val failing = MpvPlayerEngine(WINDOWLESS, host)
+        try {
+            val reports = Reports()
+            failing.setListener(reports)
+            failing.startWithoutWindow()
+            for (n in 1..2) {
+                val id = failing.load(LoadRequest(url = "/missing.mkv", options = OPTIONS))
+                reports.await("load $n's error") { it.loadId == id && it.error != null }
+            }
+        } finally {
+            failing.release()
+            failing.awaitReleased(10.seconds)
+        }
+    }
+
+    /** A test certificate authority and server certificates it signs, made with the JDK's keytool in [dir]. */
+    private class TestCertificates(private val dir: Path) {
+        private val store = dir.resolve("ca.p12")
+
+        /** The authority's certificate as PEM: a `tls-ca-file`. */
+        val authority: Path = dir.resolve("ca.pem")
+
+        init {
+            keytool("-genkeypair", "-alias", "ca", "-keyalg", "RSA", "-keysize", "2048", "-dname", "CN=Engine Test CA", "-ext", "bc:c", "-validity", "2", "-keystore", "$store")
+            keytool("-exportcert", "-rfc", "-alias", "ca", "-keystore", "$store", "-file", "$authority")
+        }
+
+        /** A server's TLS context: its key and a certificate the authority signed for [san] (keytool's `san=` value). */
+        fun server(name: String, san: String): SSLContext {
+            val keys = dir.resolve("$name.p12")
+            val request = dir.resolve("$name.csr")
+            val certificate = dir.resolve("$name.pem")
+            keytool("-genkeypair", "-alias", "server", "-keyalg", "RSA", "-keysize", "2048", "-dname", "CN=$name", "-keystore", "$keys")
+            keytool("-certreq", "-alias", "server", "-keystore", "$keys", "-file", "$request")
+            keytool("-gencert", "-rfc", "-alias", "ca", "-keystore", "$store", "-infile", "$request", "-outfile", "$certificate", "-ext", "san=$san", "-validity", "2")
+            keytool("-importcert", "-noprompt", "-alias", "ca", "-file", "$authority", "-keystore", "$keys")
+            keytool("-importcert", "-alias", "server", "-file", "$certificate", "-keystore", "$keys")
+            val serverKeys = KeyStore.getInstance("PKCS12").apply { Files.newInputStream(keys).use { load(it, PASSWORD.toCharArray()) } }
+            val managers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(serverKeys, PASSWORD.toCharArray()) }
+            return SSLContext.getInstance("TLS").apply { init(managers.keyManagers, null, null) }
+        }
+
+        private fun keytool(vararg args: String) {
+            val keytool = Path.of(System.getProperty("java.home"), "bin", "keytool").toString()
+            val process = ProcessBuilder(listOf(keytool, *args, "-storetype", "PKCS12", "-storepass", PASSWORD)).redirectErrorStream(true).start()
+            val output = process.inputStream.readAllBytes().decodeToString()
+            check(process.waitFor() == 0) { "keytool ${args.first()}: $output" }
+        }
+
+        private companion object {
+            const val PASSWORD = "engine-test"
+        }
+    }
+
+    /** The states an engine publishes, in order. */
+    private class Reports : PlayerEngineListener {
+        private val states = LinkedBlockingQueue<EngineState>()
+
+        override fun onState(state: EngineState) {
+            states += state
+        }
+
+        /** The first state from now on that [matches], within 20 s. */
+        fun await(what: String, matches: (EngineState) -> Boolean): EngineState {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+            while (true) {
+                val state = states.poll(deadline - System.nanoTime(), TimeUnit.NANOSECONDS) ?: fail("$what: none within 20 s")
+                if (matches(state)) return state
+            }
+        }
+    }
+
+    /**
+     * `vo=null` needs no window: nothing to attach or let go of. [failure] fails mpv's start (the host's options),
+     * [bindError] the video output as it binds; [onVideoReady] is the engine's, once bound.
+     */
+    private class WindowlessHost(private val failure: String? = null, private val bindError: String? = null) : VideoHost {
+        override val hardwareDecoder = HardwareDecoder.LINUX
+        @Volatile var onVideoReady: ((String?) -> Unit)? = null
+
+        override fun attach(window: ComposeWindow, onReady: () -> Unit): Boolean {
+            onReady()
+            return true
+        }
+
+        override fun options(): Map<String, String> {
+            failure?.let(::error)
+            return emptyMap()
+        }
+
+        override fun bind(core: MpvCore, onVideoReady: (error: String?) -> Unit) {
+            this.onVideoReady = onVideoReady
+            onVideoReady(bindError)
+        }
+
+        override fun unbind(core: MpvCore) = Unit
+
+        override fun awaitUnbound(): Boolean = true
+
+        override fun close() = Unit
+
+        @Composable
+        override fun Content(modifier: Modifier) = Unit
+    }
+
+    private companion object {
+        val WINDOWLESS = MpvEngineOptions(extraOptions = mapOf("vo" to "null", "ao" to "null"))
+
+        /** A file's options with hardware decoding on and mpv's own cache. */
+        val OPTIONS = PlaybackOptions.of(hardwareDecoding = true, cacheMegabytes = null, decoder = HardwareDecoder.LINUX)
+
+        /** One AC-3 frame of stereo silence at 48 kHz and 32 kb/s (FFmpeg's encoder): every frame of a silent track. */
+        const val SILENT_AC3_FRAME =
+            "0b773f11004043e106f00108080821010104571f3e7cf9f3e7cf9f3e7cfbfe757cf9f3e7cf9f3e7cf8ff9d5f3e7cf9f3e7cf9f3e32fede" +
+                "4c99200000f1e35ad680035ac3000000078f1ad6b4001ad6180000003c78d6b5a000d6b0c0000001e3c6b5ad0006b5860000000f1e35" +
+                "ad680035ac3000000078f1ad6b4001ad60e48e"
+    }
+}
