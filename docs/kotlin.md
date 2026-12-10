@@ -301,23 +301,31 @@ as `mpv-engine-core-<target>`: `mpv-engine-core-jvm`, `mpv-engine-core-android`,
 
 ### Repository settings
 
-The workflows rely on these settings of the GitHub repository:
+The workflows rely on these settings of the GitHub repository, as they are
+today:
 
-- **Environment `release`** (Settings, Environments): required reviewers (the
-  maintainers), deployment branches and tags limited to the tag patterns
-  `kotlin/v*` and `gradle-plugin/v*`, and the secrets
-  `MAVEN_CENTRAL_USERNAME`, `MAVEN_CENTRAL_PASSWORD` (a Central Portal user
-  token), `SIGNING_KEY` (the ASCII-armoured private key) and
-  `SIGNING_KEY_PASSWORD`. Delete the repository-level copies of those secrets,
-  so no other workflow can read them.
+- **Environment `release`** (Settings, Environments): a required reviewer,
+  deployment branches and tags limited to the tag patterns `kotlin/v*` and
+  `gradle-plugin/v*`, and the secrets `MAVEN_CENTRAL_USERNAME`,
+  `MAVEN_CENTRAL_PASSWORD` (a Central Portal user token), `SIGNING_KEY` (the
+  ASCII-armoured private key) and `SIGNING_KEY_PASSWORD`, which no other
+  workflow can read. With a single maintainer, the reviewer approves their own
+  deployment: the approval is a pause before the upload, not a second person's
+  check.
 - **Tag ruleset** on `kotlin/v*` and `gradle-plugin/v*`: only maintainers may
-  create them; nobody may update or delete them.
+  create them, and nobody else may update or delete them. The repository
+  admin's bypass of the ruleset also covers updating and deleting release
+  tags.
 - **Branch ruleset** on `main`: no deletion and no force push, nothing more.
   `main` can't require pull requests or status checks: `publish.yml` commits
   the binaries' manifest to `main` as the GitHub Actions bot, and a personal
   repository can't list that app as a bypass. The release gate is the `verify`
   job instead: it publishes only a `main` commit the Libraries workflow passed
   on.
+
+Once a second maintainer joins, enable "Prevent self-review" on the `release`
+environment, and narrow the tag ruleset's bypass so that no one can update or
+delete a release tag.
 
 ## Gradle plugin
 
