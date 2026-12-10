@@ -1,0 +1,177 @@
+public final class com/edde746/mpv/engine/android/AndroidEngineOptions {
+	public static final field Companion Lcom/edde746/mpv/engine/android/AndroidEngineOptions$Companion;
+	public synthetic fun <init> (Lcom/edde746/mpv/engine/android/AndroidEngineOptions$Builder;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getDolbyVisionConversion ()Lcom/edde746/mpv/engine/DolbyVisionConversion;
+	public final fun getDolbyVisionOutput ()Z
+	public final fun getEvents ()Lcom/edde746/mpv/engine/android/MpvEngineEvents;
+	public final fun getExtraOptions ()Ljava/util/Map;
+	public final fun getHdrOutput ()Z
+	public final fun getHdrToSdr ()Lcom/edde746/mpv/engine/android/HdrToSdr;
+	public final fun getLog ()Lcom/edde746/mpv/engine/EngineLog;
+	public final fun getLogLevel ()Ljava/lang/String;
+	public final fun getOsdRenderScale ()D
+	public final fun getSubtitleFonts ()Lcom/edde746/mpv/engine/android/AndroidSubtitleFonts;
+	public final fun getTlsCaFile ()Ljava/lang/String;
+	public final fun getTv ()Z
+	public final fun getUserConfig ()Lcom/edde746/mpv/engine/MpvUserConfig;
+	public final fun getVolumeMax ()D
+}
+
+public final class com/edde746/mpv/engine/android/AndroidEngineOptions$Builder {
+	public fun <init> ()V
+	public final fun build ()Lcom/edde746/mpv/engine/android/AndroidEngineOptions;
+	public final fun getDolbyVisionConversion ()Lcom/edde746/mpv/engine/DolbyVisionConversion;
+	public final fun getDolbyVisionOutput ()Z
+	public final fun getEvents ()Lcom/edde746/mpv/engine/android/MpvEngineEvents;
+	public final fun getExtraOptions ()Ljava/util/Map;
+	public final fun getHdrOutput ()Z
+	public final fun getHdrToSdr ()Lcom/edde746/mpv/engine/android/HdrToSdr;
+	public final fun getLog ()Lcom/edde746/mpv/engine/EngineLog;
+	public final fun getLogLevel ()Ljava/lang/String;
+	public final fun getOsdRenderScale ()D
+	public final fun getSubtitleFonts ()Lcom/edde746/mpv/engine/android/AndroidSubtitleFonts;
+	public final fun getTlsCaFile ()Ljava/lang/String;
+	public final fun getTv ()Z
+	public final fun getUserConfig ()Lcom/edde746/mpv/engine/MpvUserConfig;
+	public final fun getVolumeMax ()D
+	public final fun setDolbyVisionConversion (Lcom/edde746/mpv/engine/DolbyVisionConversion;)V
+	public final fun setDolbyVisionOutput (Z)V
+	public final fun setEvents (Lcom/edde746/mpv/engine/android/MpvEngineEvents;)V
+	public final fun setExtraOptions (Ljava/util/Map;)V
+	public final fun setHdrOutput (Z)V
+	public final fun setHdrToSdr (Lcom/edde746/mpv/engine/android/HdrToSdr;)V
+	public final fun setLog (Lcom/edde746/mpv/engine/EngineLog;)V
+	public final fun setLogLevel (Ljava/lang/String;)V
+	public final fun setOsdRenderScale (D)V
+	public final fun setSubtitleFonts (Lcom/edde746/mpv/engine/android/AndroidSubtitleFonts;)V
+	public final fun setTlsCaFile (Ljava/lang/String;)V
+	public final fun setTv (Z)V
+	public final fun setUserConfig (Lcom/edde746/mpv/engine/MpvUserConfig;)V
+	public final fun setVolumeMax (D)V
+}
+
+public final class com/edde746/mpv/engine/android/AndroidEngineOptions$Companion {
+	public final fun getDEFAULT ()Lcom/edde746/mpv/engine/android/AndroidEngineOptions;
+}
+
+public final class com/edde746/mpv/engine/android/AndroidEngineOptionsKt {
+	public static final fun AndroidEngineOptions (Lkotlin/jvm/functions/Function1;)Lcom/edde746/mpv/engine/android/AndroidEngineOptions;
+}
+
+public final class com/edde746/mpv/engine/android/AndroidMpvAudioCoreKt {
+	public static final fun androidAudioPlayer (Landroid/content/Context;Lcom/edde746/mpv/engine/android/AndroidEngineOptions;)Lcom/edde746/mpv/engine/AudioPlayer;
+	public static synthetic fun androidAudioPlayer$default (Landroid/content/Context;Lcom/edde746/mpv/engine/android/AndroidEngineOptions;ILjava/lang/Object;)Lcom/edde746/mpv/engine/AudioPlayer;
+}
+
+public final class com/edde746/mpv/engine/android/AndroidSubtitleFonts : com/edde746/mpv/engine/SubtitleFonts {
+	public static final field BUNDLED_FAMILY Ljava/lang/String;
+	public static final field Companion Lcom/edde746/mpv/engine/android/AndroidSubtitleFonts$Companion;
+	public fun <init> (Landroid/content/Context;Ljava/io/File;)V
+	public synthetic fun <init> (Landroid/content/Context;Ljava/io/File;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun getImported ()Lcom/edde746/mpv/engine/ImportedSubtitleFonts;
+	public fun systemFamilies (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class com/edde746/mpv/engine/android/AndroidSubtitleFonts$Companion {
+}
+
+public final class com/edde746/mpv/engine/android/DisplayHdr {
+	public static final field INSTANCE Lcom/edde746/mpv/engine/android/DisplayHdr;
+	public final fun hdrTypes (Landroid/content/Context;)[I
+	public final fun supportsDolbyVision (Landroid/content/Context;)Z
+}
+
+public final class com/edde746/mpv/engine/android/HdrToSdr : java/lang/Enum {
+	public static final field AUTO Lcom/edde746/mpv/engine/android/HdrToSdr;
+	public static final field DEVICE Lcom/edde746/mpv/engine/android/HdrToSdr;
+	public static final field PLAYER Lcom/edde746/mpv/engine/android/HdrToSdr;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getMpv ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Lcom/edde746/mpv/engine/android/HdrToSdr;
+	public static fun values ()[Lcom/edde746/mpv/engine/android/HdrToSdr;
+}
+
+public abstract interface class com/edde746/mpv/engine/android/MpvEngineEvents {
+	public fun onLoad ()V
+	public fun onLoadfile ()V
+	public fun onPlaying ()V
+	public fun onReleased ()V
+	public fun onStarted ()V
+	public fun onTerminate ()V
+}
+
+public final class com/edde746/mpv/engine/android/MpvEngineEvents$DefaultImpls {
+	public static fun onLoad (Lcom/edde746/mpv/engine/android/MpvEngineEvents;)V
+	public static fun onLoadfile (Lcom/edde746/mpv/engine/android/MpvEngineEvents;)V
+	public static fun onPlaying (Lcom/edde746/mpv/engine/android/MpvEngineEvents;)V
+	public static fun onReleased (Lcom/edde746/mpv/engine/android/MpvEngineEvents;)V
+	public static fun onStarted (Lcom/edde746/mpv/engine/android/MpvEngineEvents;)V
+	public static fun onTerminate (Lcom/edde746/mpv/engine/android/MpvEngineEvents;)V
+}
+
+public final class com/edde746/mpv/engine/android/MpvPlayerEngine : com/edde746/mpv/engine/PlayerEngine {
+	public static final field Companion Lcom/edde746/mpv/engine/android/MpvPlayerEngine$Companion;
+	public static final field SURFACE_HANDOFF_TIMEOUT_MS J
+	public fun <init> (Landroid/content/Context;Lcom/edde746/mpv/engine/android/AndroidEngineOptions;)V
+	public synthetic fun <init> (Landroid/content/Context;Lcom/edde746/mpv/engine/android/AndroidEngineOptions;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun addSubtitle (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+	public final fun attachOsdSurface (Landroid/view/Surface;)V
+	public final fun attachSurface (Landroid/view/Surface;)V
+	public final fun detachOsdSurface ()V
+	public final fun detachSurface ()V
+	public final fun getCurrentState ()Lcom/edde746/mpv/engine/EngineState;
+	public fun getFeatures ()Lcom/edde746/mpv/engine/EngineFeatures;
+	public final fun holdDecoder ()Lcom/edde746/mpv/engine/DecoderHold;
+	public final fun holdForDisplay (Z)V
+	public fun load (Lcom/edde746/mpv/engine/LoadRequest;)J
+	public final fun properties (Ljava/util/List;J)Ljava/util/Map;
+	public static synthetic fun properties$default (Lcom/edde746/mpv/engine/android/MpvPlayerEngine;Ljava/util/List;JILjava/lang/Object;)Ljava/util/Map;
+	public final fun refreshDecoder ()V
+	public fun release ()V
+	public fun screenshot (Lkotlin/jvm/functions/Function1;)V
+	public fun seek (DZ)V
+	public fun selectSecondSubtitle (Ljava/lang/Long;)V
+	public fun selectTrack (Lcom/edde746/mpv/engine/TrackKind;Ljava/lang/Long;)V
+	public fun setAmbientLighting (Ljava/lang/String;)V
+	public fun setAudioChannels (Lcom/edde746/mpv/engine/AudioChannels;Lcom/edde746/mpv/engine/Downmix;)V
+	public fun setAudioDelay (D)V
+	public fun setAudioDevice (Ljava/lang/String;)V
+	public fun setAudioNormalization (Z)V
+	public final fun setAudioPassthrough (Ljava/util/List;)V
+	public fun setDolbyVisionConversion (Lcom/edde746/mpv/engine/DolbyVisionConversion;)V
+	public final fun setFrameRateSwitching (Z)V
+	public fun setHdrOutput (ZLkotlin/jvm/functions/Function1;)V
+	public fun setListener (Lcom/edde746/mpv/engine/PlayerEngineListener;)V
+	public fun setMuted (Z)V
+	public fun setPaused (Z)V
+	public fun setShaders (Ljava/util/List;)V
+	public fun setSpeed (D)V
+	public fun setStatsWanted (Z)V
+	public fun setSubtitleDelay (D)V
+	public fun setSubtitleLift (D)V
+	public fun setSubtitleStyle (Lcom/edde746/mpv/engine/SubtitleStyle;)V
+	public final fun setSurfaceSize (II)V
+	public fun setVideoLayout (Lcom/edde746/mpv/engine/VideoLayout;)V
+	public fun setVolume (D)V
+	public fun stop ()V
+	public fun subtitleSeek (Z)V
+}
+
+public final class com/edde746/mpv/engine/android/MpvPlayerEngine$Companion {
+	public final fun trimMemory (I)V
+}
+
+public final class com/edde746/mpv/engine/android/MpvSpdifCodecsKt {
+	public static final fun supportedPassthroughCodecs (Landroid/content/Context;)Ljava/util/List;
+}
+
+public final class com/edde746/mpv/engine/android/MpvVideoView : android/widget/FrameLayout {
+	public fun <init> (Landroid/content/Context;)V
+	public final fun getOnPictureChanged ()Lkotlin/jvm/functions/Function2;
+	public final fun getOnTallChanged ()Lkotlin/jvm/functions/Function1;
+	public final fun pictureBoundsInWindow ()Landroid/graphics/Rect;
+	public final fun setEngine (Lcom/edde746/mpv/engine/android/MpvPlayerEngine;)V
+	public final fun setOnPictureChanged (Lkotlin/jvm/functions/Function2;)V
+	public final fun setOnTallChanged (Lkotlin/jvm/functions/Function1;)V
+}
+

@@ -94,9 +94,15 @@ internal data class DemuxerBudget(val aheadBytes: Long, val backBytes: Long) {
 
         /**
          * The most a stream ring may take on a device with [totalMemBytes] of memory (mpv's `stream-buffer-size`,
-         * [com.edde746.mpv.engine.MpvLoad.fileProperties]): it is allocated whole, beside the demuxer cache.
+         * [com.edde746.mpv.engine.MpvLoad.fileProperties]): it is allocated whole, beside the demuxer cache, so it
+         * follows the budget's tiers. Unknown memory gets the middle tier's.
          */
-        fun streamRingCapBytes(totalMemBytes: Long): Long = if (totalMemBytes in 1..<TIGHT_MEMORY_BYTES) 32 * MIB else Long.MAX_VALUE
+        fun streamRingCapBytes(totalMemBytes: Long): Long = when {
+            totalMemBytes <= 0 -> 64 * MIB
+            totalMemBytes < TIGHT_MEMORY_BYTES -> 32 * MIB
+            totalMemBytes < MID_MEMORY_BYTES -> 64 * MIB
+            else -> 128 * MIB
+        }
 
         /**
          * The budget to hold under memory pressure at [level] (a `ComponentCallbacks2.TRIM_MEMORY_*` value) for a

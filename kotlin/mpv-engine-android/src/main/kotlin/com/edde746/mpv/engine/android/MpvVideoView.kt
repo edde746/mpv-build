@@ -5,9 +5,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.os.Build
-import android.util.Log
 import android.view.Gravity
-import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.widget.FrameLayout
@@ -30,10 +28,12 @@ import com.edde746.mpv.engine.VideoLayout
  * [MpvPlayerEngine.release]: a `surfaceDestroyed` that arrives after the release then still waits for the engine's
  * teardown to move mpv off the Surface.
  *
- * The engine's [SurfaceHints] (frame-rate vote, HDR headroom) go on the video SurfaceView and on each Surface it
- * creates.
+ * The video Surface's HDR headroom follows the engine's HDR output ([MpvPlayerEngine.setHdrOutput]); the engine votes
+ * for the frame rate on the Surface itself. The OSD plane's buffer is the engine's share of the view's size
+ * ([AndroidEngineOptions.osdRenderScale]): mpv draws subtitles at the buffer's size and the compositor scales the plane
+ * up.
  */
-class MpvVideoView(context: Context) : FrameLayout(context) {
+public class MpvVideoView(context: Context) : FrameLayout(context) {
     private val videoView = SurfaceView(context)
     private val osdView = SurfaceView(context)
     private var engine: MpvPlayerEngine? = null
@@ -47,16 +47,17 @@ class MpvVideoView(context: Context) : FrameLayout(context) {
     private var videoHeight = 0
     private var gpuVo = false
     private var hints = SurfaceHints.NONE
+    private var osdFixedSize: PlaneSize? = null
     private var layout = VideoLayout.DEFAULT
 
     /**
      * Called when the picture's size (mpv's display size, `dwidth`×`dheight`) changes, and once it is laid out, so a
      * picture-in-picture window can follow its aspect ratio and bounds ([pictureBoundsInWindow]).
      */
-    var onPictureChanged: ((width: Int, height: Int) -> Unit)? = null
+    public var onPictureChanged: ((width: Int, height: Int) -> Unit)? = null
 
     /** Called on the main thread when the picture turns out taller than wide as it shows, or not ([onVideoTall]). */
-    var onTallChanged: ((tall: Boolean) -> Unit)? = null
+    public var onTallChanged: ((tall: Boolean) -> Unit)? = null
 
     // What the bound engine tells its view ([MpvPlayerEngine.bindHost]), from any thread; applied on the main thread.
 
@@ -81,7 +82,7 @@ class MpvVideoView(context: Context) : FrameLayout(context) {
         }
     }
 
-    /** What the video Surface asks of the display ([MpvPlayerEngine.setSurfaceHints]). */
+    /** What the video Surface asks of the display ([MpvPlayerEngine.setHdrOutput]). */
     internal fun onSurfaceHints(hints: SurfaceHints) {
         post {
             if (hints == this.hints) return@post
@@ -110,8 +111,6 @@ class MpvVideoView(context: Context) : FrameLayout(context) {
         videoView.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {
                 videoSurfaceReady = true
-                // A new Surface has no vote yet.
-                if (hints.frameRate != null) applyFrameRate(holder.surface)
                 engine?.attachSurface(holder.surface)
             }
 
@@ -147,7 +146,7 @@ class MpvVideoView(context: Context) : FrameLayout(context) {
     }
 
     /** Binds [engine], handing it the Surfaces that already exist; the previous engine lets go of them first. */
-    fun setEngine(engine: MpvPlayerEngine?) {
+    public fun setEngine(engine: MpvPlayerEngine?) {
         val previous = this.engine
         if (previous === engine) return
         if (previous != null) {
@@ -158,6 +157,7 @@ class MpvVideoView(context: Context) : FrameLayout(context) {
         this.engine = engine
         if (engine == null) return
         engine.bindHost(this)
+        applyOsdRenderScale()
         if (width > 0 && height > 0) engine.setViewportSize(width, height)
         if (videoSurfaceReady) {
             engine.attachSurface(videoView.holder.surface)
@@ -168,6 +168,7 @@ class MpvVideoView(context: Context) : FrameLayout(context) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        applyOsdRenderScale()
         engine?.setViewportSize(w, h)
     }
 
@@ -193,7 +194,7 @@ class MpvVideoView(context: Context) : FrameLayout(context) {
      * shows it whole): the video plane's bounds at that fit, or under a GL vo (which letterboxes inside the full view)
      * the fitted picture's; null before the picture's size is known.
      */
-    fun pictureBoundsInWindow(): Rect? {
+    public fun pictureBoundsInWindow(): Rect? {
         val size = VideoRectPolicy.sizeFor(width, height, videoWidth, videoHeight) ?: return null
         val origin = IntArray(2).also(::getLocationInWindow)
         val left = origin[0] + (width - size.width) / 2
@@ -206,24 +207,14 @@ class MpvVideoView(context: Context) : FrameLayout(context) {
             // 1 (no headroom above SDR white): the compositor tone-maps HDR video; 0: the system's choice.
             videoView.setDesiredHdrHeadroom(if (hints.sdr) 1f else 0f)
         }
-        if (videoSurfaceReady) applyFrameRate(videoView.holder.surface)
     }
 
-    /** The frame-rate vote on [surface]: the content's rate as a fixed source, or none (0). */
-    private fun applyFrameRate(surface: Surface) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !surface.isValid) return
-        val rate = hints.frameRate ?: 0f
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val strategy = if (hints.changeAlways) Surface.CHANGE_FRAME_RATE_ALWAYS else Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS
-                surface.setFrameRate(rate, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE, strategy)
-            } else {
-                surface.setFrameRate(rate, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
-            }
-            Log.i(TAG, "Frame rate vote: ${if (rate > 0f) "$rate fps${if (hints.changeAlways) ", always" else ""}" else "none"}")
-        } catch (e: IllegalArgumentException) {
-            Log.w(TAG, "Frame rate vote $rate refused", e)
-        }
+    /** The OSD plane's buffer at the bound engine's render scale of the view's size, or the view's own. */
+    private fun applyOsdRenderScale() {
+        val size = osdPlaneFixedSize(width, height, engine?.osdRenderScale ?: 1.0)
+        if (size == osdFixedSize) return
+        osdFixedSize = size
+        if (size != null) osdView.holder.setFixedSize(size.width, size.height) else osdView.holder.setSizeFromLayout()
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
@@ -238,9 +229,5 @@ class MpvVideoView(context: Context) : FrameLayout(context) {
             videoView.right - osdView.left,
             videoView.bottom - osdView.top,
         )?.let { engine?.setVideoRect(it) }
-    }
-
-    private companion object {
-        const val TAG = "MpvVideoView"
     }
 }

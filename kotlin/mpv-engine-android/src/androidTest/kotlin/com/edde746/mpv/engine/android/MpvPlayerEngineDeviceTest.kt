@@ -1,21 +1,35 @@
 package com.edde746.mpv.engine.android
 
+import android.app.ActivityManager
+import android.content.ComponentCallbacks2
+import android.content.ContentValues
 import android.graphics.ImageFormat
+import android.graphics.PixelFormat
 import android.media.ImageReader
 import android.media.MediaCodec
 import android.media.MediaFormat
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.provider.MediaStore
 import android.util.Log
 import androidx.test.platform.app.InstrumentationRegistry
 import com.edde746.mpv.MediaCodecQuery
 import com.edde746.mpv.engine.ANDROID_LOUDNESS_NORMALIZATION_FILTER
+import com.edde746.mpv.engine.AudioChannels
+import com.edde746.mpv.engine.DeinterlaceMode
+import com.edde746.mpv.engine.Downmix
 import com.edde746.mpv.engine.EngineError
+import com.edde746.mpv.engine.EngineErrorKind
 import com.edde746.mpv.engine.EngineState
 import com.edde746.mpv.engine.HardwareDecoder
 import com.edde746.mpv.engine.LoadRequest
+import com.edde746.mpv.engine.MpvLoad
+import com.edde746.mpv.engine.MpvUserConfig
 import com.edde746.mpv.engine.PlaybackOptions
 import com.edde746.mpv.engine.PlayerEngineListener
+import com.edde746.mpv.engine.ServerStream
+import com.edde746.mpv.engine.SubtitleStyle
 import com.edde746.mpv.engine.TrackKind
 import org.junit.After
 import org.junit.Assume.assumeTrue
@@ -23,6 +37,7 @@ import org.junit.Before
 import org.junit.Test
 import java.io.File
 import java.net.URI
+import java.net.URL
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -37,14 +52,16 @@ import kotlin.test.fail
 /**
  * The engine against real libmpv on a device (an instrumented test): the PlayerEngine v2
  * controls must come back from mpv as state, clamped to their ranges, a file the server refuses must fail with its
- * HTTP status (on each of two engines open at once too), a load on an mpv that didn't start or with a file option mpv
- * refuses must fail with the reason, a Surface destroyed after the release must be let go of without waiting for
- * mpv's termination, loudness normalization must filter every channel of a 5.1 track with passthrough out of its way,
- * and a speed other than 1 must decode a track that passthrough sends undecoded. A load must start the next file
- * without the last one's tracks or length, a display hold must not report a failed file as buffering, and a load's
- * values must hold on the files mpv opens from its playlist. MPEG-2 must decode in hardware where the device has a
- * decoder for it, heavy AV1 must keep up in hardware and stay in hardware across Surface hand-offs, and a live stream
- * with late segments must play without stalling.
+ * HTTP status (on each of two engines open at once too), a load on an mpv that didn't start must fail with the reason,
+ * one with a file option mpv refuses must fail with it and keep the file playing, a Surface destroyed after the release
+ * must be let go of without waiting for mpv's termination, loudness normalization must filter every channel of a 5.1
+ * track with passthrough out of its way, a speed other than 1 must decode a track that passthrough sends undecoded,
+ * and the channel limit must shape decoded audio only. A load must start the next file without the last one's tracks
+ * or length, a display hold must not report a failed file as buffering, and a load's values must hold on the files mpv
+ * opens from its playlist. MPEG-2 must decode in hardware where the device has a decoder for it, heavy AV1 must keep up
+ * in hardware and stay in hardware across Surface hand-offs, and a live stream with late segments must play without
+ * stalling. TLS verifies against the app's roots, the subtitles get the bundled fonts, a `content://` document plays,
+ * the demuxer cache follows the device's memory, and the options and the user's mpv.conf reach mpv.
  * Plays the sample without a host view (on the placeholder surface, or on a test Surface) and without audio
  * output. The `mediaUrl` instrumentation argument overrides the sample URL; the server also serves the `/matrix/`
  * files and the live stream below.
@@ -56,8 +73,8 @@ class MpvPlayerEngineDeviceTest {
     private val firstError = AtomicReference<EngineError?>()
     private val lock = Object()
 
-    /** What the engine's events go to (its `events`), set by a test. */
-    private val events = AtomicReference<((String) -> Unit)?>()
+    /** What the engine's terminate event runs, set by a test. */
+    private val onTerminate = AtomicReference<(() -> Unit)?>()
 
     /** Where the engine's reports also go, set by a test. */
     private val reports = AtomicReference<MutableList<EngineState>?>()
@@ -66,7 +83,17 @@ class MpvPlayerEngineDeviceTest {
     fun start() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         url = InstrumentationRegistry.getArguments().getString("mediaUrl") ?: "http://127.0.0.1:8765/sample.mkv"
-        engine = MpvPlayerEngine(instrumentation.targetContext, mapOf("ao" to "null")) { events.get()?.invoke(it) }
+        engine = MpvPlayerEngine(
+            instrumentation.targetContext,
+            AndroidEngineOptions {
+                extraOptions = mapOf("ao" to "null")
+                events = object : MpvEngineEvents {
+                    override fun onTerminate() {
+                        onTerminate.get()?.invoke()
+                    }
+                }
+            },
+        )
         engine.setListener(object : PlayerEngineListener {
             override fun onState(state: EngineState) {
                 state.error?.let { firstError.compareAndSet(null, it) }
@@ -81,8 +108,25 @@ class MpvPlayerEngineDeviceTest {
 
     @After
     fun stop() {
-        events.set(null)
+        onTerminate.set(null)
         engine.release()
+    }
+
+    /**
+     * A plain consumer's engine verifies TLS against the roots the app trusts (mpv-build's OpenSSL reads no Android
+     * store), and draws text subtitles in the fonts the AAR bundles (libass has no system font provider here).
+     */
+    @Test
+    fun theDefaultsVerifyTlsAgainstTheAppsRootsAndBundleTheSubtitleFonts() {
+        val read = engine.properties(listOf("tls-verify", "tls-ca-file", "sub-fonts-dir", "sub-font", "sub-fallback-font"), timeoutMs = 10_000)
+        assertEquals("yes", read["tls-verify"], "mpv's options: $read")
+        val roots = File(assertNotNull(read["tls-ca-file"], "mpv's options: $read"))
+        assertTrue(roots.readText().contains("-----BEGIN CERTIFICATE-----"), "the roots file $roots")
+        val fonts = File(assertNotNull(read["sub-fonts-dir"], "mpv's options: $read"))
+        val files = fonts.listFiles().orEmpty().filter { it.isFile && it.length() > 0 }.map { it.name }
+        assertTrue("go-noto-current-regular.ttf" in files && "go-noto-kurrent-hangul.ttf" in files, "the fonts directory holds $files")
+        assertEquals(AndroidSubtitleFonts.BUNDLED_FAMILY, read["sub-font"])
+        assertEquals(AndroidSubtitleFonts.BUNDLED_FAMILY, read["sub-fallback-font"])
     }
 
     @Test
@@ -193,7 +237,7 @@ class MpvPlayerEngineDeviceTest {
      */
     @Test
     fun twoEnginesOpenAtOnceEachFailWithTheirOwnStatus() {
-        val beside = MpvPlayerEngine(InstrumentationRegistry.getInstrumentation().targetContext, mapOf("ao" to "null"))
+        val beside = MpvPlayerEngine(InstrumentationRegistry.getInstrumentation().targetContext, AndroidEngineOptions { extraOptions = mapOf("ao" to "null") })
         val besideError = AtomicReference<EngineError?>()
         beside.setListener(object : PlayerEngineListener {
             override fun onState(state: EngineState) {
@@ -219,7 +263,10 @@ class MpvPlayerEngineDeviceTest {
      */
     @Test
     fun aLoadOnAnMpvThatDidNotStartFailsWithTheReason() {
-        val broken = MpvPlayerEngine(InstrumentationRegistry.getInstrumentation().targetContext, mapOf("ao" to "null", "no-such-option" to "yes"))
+        val broken = MpvPlayerEngine(
+            InstrumentationRegistry.getInstrumentation().targetContext,
+            AndroidEngineOptions { extraOptions = mapOf("ao" to "null", "no-such-option" to "yes") },
+        )
         try {
             broken.load(LoadRequest(url = url, options = OPTIONS))
             // The executor is serial: once this read returns, the load has run.
@@ -234,17 +281,231 @@ class MpvPlayerEngineDeviceTest {
     }
 
     /**
-     * A file option mpv refuses (here a negative demuxer cache, as a broken setting would give) fails that load with
-     * mpv's reason at once: the player shows the error instead of buffering for good.
+     * A file option mpv refuses (here a negative demuxer cache, as a broken cache setting would give) refuses that
+     * load: it fails with mpv's reason at once, then the file playing is current again, with its id, frame and tracks.
      */
     @Test
-    fun aFileOptionMpvRefusesFailsTheLoad() {
-        val options = OPTIONS.copy(demuxerMaxBytes = -1)
-        engine.load(LoadRequest(url = url, options = options))
-        val error = awaitError(firstError)
-        assertTrue(error.message.isNotBlank(), "the first error: $error")
-        val s = latest.get()
-        assertTrue(!s.buffering && !s.loaded, "the state after the error: $s")
+    fun aFileOptionMpvRefusesFailsTheLoadAndKeepsTheFilePlaying() {
+        val own = MpvPlayerEngine(InstrumentationRegistry.getInstrumentation().targetContext, AndroidEngineOptions { extraOptions = mapOf("ao" to "null") })
+        val ownLatest = AtomicReference(EngineState())
+        val ownError = AtomicReference<EngineError?>()
+        own.setListener(object : PlayerEngineListener {
+            override fun onState(state: EngineState) {
+                state.error?.let { ownError.compareAndSet(null, it) }
+                ownLatest.set(state)
+                synchronized(lock) { lock.notifyAll() }
+            }
+        })
+        try {
+            // A cache the app sizes: the engine's own budget never replaces it.
+            val options = PlaybackOptions.of(hardwareDecoding = true, cacheMegabytes = 64, decoder = HardwareDecoder.ANDROID)
+            own.load(LoadRequest(url = url, options = options))
+            // Playing: its first frame shown. A slow hardware decoder reports the tracks seconds before that, and a
+            // refusal then takes the file back still opening.
+            val playing = await("the sample playing", ownLatest) { it.loaded && it.tracks.isNotEmpty() }
+            val refused = own.load(LoadRequest(url = "$url.next", options = options.copy(demuxerMaxBytes = -1)))
+            val error = awaitError(ownError)
+            assertTrue(error.message.isNotBlank(), "the first error: $error")
+            // The refusal's error comes first; the playing file is current again after it.
+            val s = await("the playing file back", ownLatest, failOnError = false) { it.loadId == playing.loadId }
+            assertTrue(refused != s.loadId && s.loaded && s.error == null, "the state after the refusal: $s")
+            assertEquals(playing.tracks, s.tracks, "the playing file's tracks: $s")
+        } finally {
+            own.release()
+        }
+    }
+
+    /**
+     * A video in a folder the user picked is a `content://` document, which mpv can't open by its URI: it plays through
+     * a descriptor. A document that doesn't open fails the load as an open failure.
+     */
+    @Test
+    fun aContentDocumentPlaysThroughADescriptor() {
+        assumeTrue("MediaStore downloads need API 29", Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+        val resolver = InstrumentationRegistry.getInstrumentation().targetContext.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, "mpv-engine-content-${System.nanoTime()}.mkv")
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val document = assertNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values), "a downloads entry")
+        try {
+            assertNotNull(resolver.openOutputStream(document)).use { out -> URL(url).openStream().use { it.copyTo(out) } }
+            resolver.update(document, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+            val id = engine.load(LoadRequest(url = document.toString(), options = OPTIONS))
+            val s = await("the document to play") { it.loadId == id && it.loaded && it.positionSeconds > 1.0 }
+            assertEquals(1920 to 1080, s.video?.width to s.video?.height, "the document's video")
+
+            val missing = "${MediaStore.Downloads.EXTERNAL_CONTENT_URI}/${Int.MAX_VALUE}"
+            engine.load(LoadRequest(url = missing, options = OPTIONS))
+            val error = awaitError(firstError)
+            assertEquals(EngineErrorKind.OPEN, error.kind, "a document that doesn't open: $error")
+        } finally {
+            resolver.delete(document, null, null)
+        }
+    }
+
+    /**
+     * While the app leaves the demuxer cache to the engine it is the device memory's ([DemuxerBudget.forDeviceMemory],
+     * the file's own on a device with the memory for it); critical memory pressure gives the back cache up and holds
+     * read-ahead to its floor, at once on the playing file.
+     */
+    @Test
+    fun theDemuxerCacheFollowsTheDeviceMemoryAndNarrowsUnderMemoryPressure() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val memory = ActivityManager.MemoryInfo().also { context.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }
+        val steady = DemuxerBudget.forDeviceMemory(memory.totalMem) ?: DemuxerBudget(OPTIONS.demuxerMaxBytes, OPTIONS.demuxerMaxBackBytes)
+        val cache = listOf("demuxer-max-bytes", "demuxer-max-back-bytes")
+        assertEquals(listOf(steady.aheadBytes.toString(), steady.backBytes.toString()), engine.properties(cache).let { p -> cache.map { p[it] } })
+
+        MpvPlayerEngine.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+        val trimmed = engine.properties(cache, timeoutMs = 10_000)
+        assertEquals("0", trimmed["demuxer-max-back-bytes"], "after the trim ($trimmed)")
+        val ahead = assertNotNull(trimmed["demuxer-max-bytes"]?.toLong(), "after the trim ($trimmed)")
+        assertTrue(ahead in 32L * 1024 * 1024..steady.aheadBytes, "read-ahead after the trim: $ahead")
+        await("playback to go on") { it.positionSeconds > 2.0 }
+    }
+
+    /**
+     * The options reach mpv as the session starts, and with each file: the most volume as `volume-max` with the volume
+     * within it, the log level, the subtitle margins, and the deinterlacing mode (film's inverse telecine for a file,
+     * plain deinterlacing for a live stream). A direct play reconnects, times out after 60 s and reads through a stream
+     * ring sized for its bitrate within the device's cap; a file of no server keeps mpv's ring.
+     */
+    @Test
+    fun theOptionsAndTheServersStreamReachMpv() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val configured = MpvPlayerEngine(
+            context,
+            AndroidEngineOptions {
+                extraOptions = mapOf("ao" to "null")
+                volumeMax = 150.0
+                logLevel = "v"
+            },
+        )
+        try {
+            configured.setSubtitleStyle(SubtitleStyle.DEFAULT.copy(useMargins = true))
+            configured.setVolume(120.0)
+            val options = PlaybackOptions.of(hardwareDecoding = true, cacheMegabytes = null, decoder = HardwareDecoder.ANDROID, deinterlace = DeinterlaceMode.FILM)
+            val server = ServerStream(transcode = false, container = "mkv", bitrateKbps = 80_000)
+            configured.load(LoadRequest(url = url, options = options, server = server))
+            val names = listOf("volume-max", "volume", "sub-use-margins", "deinterlace", "network-timeout", "stream-lavf-o", "stream-buffer-size")
+            // The executor is serial: once this read returns, the session started and the load set its options.
+            val p = configured.properties(names, timeoutMs = 10_000)
+            assertEquals(150.0, p["volume-max"]?.toDouble(), "volume-max ($p)")
+            assertEquals(120.0, p["volume"]?.toDouble(), "volume ($p)")
+            assertEquals("yes", p["sub-use-margins"], "sub-use-margins ($p)")
+            assertEquals("ivtc", p["deinterlace"], "deinterlace ($p)")
+            assertEquals(60.0, p["network-timeout"]?.toDouble(), "network-timeout ($p)")
+            assertTrue(p["stream-lavf-o"].orEmpty().contains("reconnect_streamed=1"), "stream-lavf-o ($p)")
+            val memory = ActivityManager.MemoryInfo().also { context.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }
+            val ring = MpvLoad.streamBufferBytes("mkv", 80_000, DemuxerBudget.streamRingCapBytes(memory.totalMem))
+            assertEquals(ring.toString(), p["stream-buffer-size"], "stream-buffer-size ($p)")
+
+            configured.setVolume(400.0)
+            assertEquals(150.0, configured.properties(listOf("volume"), timeoutMs = 10_000)["volume"]?.toDouble(), "the volume above volume-max")
+
+            configured.load(LoadRequest(url = URI(url).resolve(LATE_LIVE_PATH).toString(), options = options, liveStartIndex = -1, live = true))
+            val live = configured.properties(listOf("deinterlace", "stream-lavf-o", "stream-buffer-size"), timeoutMs = 10_000)
+            assertEquals("auto", live["deinterlace"], "a live stream's deinterlace ($live)")
+            assertEquals(MpvLoad.DEFAULT_STREAM_BUFFER_BYTES.toString(), live["stream-buffer-size"], "a file of no server ($live)")
+            assertEquals("", live["stream-lavf-o"], "a file of no server ($live)")
+        } finally {
+            configured.release()
+        }
+    }
+
+    /**
+     * The channel limit shapes decoded audio: on a 5.1 TrueHD track with the route taking TrueHD undecoded, the 5.1
+     * limit keeps the track going out undecoded; the stereo limit decodes it to 2 channels with the center boosted
+     * (`center_mix_level`) and the fold normalized; back at the original, the fold options reset and the track goes
+     * out undecoded again.
+     */
+    @Test
+    fun theStereoLimitDecodesWithItsFoldAndTheSurroundLimitKeepsPassthrough() {
+        engine.setAudioPassthrough(listOf("truehd"))
+        engine.load(LoadRequest(url = URI(url).resolve(SURROUND_PATH).toString(), options = OPTIONS))
+        await("the 5.1 file to go out undecoded") { it.loaded && it.positionSeconds > 0.5 && it.audioPassthrough }
+
+        engine.setAudioChannels(AudioChannels.SURROUND_51, Downmix(centerBoostDb = 6, normalize = true))
+        val surround = engine.properties(listOf("audio-channels", "audio-spdif", "audio-swresample-o"))
+        assertEquals(mapOf("audio-channels" to "stereo,5.1", "audio-spdif" to "truehd", "audio-swresample-o" to ""), surround, "5.1 limit")
+        await("the 5.1 limit to keep passthrough") { it.audioPassthrough }
+
+        engine.setAudioChannels(AudioChannels.STEREO, Downmix(centerBoostDb = 6, normalize = true))
+        val stereo = awaitDecodedOutput("stereo limit", listOf("audio-channels", "audio-spdif", "audio-swresample-o", "audio-normalize-downmix"))
+        assertEquals("stereo", stereo["audio-channels"], "stereo limit ($stereo)")
+        assertEquals("", stereo["audio-spdif"], "stereo limit ($stereo)")
+        assertEquals("center_mix_level=1.4125", stereo["audio-swresample-o"], "stereo limit ($stereo)")
+        assertEquals("yes", stereo["audio-normalize-downmix"], "stereo limit ($stereo)")
+        assertEquals("2", stereo["audio-out-params/channel-count"], "stereo limit ($stereo)")
+
+        engine.setAudioChannels(AudioChannels.ORIGINAL, Downmix(centerBoostDb = 6, normalize = true))
+        await("the track to go out undecoded at the original") { it.audioPassthrough }
+        val original = engine.properties(listOf("audio-channels", "audio-spdif", "audio-swresample-o", "audio-normalize-downmix"))
+        assertEquals(
+            mapOf("audio-channels" to "auto-safe", "audio-spdif" to "truehd", "audio-swresample-o" to "", "audio-normalize-downmix" to "no"),
+            original,
+            "original",
+        )
+    }
+
+    /**
+     * The user's mpv.conf as mpv reads a config file: a flag, an inline comment, repeated shader lines, which hold the
+     * session on the GL vo as the app's shaders do, and profiles applied only while their `profile-cond` holds.
+     */
+    @Test
+    fun theUsersMpvConfIsReadAsMpvReadsAConfigFile() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val spaced = File(context.cacheDir, "conf shader.hook").path
+        val plain = File(context.cacheDir, "conf-shader.glsl").path
+        val conf = listOf(
+            "deband=no",
+            "deband-iterations=4 # strong",
+            "no-sub-visibility",
+            "glsl-shader=\"$spaced\"",
+            "glsl-shader=$plain",
+            "",
+            "[Video]",
+            "profile-cond=get(\"video-format\", \"\") ~= \"\"",
+            "profile-restore=copy",
+            "deband=yes",
+            "",
+            "[Never]",
+            "profile-cond=false",
+            "deband-grain=7",
+        ).joinToString("\n")
+        val configured = MpvPlayerEngine(
+            context,
+            AndroidEngineOptions {
+                extraOptions = mapOf("ao" to "null")
+                userConfig = MpvUserConfig.of(conf)
+            },
+        )
+        // The GL vo the shaders need draws into a Surface an EGL window takes.
+        val consumer = HandlerThread("test-surface").apply { start() }
+        val reader = ImageReader.newInstance(1280, 720, PixelFormat.RGBA_8888, 3)
+        reader.setOnImageAvailableListener({ it.acquireLatestImage()?.close() }, Handler(consumer.looper))
+        try {
+            configured.attachSurface(reader.surface)
+            configured.load(LoadRequest(url = url, options = OPTIONS))
+            val names = listOf("deband", "deband-iterations", "sub-visibility", "deband-grain", "glsl-shaders", "current-vo")
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+            var p = configured.properties(names, timeoutMs = 10_000)
+            while (p["deband"] != "yes" || p["current-vo"] == null) {
+                if (System.nanoTime() > deadline) fail("the profile its condition holds for never applied: $p")
+                Thread.sleep(100)
+                p = configured.properties(names, timeoutMs = 10_000)
+            }
+            assertEquals("4", p["deband-iterations"], "$p")
+            assertEquals("no", p["sub-visibility"], "$p")
+            assertTrue(p["deband-grain"]?.toDouble() != 7.0, "the profile whose condition doesn't hold ($p)")
+            assertEquals("$spaced:$plain", p["glsl-shaders"], "$p")
+            assertTrue(p["current-vo"] != "mediacodec", "the shaders' GL vo ($p)")
+        } finally {
+            configured.release()
+            reader.close()
+            consumer.quitSafely()
+        }
     }
 
     /**
@@ -268,11 +529,9 @@ class MpvPlayerEngineDeviceTest {
         try {
             engine.attachSurface(reader.surface)
             assertTrue(firstFrames.await(10, TimeUnit.SECONDS), "only ${frames.get()} frames reached the test Surface")
-            events.set {
-                if (it == "terminate") {
-                    terminating.countDown()
-                    terminate.await(10, TimeUnit.SECONDS)
-                }
+            onTerminate.set {
+                terminating.countDown()
+                terminate.await(10, TimeUnit.SECONDS)
             }
             engine.release()
             val start = System.nanoTime()
@@ -497,13 +756,20 @@ class MpvPlayerEngineDeviceTest {
         )
     }
 
-    private fun await(what: String, timeoutSeconds: Long = 20, predicate: (EngineState) -> Boolean): EngineState {
+    /** Waits for [states] (the test engine's by default) to meet [predicate]; an error on the way fails unless [failOnError] is off. */
+    private fun await(
+        what: String,
+        states: AtomicReference<EngineState> = latest,
+        timeoutSeconds: Long = 20,
+        failOnError: Boolean = true,
+        predicate: (EngineState) -> Boolean,
+    ): EngineState {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
         synchronized(lock) {
             while (true) {
-                val s = latest.get()
+                val s = states.get()
                 if (predicate(s)) return s
-                s.error?.let { fail("Playback error while waiting for $what: $it") }
+                if (failOnError) s.error?.let { fail("Playback error while waiting for $what: $it") }
                 val left = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
                 if (left <= 0) fail("Timed out waiting for $what; last state $s")
                 lock.wait(left)
