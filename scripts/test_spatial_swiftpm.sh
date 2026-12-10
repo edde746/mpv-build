@@ -9,8 +9,11 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 release_dir="$1"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/MPVKit/Sources" "$work/Consumer"
-cp -R "$root/Sources/_MPVKit" "$root/Sources/_FFmpeg" "$work/MPVKit/Sources/"
+mkdir -p "$work/MPVKit/Sources" "$work/MPVKit/Tests" "$work/Consumer"
+# SwiftPM resolves a package only when every target's path exists, so the
+# copy holds the sources of all of them, not just the product's.
+cp -R "$root/Sources/_MPVKit" "$root/Sources/_FFmpeg" "$root/Sources/MpvEngine" "$work/MPVKit/Sources/"
+cp -R "$root/Tests/MpvEngineTests" "$work/MPVKit/Tests/"
 python3 - "$root/Package.swift" "$release_dir" "$work/MPVKit" <<'PY'
 from pathlib import Path
 import re
