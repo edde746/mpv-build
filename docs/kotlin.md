@@ -255,6 +255,25 @@ programs against the staged publication, with only Maven Central and Google
 besides, and fails when two modules' Gradle metadata name a file alike (two
 jars of one name in an app's `lib/`).
 
+### What CI covers
+
+The Libraries workflow (`.github/workflows/libraries.yml`), which every
+release's commit must have passed, exercises:
+
+- the Kotlin modules' `build` on macOS: common tests on the JVM, the Apple
+  simulators and macOS, the desktop and Android unit tests, the API dumps and
+  the pinned `mpv-android` AAR's sha256;
+- the desktop engine against the pinned `libmpv-linux` on Linux, headless
+  (`vo=null`): `libmpvTest`;
+- the staged publication and its consumer builds (above);
+- the Gradle plugin's tests and its consumer check;
+- `swift build` and `swift test` for `MpvEngine`.
+
+It does not exercise video on any platform: the Win32 child window, the
+Wayland plane, an Android device (playback, verified HTTPS, subtitle
+rendering) or Apple display layers. `libmpvTest` on Windows and the Android
+device tests run only by hand, as above.
+
 ## Publishing
 
 A tag `kotlin/v<version>` publishes every module, `mpv-android` included, to
