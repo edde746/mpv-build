@@ -4,7 +4,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.awt.ComposeWindow
+import java.awt.Window
 import androidx.compose.ui.draw.drawBehind
 import com.edde746.mpv.engine.jvm.video.GlRenderQueue
 import kotlinx.coroutines.delay
@@ -15,8 +15,8 @@ import kotlin.time.Duration.Companion.seconds
 private val ATTACH_TIMEOUT = 5.seconds
 
 /**
- * The video of [engine], filling its bounds. Place it under the player controls (e.g. as `PlayerScreen`'s `video`
- * slot) in [window], the one window the engine plays into:
+ * The video of [engine], filling its bounds. Place it under the player controls in [window], the one window the
+ * engine plays into (a Compose window: its Skiko canvas is what the video goes into or under):
  *
  * - Windows: transparent; mpv renders into a native child window under the whole Compose layer, so the
  *   video always fills the window's canvas.
@@ -26,7 +26,7 @@ private val ATTACH_TIMEOUT = 5.seconds
  * within 5 s (Skiko's components no longer what the host looks for) fails the playback with that error.
  */
 @Composable
-fun MpvVideoSurface(engine: MpvPlayerEngine, window: ComposeWindow, modifier: Modifier = Modifier) {
+public fun MpvVideoSurface(engine: MpvPlayerEngine, window: Window, modifier: Modifier = Modifier) {
     LaunchedEffect(engine, window) {
         // The canvas (and its native handle) appears only once AWT has realized the window.
         withTimeoutOrNull(ATTACH_TIMEOUT) { while (!engine.attach(window)) delay(16) } ?: engine.attachTimedOut(ATTACH_TIMEOUT)
@@ -38,4 +38,4 @@ fun MpvVideoSurface(engine: MpvPlayerEngine, window: ComposeWindow, modifier: Mo
  * Put on the window's root content (Linux): mpv's GL render context is freed inside a draw of the window,
  * and after the player has left the screen only the root still draws. Nothing to do on Windows.
  */
-fun Modifier.mpvRenderHook(): Modifier = drawBehind { with(GlRenderQueue) { drain() } }
+public fun Modifier.mpvRenderHook(): Modifier = drawBehind { with(GlRenderQueue) { drain() } }

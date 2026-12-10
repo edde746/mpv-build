@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.skiaCanvas
@@ -27,6 +26,7 @@ import org.jetbrains.skia.Rect
 import org.jetbrains.skia.SamplingMode
 import org.jetbrains.skia.SurfaceOrigin
 import org.jetbrains.skiko.SkiaLayer
+import java.awt.Window
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 import java.lang.foreign.Arena
@@ -50,7 +50,7 @@ import javax.swing.SwingUtilities
  */
 internal class GlVideoHost : VideoHost {
     private val frameTick = mutableLongStateOf(0L)
-    @Volatile private var window: ComposeWindow? = null
+    @Volatile private var window: Window? = null
     @Volatile private var layer: SkiaLayer? = null
 
     // Handed from the mpv thread to the render thread.
@@ -80,7 +80,7 @@ internal class GlVideoHost : VideoHost {
     /** The bound engine's `onVideoReady`, kept while bound: a later failure reaches the playback too, once. */
     private var onVideo: ((String?) -> Unit)? = null
 
-    override fun attach(window: ComposeWindow, onReady: () -> Unit): Boolean {
+    override fun attach(window: Window, onReady: () -> Unit): Boolean {
         if (layer != null) return true
         // The SkiaLayer is the HardwareLayer's parent when it is not found by class (the spike needed both paths).
         val skiaLayer = (findComponent(window, SkiaLayer::class.java.name) ?: findComponent(window, "org.jetbrains.skiko.HardwareLayer")?.parent)
@@ -95,6 +95,14 @@ internal class GlVideoHost : VideoHost {
     override val hardwareDecoder = HardwareDecoder.LINUX
 
     override fun options(): Map<String, String> = linkedMapOf("vo" to "libmpv")
+
+    /** The video draws through mpv's render API into Compose: a windowed vo would open a window of its own. */
+    override val reservedOptions: Map<String, String> = listOf("vo", "gpu-context", "gpu-api").associateWith {
+        "the engine owns the video output here (vo=libmpv, drawn inside the window); a windowed vo can't show inside it"
+    }
+
+    /** Each frame goes to Skia as an 8-bit RGBA texture: SDR only. */
+    override val carriesHdr: Boolean get() = false
 
     override fun bind(core: MpvCore, onVideoReady: (error: String?) -> Unit) {
         // vo=libmpv has no display to time against; tell it the monitor's refresh rate.

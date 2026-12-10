@@ -3,12 +3,13 @@ package com.edde746.mpv.engine.jvm.video
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.awt.ComposeWindow
+import com.edde746.mpv.engine.EngineLog
 import com.edde746.mpv.engine.HardwareDecoder
 import com.edde746.mpv.engine.jvm.core.MpvCore
 import com.edde746.mpv.engine.jvm.os.Dxgi
 import com.edde746.mpv.engine.jvm.os.Win32
 import java.awt.Component
+import java.awt.Window
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import java.util.concurrent.CompletableFuture
@@ -32,7 +33,7 @@ import java.util.concurrent.TimeUnit
  * The exemption is one switch for the whole process, so the hosts count themselves: the last one gone hands it back,
  * and a previous playback's slow teardown can't clear it under the next one.
  */
-internal class Win32VideoHost : VideoHost {
+internal class Win32VideoHost(private val windowClass: String, private val log: EngineLog) : VideoHost {
     @Volatile private var hwnd = 0L
     @Volatile private var canvasHwnd = 0L
     @Volatile private var pumpThreadId = 0
@@ -46,9 +47,8 @@ internal class Win32VideoHost : VideoHost {
     private val fitOnResize = object : ComponentAdapter() {
         override fun componentResized(e: ComponentEvent) = fit()
     }
-    private val log = System.getLogger(Win32VideoHost::class.java.name)
 
-    override fun attach(window: ComposeWindow, onReady: () -> Unit): Boolean {
+    override fun attach(window: Window, onReady: () -> Unit): Boolean {
         if (canvas != null) return true
         // Skiko's HardwareLayer is the heavyweight canvas (the HWND DirectComposition presents to); it is
         // Kotlin-internal, so its public getContentHandle() is called reflectively.
@@ -59,11 +59,18 @@ internal class Win32VideoHost : VideoHost {
         canvasHwnd = parent
         val created = CompletableFuture<Long>().also { this.created = it }
         pump = Thread({
-            val child = Win32.createChild(
-                parent, hostClass,
-                Win32.WS_CHILD or Win32.WS_VISIBLE or Win32.WS_CLIPSIBLINGS or Win32.WS_DISABLED,
-                Win32.WS_EX_NOPARENTNOTIFY,
-            )
+            val child = try {
+                register(windowClass)
+                Win32.createChild(
+                    parent, windowClass,
+                    Win32.WS_CHILD or Win32.WS_VISIBLE or Win32.WS_CLIPSIBLINGS or Win32.WS_DISABLED,
+                    Win32.WS_EX_NOPARENTNOTIFY,
+                )
+            } catch (e: IllegalStateException) {
+                // options() then fails the playback: no window to render into.
+                log.e(TAG, e) { "video host window class $windowClass" }
+                0L
+            }
             pumpThreadId = Win32.currentThreadId()
             created.complete(child)
             if (child == 0L) return@Thread
@@ -90,7 +97,7 @@ internal class Win32VideoHost : VideoHost {
         val child = hwnd
         check(child != 0L) { "could not create the video host window (CreateWindowExW)" }
         val qualcomm = Dxgi.rendersOnQualcomm
-        if (qualcomm) log.log(System.Logger.Level.INFO, "Qualcomm GPU: tone mapping on static HDR10 metadata (hdr-compute-peak=no, vf=format:hdr10plus=no)")
+        if (qualcomm) log.i(TAG) { "Qualcomm GPU: tone mapping on static HDR10 metadata (hdr-compute-peak=no, vf=format:hdr10plus=no)" }
         return options(child, qualcomm)
     }
 
@@ -99,6 +106,9 @@ internal class Win32VideoHost : VideoHost {
         "wid" to child.toString(),
         "vo" to "gpu-next",
         "gpu-api" to "d3d11",
+        // The app's own media session (System Media Transport Controls) answers the media keys; mpv's hook would take
+        // each key a second time.
+        "input-media-keys" to "no",
         // HDR passthrough when Windows HDR is on; tone-mapped otherwise.
         "target-colorspace-hint" to "auto",
         // Black stays absolute black. Under `auto` mpv's d3d11 output takes the
@@ -134,10 +144,10 @@ internal class Win32VideoHost : VideoHost {
         // A close right after attach can come before the pump thread has its child, or before [hwnd] is set from it:
         // wait for the creation itself, then post DESTROY whenever a child exists, so the pump always gets to end.
         val child = runCatching { created?.get(3, TimeUnit.SECONDS) }.getOrNull()
-        if (child == null) log.log(System.Logger.Level.ERROR, "video host window creation didn't finish within 3 s: the child may outlive its player")
-        else if (child != 0L && !Win32.postThreadMessage(pumpThreadId, DESTROY)) log.log(System.Logger.Level.ERROR, "could not post DESTROY to the video host thread")
+        if (child == null) log.e(TAG) { "video host window creation didn't finish within 3 s: the child may outlive its player" }
+        else if (child != 0L && !Win32.postThreadMessage(pumpThreadId, DESTROY)) log.e(TAG) { "could not post DESTROY to the video host thread" }
         thread.join(3000)
-        if (thread.isAlive) log.log(System.Logger.Level.ERROR, "video host thread didn't end within 3 s: its child window is left over the canvas")
+        if (thread.isAlive) log.e(TAG) { "video host thread didn't end within 3 s: its child window is left over the canvas" }
         created = null
         hwnd = 0L
         pump = null
@@ -149,7 +159,7 @@ internal class Win32VideoHost : VideoHost {
         synchronized(Companion) {
             if (exempting || destroyed) return
             exempting = true
-            if (exemptHosts++ == 0 && !Win32.exemptFromPowerThrottling(true)) log.log(System.Logger.Level.WARNING, "power throttling exemption failed")
+            if (exemptHosts++ == 0 && !Win32.exemptFromPowerThrottling(true)) log.w(TAG) { "power throttling exemption failed" }
         }
     }
 
@@ -176,12 +186,21 @@ internal class Win32VideoHost : VideoHost {
     override fun Content(modifier: Modifier) = Box(modifier)
 
     private companion object {
+        const val TAG = "Win32VideoHost"
         const val DESTROY = Win32.WM_APP + 1
 
         /** The hosts whose child window exists ([holdExemption]); guarded by this object. */
         var exemptHosts = 0
 
-        /** The child's window class, registered once per process. */
-        val hostClass by lazy { "MpvVideoHost".also(Win32::registerBlackClass) }
+        /** The window classes registered in this process; guarded by this object. */
+        val registered = HashSet<String>()
+
+        /** Registers the child's window class [name] once per process. */
+        fun register(name: String) = synchronized(this) {
+            if (name !in registered) {
+                Win32.registerBlackClass(name)
+                registered += name
+            }
+        }
     }
 }
