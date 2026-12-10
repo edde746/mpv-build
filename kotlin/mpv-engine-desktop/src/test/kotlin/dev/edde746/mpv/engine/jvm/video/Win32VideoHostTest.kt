@@ -1,6 +1,7 @@
 package dev.edde746.mpv.engine.jvm.video
 
 import dev.edde746.mpv.engine.EngineLog
+import dev.edde746.mpv.engine.MpvUserConfig
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -37,5 +38,17 @@ class Win32VideoHostTest {
     @Test
     fun mpvLeavesTheMediaKeysToTheApp() {
         assertEquals("no", host().options(child = 42)["input-media-keys"])
+    }
+
+    /**
+     * The video output stays the host's: a user's mpv.conf line choosing another output, window or graphics API is
+     * skipped (it would draw outside the app), and the output's tuning (here `target-contrast`) still goes to mpv.
+     */
+    @Test
+    fun aUsersMpvConfKeepsItsHandsOffTheVideoOutput() {
+        val config = MpvUserConfig.of("vo=gpu\nwid=7\ngpu-api=vulkan\ngpu-context=winvk\ntarget-contrast=1000\n")
+            .reserving(host().reservedOptions)
+        assertEquals(setOf("target-contrast"), config.keys)
+        for (name in listOf("wid", "vo", "gpu-api", "gpu-context")) assertNull(config[name], name)
     }
 }

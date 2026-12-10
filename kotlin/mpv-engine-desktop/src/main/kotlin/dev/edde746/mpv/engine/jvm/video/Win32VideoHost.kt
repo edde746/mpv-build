@@ -95,6 +95,12 @@ internal class Win32VideoHost(private val windowClass: String, private val log: 
 
     override val hardwareDecoder = HardwareDecoder.WINDOWS
 
+    override val reservedOptions: Map<String, String> =
+        WINDOW_OUTPUT.associateWith {
+            "the video host owns the video output (vo=gpu-next on D3D11, into its own child window under the app's); " +
+                "another output can't show inside the app"
+        }
+
     override fun options(): Map<String, String> {
         val child = hwnd
         check(child != 0L) { "could not create the video host window (CreateWindowExW)" }
@@ -195,6 +201,9 @@ internal class Win32VideoHost(private val windowClass: String, private val log: 
     private companion object {
         const val TAG = "Win32VideoHost"
         const val DESTROY = Win32.WM_APP + 1
+
+        /** mpv's video output, rendering into the child window: [options] sets the window, `vo` and `gpu-api`, whose context follows. */
+        val WINDOW_OUTPUT = setOf("wid", "vo", "gpu-api", "gpu-context")
 
         /** The hosts whose child window exists ([holdExemption]); guarded by this object. */
         var exemptHosts = 0
