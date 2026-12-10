@@ -85,39 +85,27 @@ public sealed interface ShaderPreset {
 }
 
 /**
- * The renderer that runs a device's shaders, which decides the presets it offers ([runsOn]): mpv's own OpenGL renderers
- * run fewer than libplacebo.
+ * The renderer that runs a device's shaders, which decides the presets it offers ([runsOn]): mpv on an OpenGL ES context
+ * runs fewer than libplacebo elsewhere.
  */
 public enum class ShaderRenderer {
     /** libplacebo: Windows' `gpu-next`, Apple's AVFoundation output. Every preset. */
     LIBPLACEBO,
 
     /**
-     * mpv's own OpenGL renderer on a desktop OpenGL context: the render API's on Linux (the GL video host's GLX
-     * context). No ArtCNN: Mesa rejects the `#extension` its passes declare after mpv's own lines, and libmpv aborts on
-     * the failed compute pass. No imported shaders, which can fail the same way.
-     */
-    OPENGL,
-
-    /**
-     * mpv's own OpenGL ES renderer: Android's GPU output, or a host rendering through an OpenGL ES context. No
-     * NVScaler: GLSL ES converts no integer to a float implicitly, which its compute pass relies on, so Mesa rejects it
-     * and the video shows none (desktop GLSL converts it). No ArtCNN. Android's GPU output gets MediaCodec's frames as
-     * one RGB texture besides, with no luma plane for the luma hooks.
+     * mpv rendering through an OpenGL ES context: Android's GPU output and Linux's video plane (EGL). No NVScaler and no
+     * ArtCNN: their compute passes fail to dispatch there (NVScaler's relies on GLSL converting an integer to a float
+     * implicitly, which GLSL ES doesn't), so mpv disables them and the video shows none. Android's GPU output gets
+     * MediaCodec's frames as one RGB texture besides, with no luma plane for the luma hooks.
      */
     OPENGL_ES,
 }
 
 /** [renderer] runs this preset ([ShaderRenderer]). */
 public fun ShaderPreset.runsOn(renderer: ShaderRenderer): Boolean = when (this) {
-    ShaderPreset.Off, is ShaderPreset.Anime4k -> true
-    ShaderPreset.NvScaler -> renderer != ShaderRenderer.OPENGL_ES
-    is ShaderPreset.ArtCnn -> renderer == ShaderRenderer.LIBPLACEBO
-    is ShaderPreset.Custom -> renderer.runsCustomShaders
+    ShaderPreset.Off, is ShaderPreset.Anime4k, is ShaderPreset.Custom -> true
+    ShaderPreset.NvScaler, is ShaderPreset.ArtCnn -> renderer == ShaderRenderer.LIBPLACEBO
 }
-
-/** This renderer runs imported shaders: mpv's OpenGL renderer may abort on one that fails to compile. */
-public val ShaderRenderer.runsCustomShaders: Boolean get() = this != ShaderRenderer.OPENGL
 
 /** ArtCNN's model sizes: C4F16 the lighter, C4F32 the better. */
 public enum class ArtCnnModel(public val label: String) { C4F16("C4F16"), C4F32("C4F32") }

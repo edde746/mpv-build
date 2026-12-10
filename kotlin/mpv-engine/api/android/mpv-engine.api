@@ -1279,7 +1279,6 @@ public final class com/edde746/mpv/engine/ShaderPreset$Off : com/edde746/mpv/eng
 
 public final class com/edde746/mpv/engine/ShaderRenderer : java/lang/Enum {
 	public static final field LIBPLACEBO Lcom/edde746/mpv/engine/ShaderRenderer;
-	public static final field OPENGL Lcom/edde746/mpv/engine/ShaderRenderer;
 	public static final field OPENGL_ES Lcom/edde746/mpv/engine/ShaderRenderer;
 	public static fun getEntries ()Lkotlin/enums/EnumEntries;
 	public static fun valueOf (Ljava/lang/String;)Lcom/edde746/mpv/engine/ShaderRenderer;
@@ -1288,7 +1287,6 @@ public final class com/edde746/mpv/engine/ShaderRenderer : java/lang/Enum {
 
 public final class com/edde746/mpv/engine/ShadersKt {
 	public static final fun files (Lcom/edde746/mpv/engine/ShaderPreset;Lcom/edde746/mpv/engine/DynamicRange;)Ljava/util/List;
-	public static final fun getRunsCustomShaders (Lcom/edde746/mpv/engine/ShaderRenderer;)Z
 	public static final fun isCustomShaderFileName (Ljava/lang/String;)Z
 	public static final fun runsOn (Lcom/edde746/mpv/engine/ShaderPreset;Lcom/edde746/mpv/engine/ShaderRenderer;)Z
 }

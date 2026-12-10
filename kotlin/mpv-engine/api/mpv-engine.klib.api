@@ -222,7 +222,6 @@ final enum class com.edde746.mpv.engine/OpenFailureCause : kotlin/Enum<com.edde7
 
 final enum class com.edde746.mpv.engine/ShaderRenderer : kotlin/Enum<com.edde746.mpv.engine/ShaderRenderer> { // com.edde746.mpv.engine/ShaderRenderer|null[0]
     enum entry LIBPLACEBO // com.edde746.mpv.engine/ShaderRenderer.LIBPLACEBO|null[0]
-    enum entry OPENGL // com.edde746.mpv.engine/ShaderRenderer.OPENGL|null[0]
     enum entry OPENGL_ES // com.edde746.mpv.engine/ShaderRenderer.OPENGL_ES|null[0]
 
     final val entries // com.edde746.mpv.engine/ShaderRenderer.entries|#static{}entries[0]
@@ -1931,8 +1930,6 @@ final const val com.edde746.mpv.engine/MPV_VOLUME_MAX // com.edde746.mpv.engine/
 
 final val com.edde746.mpv.engine/COMMON_MPV_OPTIONS // com.edde746.mpv.engine/COMMON_MPV_OPTIONS|{}COMMON_MPV_OPTIONS[0]
     final fun <get-COMMON_MPV_OPTIONS>(): kotlin.collections/Map<kotlin/String, kotlin/String> // com.edde746.mpv.engine/COMMON_MPV_OPTIONS.<get-COMMON_MPV_OPTIONS>|<get-COMMON_MPV_OPTIONS>(){}[0]
-final val com.edde746.mpv.engine/runsCustomShaders // com.edde746.mpv.engine/runsCustomShaders|@com.edde746.mpv.engine.ShaderRenderer{}runsCustomShaders[0]
-    final fun (com.edde746.mpv.engine/ShaderRenderer).<get-runsCustomShaders>(): kotlin/Boolean // com.edde746.mpv.engine/runsCustomShaders.<get-runsCustomShaders>|<get-runsCustomShaders>@com.edde746.mpv.engine.ShaderRenderer(){}[0]
 
 final fun (com.edde746.mpv.engine/ShaderPreset).com.edde746.mpv.engine/files(com.edde746.mpv.engine/DynamicRange?): kotlin.collections/List<com.edde746.mpv.engine/ShaderFile> // com.edde746.mpv.engine/files|files@com.edde746.mpv.engine.ShaderPreset(com.edde746.mpv.engine.DynamicRange?){}[0]
 final fun (com.edde746.mpv.engine/ShaderPreset).com.edde746.mpv.engine/runsOn(com.edde746.mpv.engine/ShaderRenderer): kotlin/Boolean // com.edde746.mpv.engine/runsOn|runsOn@com.edde746.mpv.engine.ShaderPreset(com.edde746.mpv.engine.ShaderRenderer){}[0]
