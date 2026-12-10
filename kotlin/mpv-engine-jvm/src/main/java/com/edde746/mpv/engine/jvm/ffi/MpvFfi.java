@@ -1243,14 +1243,14 @@ public class MpvFfi extends MpvFfi$shared {
     public static int MPV_RENDER_PARAM_DEPTH() {
         return MPV_RENDER_PARAM_DEPTH;
     }
-    private static final int MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME = (int)12L;
+    private static final int MPV_RENDER_PARAM_WL_DISPLAY = (int)9L;
     /**
      * {@snippet lang=c :
-     * enum mpv_render_param_type.MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME = 12
+     * enum mpv_render_param_type.MPV_RENDER_PARAM_WL_DISPLAY = 9
      * }
      */
-    public static int MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME() {
-        return MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME;
+    public static int MPV_RENDER_PARAM_WL_DISPLAY() {
+        return MPV_RENDER_PARAM_WL_DISPLAY;
     }
 
     private static class mpv_render_context_create {
@@ -1435,6 +1435,15 @@ public class MpvFfi extends MpvFfi$shared {
            throw new AssertionError("should not reach here", ex$);
         }
     }
+    private static final int MPV_RENDER_UPDATE_FRAME = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum mpv_render_update_flag.MPV_RENDER_UPDATE_FRAME = 1
+     * }
+     */
+    public static int MPV_RENDER_UPDATE_FRAME() {
+        return MPV_RENDER_UPDATE_FRAME;
+    }
 
     private static class mpv_render_context_render {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
@@ -1490,6 +1499,65 @@ public class MpvFfi extends MpvFfi$shared {
                 traceDowncall("mpv_render_context_render", ctx, params);
             }
             return (int)mh$.invokeExact(ctx, params);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class mpv_render_context_report_swap {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            MpvFfi.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("mpv_render_context_report_swap");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void mpv_render_context_report_swap(mpv_render_context *ctx)
+     * }
+     */
+    public static FunctionDescriptor mpv_render_context_report_swap$descriptor() {
+        return mpv_render_context_report_swap.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void mpv_render_context_report_swap(mpv_render_context *ctx)
+     * }
+     */
+    public static MethodHandle mpv_render_context_report_swap$handle() {
+        return mpv_render_context_report_swap.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void mpv_render_context_report_swap(mpv_render_context *ctx)
+     * }
+     */
+    public static MemorySegment mpv_render_context_report_swap$address() {
+        return mpv_render_context_report_swap.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void mpv_render_context_report_swap(mpv_render_context *ctx)
+     * }
+     */
+    public static void mpv_render_context_report_swap(MemorySegment ctx) {
+        var mh$ = mpv_render_context_report_swap.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("mpv_render_context_report_swap", ctx);
+            }
+            mh$.invokeExact(ctx);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {

@@ -5,8 +5,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import java.awt.Window
-import androidx.compose.ui.draw.drawBehind
-import com.edde746.mpv.engine.jvm.video.GlRenderQueue
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Duration.Companion.seconds
@@ -16,11 +14,13 @@ private val ATTACH_TIMEOUT = 5.seconds
 
 /**
  * The video of [engine], filling its bounds. Place it under the player controls in [window], the one window the
- * engine plays into (a Compose window: its Skiko canvas is what the video goes into or under):
+ * engine plays into:
  *
  * - Windows: transparent; mpv renders into a native child window under the whole Compose layer, so the
  *   video always fills the window's canvas.
- * - Linux: the current frame as a Skia image.
+ * - Linux in a Wayland session: transparent (black until mpv's first frame); mpv renders into a Wayland subsurface
+ *   under the window, which must be a [WaylandWindow], and shows where Compose draws nothing over it.
+ * - Linux in an X11 session: black; every playback fails, saying video needs a Wayland session.
  *
  * The engine starts mpv once this has been composed and the window is showing. A window whose canvas doesn't appear
  * within 5 s (Skiko's components no longer what the host looks for) fails the playback with that error.
@@ -33,9 +33,3 @@ public fun MpvVideoSurface(engine: MpvPlayerEngine, window: Window, modifier: Mo
     }
     engine.host.Content(modifier.fillMaxSize())
 }
-
-/**
- * Put on the window's root content (Linux): mpv's GL render context is freed inside a draw of the window,
- * and after the player has left the screen only the root still draws. Nothing to do on Windows.
- */
-public fun Modifier.mpvRenderHook(): Modifier = drawBehind { with(GlRenderQueue) { drain() } }

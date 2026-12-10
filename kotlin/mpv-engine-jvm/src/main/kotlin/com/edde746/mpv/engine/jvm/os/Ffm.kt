@@ -1,5 +1,6 @@
 package com.edde746.mpv.engine.jvm.os
 
+import java.lang.foreign.AddressLayout
 import java.lang.foreign.FunctionDescriptor
 import java.lang.foreign.Linker
 import java.lang.foreign.MemorySegment
@@ -7,9 +8,9 @@ import java.lang.foreign.SymbolLookup
 import java.lang.foreign.ValueLayout
 import java.lang.invoke.MethodHandle
 
-// Small helpers for the handwritten OS glue (Win32, X11, GL, libc). libmpv itself goes through the jextract bindings.
+// Small helpers for the handwritten OS glue (Win32, Wayland, EGL, libc). libmpv itself goes through the jextract bindings.
 
-internal val PTR: ValueLayout = ValueLayout.ADDRESS
+internal val PTR: AddressLayout = ValueLayout.ADDRESS
 internal val I32: ValueLayout = ValueLayout.JAVA_INT
 internal val I64: ValueLayout = ValueLayout.JAVA_LONG
 

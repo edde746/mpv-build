@@ -7,6 +7,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import com.edde746.mpv.engine.HardwareDecoder
 import com.edde746.mpv.engine.jvm.MpvEngineOptions
+import com.edde746.mpv.engine.jvm.WaylandSession
 import com.edde746.mpv.engine.jvm.core.MpvCore
 import java.awt.Component
 import java.awt.Container
@@ -99,8 +100,8 @@ internal interface VideoHost {
             val os = System.getProperty("os.name")
             return when {
                 os.startsWith("Windows") -> Win32VideoHost(options.windowClassName, options.log)
-                // The Wayland plane replaces this host: `if (wayland) WaylandVideoHost() else UnsupportedVideoHost(...)`.
-                os.startsWith("Linux") -> GlVideoHost()
+                os.startsWith("Linux") ->
+                    if (WaylandSession.active) WaylandVideoHost(options.log) else UnsupportedVideoHost(UnsupportedVideoHost.X11_SESSION)
                 else -> error("No desktop video host for $os (macOS uses the native Swift player)")
             }
         }
