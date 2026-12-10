@@ -222,6 +222,14 @@ static int fetch(const struct test_case *t)
     return 0;
 }
 
+// Whether libavformat's error lines carry OpenSSL's certificate verification
+// failure: its text, or its code alone from an OpenSSL built with no-err, as
+// the apple and android builds are (ERR_LIB_SSL, SSL_R_CERTIFICATE_VERIFY_FAILED).
+static int verify_failed(void)
+{
+    return strstr(log_buf, "certificate verify failed") || strstr(log_buf, ":0A000086:");
+}
+
 static void run(const struct test_case *t)
 {
     int ret = fetch(t);
@@ -230,11 +238,10 @@ static void run(const struct test_case *t)
         verdict = ret ? "FAIL" : "ok";
     } else {
         // The handshake has to end on the certificate, not on anything else.
-        verdict = !ret ? "FAIL" : strstr(log_buf, "certificate verify failed") ? "ok" : "FAIL";
+        verdict = !ret ? "FAIL" : verify_failed() ? "ok" : "FAIL";
     }
     printf("%-4s  %-58s %s\n", verdict, t->what,
-           !ret ? "read" : strstr(log_buf, "certificate verify failed") ? "certificate verify failed"
-                                                                         : av_err2str(ret));
+           !ret ? "read" : verify_failed() ? "certificate verify failed" : av_err2str(ret));
     if (strcmp(verdict, "ok")) {
         failures++;
         if (log_len)
