@@ -21,6 +21,14 @@
 # OpenSSL is the TLS backend on apple, android and windows. Linux configures
 # GnuTLS, so tls_openssl.c is not compiled there and this changes nothing.
 0035-tls-openssl-read-ahead.patch
+# With tls_verify on, the OpenSSL backend checked a host that is a name
+# against the certificate's DNS names, but an IP literal against nothing:
+# https://<IP>/ took any certificate a trusted CA had signed. This binds it
+# to the certificate's IP addresses. Upstream 83c6922826, as cherry-picked to
+# release/8.0 (69132da1f9, in n8.0.4), its context moved by 0035's lines; drop
+# it once the pin carries it. GnuTLS (linux) matches an IP literal against the
+# IP addresses already.
+0044-tls-openssl-bind-peer-identity-for-numeric-ip-verify.patch
 # TrueHD passthrough keeps its MAT padding across a seamless-branch timing
 # jump instead of dropping it, which broke the carrier cadence a receiver
 # locks onto (edde746/plezy#2925). Upstream 2db563fac2, in no release through
