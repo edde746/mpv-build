@@ -24,8 +24,9 @@ kotlin {
 
 dependencies {
     api(project(":mpv-engine"))
-    // The video hosts read Compose's Skiko canvas (its native handle on Windows; its GL context on Linux), whose
-    // internals change between releases: the engine works with this Compose Multiplatform and no other.
+    // The video hosts reach into Compose's Skiko layer (its canvas's native handle on Windows; on Linux Skiko's
+    // SkiaSwingLayer render delegate and Compose's Swing rendering settings), whose internals change between releases:
+    // the engine works with this Compose Multiplatform and no other.
     api(libs.compose.foundation) {
         version { strictly(libs.versions.compose.multiplatform.get()) }
     }
