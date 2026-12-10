@@ -17,7 +17,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        minSdk = 26
+        minSdk = 25
         aarMetadata { minCompileSdk = 36 }
         // Device tests against real libmpv (src/androidTest), on a connected device, with a media server whose sample
         // the `mediaUrl` instrumentation argument names.

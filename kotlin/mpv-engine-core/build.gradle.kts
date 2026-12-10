@@ -29,7 +29,7 @@ kotlin {
     android {
         namespace = "dev.edde746.mpv.engine"
         compileSdk = 37
-        minSdk = 26
+        minSdk = 25
         // The module uses no Android API past its minSdk (android.util.Log): a consumer compiles against any SDK.
         aarMetadata { minCompileSdk = 26 }
         compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }

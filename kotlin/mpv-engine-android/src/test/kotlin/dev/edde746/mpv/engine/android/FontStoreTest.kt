@@ -24,6 +24,9 @@ class FontStoreTest {
 
     private fun source(name: String, bytes: ByteArray) = FontSource(name) { bytes.inputStream() }
 
+    /** A store linking as the device's does, through the JVM's own call (android.system.Os needs a device). */
+    private fun store() = FontStore(root) { target, link -> Files.createSymbolicLink(link.toPath(), target.toPath()) }
+
     private val big = ByteArray(4 * 1024 * 1024) { it.toByte() }
 
     @Test
@@ -67,12 +70,12 @@ class FontStoreTest {
         val other = File(root.parentFile, "${root.name}-system.ttf").apply { writeBytes(byteArrayOf(9)) }
         try {
             val links = mapOf("bundled-a.ttf" to File(bundled, "a.ttf"), "system-0-x.ttf" to other)
-            val set = FontStore(root).fontSet(links)
-            assertEquals(set, FontStore(root).fontSet(links))
+            val set = store().fontSet(links)
+            assertEquals(set, store().fontSet(links))
             assertContentEquals(byteArrayOf(9), File(set, "system-0-x.ttf").readBytes())
             assertTrue(Files.isSymbolicLink(File(set, "bundled-a.ttf").toPath()))
             // Another family is another directory: the first one's reader keeps its fonts.
-            val alone = FontStore(root).fontSet(mapOf("bundled-a.ttf" to File(bundled, "a.ttf")))
+            val alone = store().fontSet(mapOf("bundled-a.ttf" to File(bundled, "a.ttf")))
             assertNotEquals(set, alone)
             assertTrue(File(set, "system-0-x.ttf").exists())
         } finally {

@@ -15,7 +15,7 @@ android {
 
     defaultConfig {
         applicationId = "consumer.android"
-        minSdk = 26
+        minSdk = 25
     }
 
     compileOptions {

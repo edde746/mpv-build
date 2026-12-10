@@ -1,10 +1,11 @@
 package dev.edde746.mpv.engine.android
 
+import android.system.Os
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
-import java.nio.file.Files
 import java.security.MessageDigest
+import java.util.UUID
 
 /** A font file to install: its [name] and its bytes ([open]). */
 internal class FontSource(val name: String, val open: () -> InputStream)
@@ -18,9 +19,12 @@ internal class FontSource(val name: String, val open: () -> InputStream)
  *   the same way: two engines asking for the same set share it, and a set never changes under an engine that reads it.
  *
  * The first call of a process removes what an earlier one left (older generations, sets, scratch directories).
- * Thread-safe.
+ * Thread-safe. [link] makes a symbolic link to a target (`android.system.Os`'s: `java.nio.file` needs API 26).
  */
-internal class FontStore(private val root: File) {
+internal class FontStore(
+    private val root: File,
+    private val link: (target: File, link: File) -> Unit = { target, link -> Os.symlink(target.path, link.path) },
+) {
     /**
      * The bundled fonts' directory for [generation], copied from [sources] when it doesn't exist yet. Throws when
      * [sources] is empty: a directory without the fonts is no setup.
@@ -42,14 +46,15 @@ internal class FontStore(private val root: File) {
         val target = File(root, "set-" + digest.take(12).joinToString("") { "%02x".format(it) })
         if (target.isDirectory) return target
         install(target) { scratch ->
-            for ((name, file) in links) Files.createSymbolicLink(File(scratch, name).toPath(), file.absoluteFile.toPath())
+            for ((name, file) in links) link(file.absoluteFile, File(scratch, name))
         }
     }
 
     /** Fills a fresh scratch directory and renames it to [target]; another process's finished one wins a race. */
     private fun install(target: File, fill: (File) -> Unit): File {
         if (!root.isDirectory && !root.mkdirs()) throw IOException("can't create $root")
-        val scratch = Files.createTempDirectory(root.toPath(), "${target.name}.").toFile()
+        val scratch = File(root, "${target.name}.${UUID.randomUUID()}")
+        if (!scratch.mkdir()) throw IOException("can't create $scratch")
         try {
             fill(scratch)
             if (!scratch.renameTo(target) && !target.isDirectory) throw IOException("can't move $scratch to $target")

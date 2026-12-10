@@ -4,9 +4,9 @@ import java.io.File
 import java.io.IOException
 import java.security.KeyStore
 import java.security.cert.X509Certificate
-import java.util.Base64
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
+import kotlin.io.encoding.Base64
 
 /**
  * The roots the app's own HTTPS trusts, as the PEM file mpv's `tls-ca-file` reads. mpv-build's FFmpeg does its TLS with
@@ -52,10 +52,9 @@ internal object TrustedRoots {
 
     /** [certificates] as one PEM text: a CA file as OpenSSL reads it. */
     fun pem(certificates: List<X509Certificate>): String = buildString {
-        val encoder = Base64.getEncoder()
         for (certificate in certificates) {
             append("-----BEGIN CERTIFICATE-----\n")
-            for (line in encoder.encodeToString(certificate.encoded).chunked(64)) append(line).append('\n')
+            for (line in Base64.encode(certificate.encoded).chunked(64)) append(line).append('\n')
             append("-----END CERTIFICATE-----\n")
         }
     }

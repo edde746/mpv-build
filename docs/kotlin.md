@@ -7,7 +7,7 @@ repository's libmpv, and of the Android library they run on:
 | --- | --- | --- | --- |
 | `mpv-engine-core` | `dev.edde746:mpv-engine-core` | JVM, Android, iOS, tvOS, macOS (arm64 and the simulators) | The engine contract (`PlayerEngine`, `PlayerEngineListener`, `EngineState`), mpv's state machine (`MpvState`, `MpvLifecycle`), the `loadfile` builder (`MpvLoad`), the options every platform sets (`MpvOptions`, `AudioOptions`, `PlaybackOptions`), subtitle style, video layout, skip segments, chapter markers and shader presets |
 | `mpv-engine-desktop` | `dev.edde746:mpv-engine-desktop` | JVM (JDK 25) | The Windows and Linux engine: libmpv over the FFM API (jextract bindings), the Win32 child window and the X11/OpenGL render path under Compose |
-| `mpv-engine-android` | `dev.edde746:mpv-engine-android` | Android (minSdk 26) | The Android engine on the `mpv-android` AAR (`vo=mediacodec` with an OSD surface, `vo=gpu` fallback) |
+| `mpv-engine-android` | `dev.edde746:mpv-engine-android` | Android (minSdk 25) | The Android engine on the `mpv-android` AAR (`vo=mediacodec` with an OSD surface, `vo=gpu` fallback) |
 | `mpv-android` | `dev.edde746:mpv-android` | Android (minSdk 25) | The Android engine's native runtime: this repository's `mpv-android` AAR as `artifacts.json` pins it, republished unchanged (libmpv, FFmpeg and their JNI glue for every ABI, [docs/android.md](android.md)). No public API: apps use `mpv-engine-android`, and the AAR's classes (`com.edde746.mpv`) may change in any release |
 
 The package is `dev.edde746.mpv.engine` (`.jvm`, `.android` for the platform
@@ -44,7 +44,7 @@ dependencies {
 
 - **Kotlin 2.4.** The libraries are compiled with Kotlin 2.4.21; a consumer's
   compiler must read their metadata, so it needs Kotlin 2.4 or newer.
-- **Android.** minSdk 26, compileSdk 36 or newer (`mpv-android` asks for 36 in
+- **Android.** minSdk 25, compileSdk 36 or newer (`mpv-android` asks for 36 in
   its AAR metadata). AGP 9 compiles Kotlin with the Kotlin Gradle plugin on the
   build's classpath, and the one it brings by itself is older than 2.4: put
   2.4.21 there (as `kotlin/consumer-check/android` does).
