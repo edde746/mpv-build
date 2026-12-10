@@ -1239,10 +1239,10 @@ final class dev.edde746.mpv.engine/MpvRedactor { // dev.edde746.mpv.engine/MpvRe
         final const val MARK // dev.edde746.mpv.engine/MpvRedactor.Companion.MARK|{}MARK[0]
             final fun <get-MARK>(): kotlin/String // dev.edde746.mpv.engine/MpvRedactor.Companion.MARK.<get-MARK>|<get-MARK>(){}[0]
 
+        final val CREDENTIAL_HEADERS // dev.edde746.mpv.engine/MpvRedactor.Companion.CREDENTIAL_HEADERS|{}CREDENTIAL_HEADERS[0]
+            final fun <get-CREDENTIAL_HEADERS>(): kotlin.collections/Set<kotlin/String> // dev.edde746.mpv.engine/MpvRedactor.Companion.CREDENTIAL_HEADERS.<get-CREDENTIAL_HEADERS>|<get-CREDENTIAL_HEADERS>(){}[0]
         final val DEFAULT // dev.edde746.mpv.engine/MpvRedactor.Companion.DEFAULT|{}DEFAULT[0]
             final fun <get-DEFAULT>(): dev.edde746.mpv.engine/MpvRedactor // dev.edde746.mpv.engine/MpvRedactor.Companion.DEFAULT.<get-DEFAULT>|<get-DEFAULT>(){}[0]
-        final val SENSITIVE_HEADERS // dev.edde746.mpv.engine/MpvRedactor.Companion.SENSITIVE_HEADERS|{}SENSITIVE_HEADERS[0]
-            final fun <get-SENSITIVE_HEADERS>(): kotlin.collections/Set<kotlin/String> // dev.edde746.mpv.engine/MpvRedactor.Companion.SENSITIVE_HEADERS.<get-SENSITIVE_HEADERS>|<get-SENSITIVE_HEADERS>(){}[0]
     }
 }
 

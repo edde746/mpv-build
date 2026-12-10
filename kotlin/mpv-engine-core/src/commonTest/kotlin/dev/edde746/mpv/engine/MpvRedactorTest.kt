@@ -123,7 +123,7 @@ class MpvRedactorTest {
     fun anAppsOwnCredentialHeadersAreRedactedToo() {
         val line = "X-Signature: s3cretR, Cookie: sid=s3cretS"
         assertEquals("X-Signature: s3cretR, Cookie: …", MpvRedactor.DEFAULT.redact(line))
-        assertEquals("X-Signature: …, Cookie: …", MpvRedactor(MpvRedactor.SENSITIVE_HEADERS + "X-Signature").redact(line))
+        assertEquals("X-Signature: …, Cookie: …", MpvRedactor(MpvRedactor.CREDENTIAL_HEADERS + "X-Signature").redact(line))
         assertFailsWith<IllegalArgumentException> { MpvRedactor(setOf("X Signature")) }
     }
 

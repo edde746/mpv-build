@@ -879,8 +879,8 @@ public final class dev/edde746/mpv/engine/MpvRedactor {
 }
 
 public final class dev/edde746/mpv/engine/MpvRedactor$Companion {
+	public final fun getCREDENTIAL_HEADERS ()Ljava/util/Set;
 	public final fun getDEFAULT ()Ldev/edde746/mpv/engine/MpvRedactor;
-	public final fun getSENSITIVE_HEADERS ()Ljava/util/Set;
 }
 
 public final class dev/edde746/mpv/engine/MpvShaderList {

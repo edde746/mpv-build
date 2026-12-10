@@ -105,8 +105,8 @@ internal expect fun Throwable.takeStackTraceOf(original: Throwable)
 /**
  * Removes secrets from free text: mpv's log lines and error strings, a [LoadRequest]'s [LoadRequest.toString]. It
  * errs towards removing too much: a line without a harmless id is better than a leaked key. [DEFAULT] knows the
- * credential headers in [SENSITIVE_HEADERS]; an app whose own headers carry credentials adds their names:
- * `MpvRedactor(MpvRedactor.SENSITIVE_HEADERS + "X-Device-Secret")`, passed to its engines' [EngineLog].
+ * credential headers in [CREDENTIAL_HEADERS]; an app whose own headers carry credentials adds their names:
+ * `MpvRedactor(MpvRedactor.CREDENTIAL_HEADERS + "X-Device-Secret")`, passed to its engines' [EngineLog].
  *
  * - **A credential header's whole value goes**, whatever its scheme or shape, in every form a line carries it: a
  *   header line (`Cookie: …`, FFmpeg's and curl's request trace, `http: header='Set-Cookie: …'` for a response), an
@@ -129,19 +129,19 @@ internal expect fun Throwable.takeStackTraceOf(original: Throwable)
  *   digits, with both), bearer/basic authorization values, JWTs, UUIDs, 52-character capitals-and-digits API keys,
  *   long hex strings and other long letter-and-digit tokens.
  *
- * @param sensitiveHeaders the names of the headers whose values are credentials, in any case; `*` stands for any run
+ * @param credentialHeaders the names of the headers whose values are credentials, in any case; `*` stands for any run
  *   of letters, digits and `-` (`X-*Token`). Each is letters, digits, `-` and `*`.
  */
-public class MpvRedactor(sensitiveHeaders: Set<String> = SENSITIVE_HEADERS) {
+public class MpvRedactor(credentialHeaders: Set<String> = CREDENTIAL_HEADERS) {
     private val headerNames: String
     private val headerField: Regex
     private val credentialPair: Regex
 
     init {
-        require(sensitiveHeaders.isNotEmpty() && sensitiveHeaders.all { HEADER_NAME.matches(it) }) {
-            "sensitiveHeaders must be header names of letters, digits, '-' and '*', not $sensitiveHeaders"
+        require(credentialHeaders.isNotEmpty() && credentialHeaders.all { HEADER_NAME.matches(it) }) {
+            "credentialHeaders must be header names of letters, digits, '-' and '*', not $credentialHeaders"
         }
-        headerNames = sensitiveHeaders.joinToString("|") { it.replace("*", "[A-Za-z0-9-]*") }
+        headerNames = credentialHeaders.joinToString("|") { it.replace("*", "[A-Za-z0-9-]*") }
         headerField = Regex(
             """(?i)(["']?(?<![A-Za-z0-9-])(?:$headerNames)(?![A-Za-z0-9-])["']?\s*:\s*["']?)[^\r\n]+?""" +
                 """(?=[\r\n]|$|$ECHO_CLOSE|$NEXT_ITEM)""",
@@ -170,7 +170,7 @@ public class MpvRedactor(sensitiveHeaders: Set<String> = SENSITIVE_HEADERS) {
          * header named for a token, a key or an authorization (`X-Api-Key`, `X-Plex-Token`, `X-Emby-Token`,
          * `X-MediaBrowser-Token`, `X-Emby-Authorization`).
          */
-        public val SENSITIVE_HEADERS: Set<String> =
+        public val CREDENTIAL_HEADERS: Set<String> =
             setOf("Authorization", "Proxy-Authorization", "Cookie", "Set-Cookie", "X-*Token", "X-*Key", "X-*Authorization")
 
         private val HEADER_NAME = Regex("""[A-Za-z0-9*][A-Za-z0-9*-]*""")
@@ -211,7 +211,7 @@ public class MpvRedactor(sensitiveHeaders: Set<String> = SENSITIVE_HEADERS) {
         private const val TRAILING_PUNCTUATION = ").,;:!?]}'"
 
         // Last: it is made of the patterns above.
-        /** The redactor of [SENSITIVE_HEADERS]: an [EngineLog]'s by default, and [LoadRequest.toString]'s. */
+        /** The redactor of [CREDENTIAL_HEADERS]: an [EngineLog]'s by default, and [LoadRequest.toString]'s. */
         public val DEFAULT: MpvRedactor = MpvRedactor()
     }
 

@@ -179,7 +179,7 @@ public object MpvLoad {
      * http-header-fields="…" -> 1`, level `v`), a loadfile's per-file option (`Setting option 'http-header-fields' =
      * '…'`, `v`; the loadfile's arguments, `debug`), and FFmpeg's and curl's request traces, one header a line (`trace`).
      * No way of handing mpv a header keeps it out of mpv's log, so the engines' logs redact every line
-     * ([MpvRedactor]): a credential header is one [MpvRedactor.SENSITIVE_HEADERS] names, or the app's redactor adds.
+     * ([MpvRedactor]): a credential header is one [MpvRedactor.CREDENTIAL_HEADERS] names, or the app's redactor adds.
      */
     public fun headerFields(headers: Map<String, String>): String =
         headers.entries.joinToString(STRING_LIST_SEPARATOR) { (name, value) -> "$name: $value".replace(STRING_LIST_SEPARATOR, "\\$STRING_LIST_SEPARATOR") }
