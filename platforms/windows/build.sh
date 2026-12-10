@@ -6,12 +6,14 @@
 # Stages:
 #   1. shallow-fetch shinchiro/mpv-winbuild-cmake at the commit pinned by the
 #      versions.json component `mpv-winbuild-cmake`
-#   2. pin every source winbuild builds to versions.json (pin_packages.py):
+#   2. pin every source winbuild builds (pin_packages.py): to versions.json
 #      the payload packages, its live-fetch toolchain packages (mingw-w64,
 #      llvm), the ffmpeg-side packages whose upstream tip cannot build
 #      against the pinned release ffmpeg and openssl (winbuild pins an
-#      unreleased master snapshot), then stage the resolved windows
-#      patch series and neutralize the check-git cache cascade
+#      unreleased master snapshot); every other git package, the rust
+#      nightly and cppwinrt's winmd to packages.json; then stage the
+#      resolved windows patch series and neutralize the check-git cache
+#      cascade. It fails if anything is left on a branch or other moving name
 #   3. cmake configure with the clang toolchain (aarch64 REQUIRES clang:
 #      gcc + aarch64 is a configure-time FATAL_ERROR upstream) and ccache
 #      baked into the cross-compiler wrappers. winbuild's
@@ -234,7 +236,9 @@ invalidate_stale_pins() {
           purge_component "$family"
         fi
       fi
-    elif find "$BUILD" -type d -name "$source_name-stamp" 2> /dev/null | grep -q .; then
+    # A download stamp claims a source; configure creates the stamp dir of
+    # every package, including the locked ones mpv's graph never clones.
+    elif find "$BUILD" -path "*/$source_name-stamp/$source_name-download" 2> /dev/null | grep -q .; then
       if [[ "$family" == "__sysroot_world__" ]]; then
         echo "==> $component stamps present without a source"
         purge_sysroot_world

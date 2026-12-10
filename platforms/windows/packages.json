@@ -1,0 +1,547 @@
+{
+  "formatVersion": 1,
+  "provenance": "Every git package mpv-winbuild-cmake 87e22100 can clone that versions.json does not pin, at the commit it builds. The commits are those publish.yml run 48584237040 (2026-12-10, both arches, key 3d60b1c32a7b) built: its restored build tree, cloned around 2026-12-01, read with debug_windows_cache.yml (each source's HEAD, or for winbuild's git am patch steps the upstream commit under them, identical on x86_64 and aarch64). angle-headers, avisynth-headers, libpsl, libsixel, mbedtls, vapoursynth, xz are the commits winbuild's own GIT_RESET names. expat, flac, libmfx, libopusenc, megasdk, mpv-packaging, nettle, opus-tools, opusfile, readline are not in libmpv's graph and were never cloned: each is its tracked branch's newest commit before 2026-12-10T14:48Z. game-music-emu cannot be cloned at all. Every commit was checked to exist on its remote (a treeless clone, 2026-12-11). tracks is the branch the package followed; libpng, ogg, speex and vorbis have since moved their default branch, and the commit is the one built from the old one.",
+  "packages": {
+    "amf-headers": {
+      "file": "packages/amf-headers.cmake",
+      "url": "https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git",
+      "tracks": "master",
+      "commit": "57ee0cfb0e1a08d9041f77435653794c1b012be0"
+    },
+    "angle-headers": {
+      "file": "packages/angle-headers.cmake",
+      "url": "https://github.com/google/angle.git",
+      "tracks": "main",
+      "commit": "0cb8023c01f92b29f3738ea7472d06f8f059ed84"
+    },
+    "aom": {
+      "file": "packages/aom.cmake",
+      "url": "https://aomedia.googlesource.com/aom",
+      "tracks": "main",
+      "commit": "caa970cb374d6cd9dcb77fc7ef51c025c318c752"
+    },
+    "avisynth-headers": {
+      "file": "packages/avisynth-headers.cmake",
+      "url": "https://github.com/AviSynth/AviSynthPlus.git",
+      "tracks": "master",
+      "commit": "21fdc997f9724b994896ba5520ddf64d677976b3"
+    },
+    "brotli": {
+      "file": "packages/brotli.cmake",
+      "url": "https://github.com/google/brotli.git",
+      "tracks": "master",
+      "commit": "717514a67b3f8abf53365d4471a102a60fff8ef5"
+    },
+    "bzip2": {
+      "file": "packages/bzip2.cmake",
+      "url": "https://gitlab.com/bzip2/bzip2.git",
+      "tracks": "master",
+      "commit": "66c46b8c9436613fd81bc5d03f63a61933a4dcc3"
+    },
+    "c-ares": {
+      "file": "packages/c-ares.cmake",
+      "url": "https://github.com/c-ares/c-ares.git",
+      "tracks": "main",
+      "commit": "f1342b30bcc68e3d2cad9d3a9ef9c11f245ae023"
+    },
+    "cppwinrt": {
+      "file": "toolchain/cppwinrt.cmake",
+      "url": "https://github.com/microsoft/cppwinrt.git",
+      "tracks": "master",
+      "commit": "88c0f47aa94d7b6d86751a76f8d15781ccbc83a4"
+    },
+    "curl": {
+      "file": "packages/curl.cmake",
+      "url": "https://github.com/curl/curl.git",
+      "tracks": "master",
+      "commit": "a5b460f3b7256f208ecdaa696fe5376b6e1f3de6"
+    },
+    "dav1d": {
+      "file": "packages/dav1d.cmake",
+      "url": "https://code.videolan.org/videolan/dav1d.git",
+      "tracks": "master",
+      "commit": "69458c0cb965e4ac0833297324e66a0e25837066"
+    },
+    "davs2": {
+      "file": "packages/davs2.cmake",
+      "url": "https://github.com/saindriches/davs2.git",
+      "tracks": "master",
+      "commit": "f50435051b72c168c2b566c544e27fcff71ba61a"
+    },
+    "expat": {
+      "file": "packages/expat.cmake",
+      "url": "https://github.com/libexpat/libexpat.git",
+      "tracks": "master",
+      "commit": "28488cf1dfbf09362a2870a7ad1f1babe658e29a"
+    },
+    "fast_float": {
+      "file": "packages/fast_float.cmake",
+      "url": "https://github.com/fastfloat/fast_float.git",
+      "tracks": "main",
+      "commit": "7b546290044a3ad1f44ca7a36f42356048cc4f57"
+    },
+    "flac": {
+      "file": "packages/flac.cmake",
+      "url": "https://github.com/xiph/flac.git",
+      "tracks": "master",
+      "commit": "59fa3402cb19b6b7c85b916f138cfb03c7b27504"
+    },
+    "freetype2": {
+      "file": "packages/freetype2.cmake",
+      "url": "https://github.com/freetype/freetype.git",
+      "tracks": "master",
+      "commit": "6f7aa4817bfc145dccb2514314d1d6d539ded019"
+    },
+    "fribidi": {
+      "file": "packages/fribidi.cmake",
+      "url": "https://github.com/fribidi/fribidi.git",
+      "tracks": "master",
+      "commit": "15393e4937aa95bcf865d92143735746aeb654fa"
+    },
+    "game-music-emu": {
+      "file": "packages/game-music-emu.cmake",
+      "url": "https://bitbucket.org/mpyne/game-music-emu.git",
+      "unavailable": "the repository answers 403 (its Bitbucket workspace was deactivated); not in libmpv's graph, so nothing clones it"
+    },
+    "glad": {
+      "file": "packages/glad.cmake",
+      "url": "https://github.com/Dav1dde/glad.git",
+      "tracks": "glad2",
+      "commit": "77b3de37c6ab0bb4ceec49927e1fc8b30634f7a6"
+    },
+    "glslang": {
+      "file": "packages/glslang.cmake",
+      "url": "https://github.com/KhronosGroup/glslang.git",
+      "tracks": "main",
+      "commit": "3a760a481906ddf427abefc854438d0422778ff8"
+    },
+    "graphengine": {
+      "file": "packages/graphengine.cmake",
+      "url": "https://github.com/sekrit-twc/graphengine.git",
+      "tracks": "master",
+      "commit": "b23cbce403f019888f8328e7f69c028352e349d1"
+    },
+    "harfbuzz": {
+      "file": "packages/harfbuzz.cmake",
+      "url": "https://github.com/harfbuzz/harfbuzz.git",
+      "tracks": "main",
+      "commit": "7f94ba954e55d8dfd96f552973360eff1e06b823"
+    },
+    "highway": {
+      "file": "packages/highway.cmake",
+      "url": "https://github.com/google/highway.git",
+      "tracks": "master",
+      "commit": "175af922f54f6338663686d92710912727255d0e"
+    },
+    "lame": {
+      "file": "packages/lame.cmake",
+      "url": "https://gitlab.com/shinchiro/lame.git",
+      "tracks": "master",
+      "commit": "9a5b35c430a2e6d150d65a96c7d7acdd64962a8f"
+    },
+    "lcms2": {
+      "file": "packages/lcms2.cmake",
+      "url": "https://github.com/mm2/Little-CMS.git",
+      "tracks": "master",
+      "commit": "261092a3f0026a0f7b3075c5369fe2c647df3ebb"
+    },
+    "libarchive": {
+      "file": "packages/libarchive.cmake",
+      "url": "https://github.com/libarchive/libarchive.git",
+      "tracks": "master",
+      "commit": "0e45d681e22fe68a5d0158c3bd7ec95635bd4921"
+    },
+    "libbluray": {
+      "file": "packages/libbluray.cmake",
+      "url": "https://code.videolan.org/videolan/libbluray.git",
+      "tracks": "master",
+      "commit": "9a9f9c7c10c911dcf5bb95548947b5047c72159d"
+    },
+    "libbs2b": {
+      "file": "packages/libbs2b.cmake",
+      "url": "https://github.com/alexmarsev/libbs2b.git",
+      "tracks": "master",
+      "commit": "5ca2d59888df047f1e4b028e3a2fd5be8b5a7277"
+    },
+    "libdvdcss": {
+      "file": "packages/libdvdcss.cmake",
+      "url": "https://code.videolan.org/videolan/libdvdcss.git",
+      "tracks": "master",
+      "commit": "811ce97a1d4d1c9d936f4b2707f533a9ef768251"
+    },
+    "libdvdnav": {
+      "file": "packages/libdvdnav.cmake",
+      "url": "https://code.videolan.org/videolan/libdvdnav.git",
+      "tracks": "master",
+      "commit": "8147ccd35e5aae4afdd21171cf7b6b4d8f179d28"
+    },
+    "libdvdread": {
+      "file": "packages/libdvdread.cmake",
+      "url": "https://code.videolan.org/videolan/libdvdread.git",
+      "tracks": "master",
+      "commit": "9922ef81b107f01cce4ab250431d14c55949c446"
+    },
+    "libjpeg": {
+      "file": "packages/libjpeg.cmake",
+      "url": "https://github.com/libjpeg-turbo/libjpeg-turbo.git",
+      "tracks": "main",
+      "commit": "5b2e0e9269f1fff760d867be97b7ba5f79188227"
+    },
+    "libjxl": {
+      "file": "packages/libjxl.cmake",
+      "url": "https://github.com/libjxl/libjxl.git",
+      "tracks": "main",
+      "commit": "5c01630aae1affc17480bda9c2309c4a2a582601"
+    },
+    "libmfx": {
+      "file": "packages/libmfx.cmake",
+      "url": "https://github.com/lu-zero/mfx_dispatch.git",
+      "tracks": "master",
+      "commit": "f6aac4576826ed821c81231fdfb0d24047158e7d"
+    },
+    "libmodplug": {
+      "file": "packages/libmodplug.cmake",
+      "url": "https://github.com/Konstanty/libmodplug.git",
+      "tracks": "master",
+      "commit": "53044711db8c073ff2d25b07eccf42e321b02038"
+    },
+    "libmysofa": {
+      "file": "packages/libmysofa.cmake",
+      "url": "https://github.com/hoene/libmysofa.git",
+      "tracks": "main",
+      "commit": "648eed03472e6720a1ea45d1a1f86c4efb569ff9"
+    },
+    "libopusenc": {
+      "file": "packages/libopusenc.cmake",
+      "url": "https://github.com/xiph/libopusenc.git",
+      "tracks": "master",
+      "commit": "3c65f440baff6220872ec11b0cbde37ef7a48f78"
+    },
+    "libplacebo": {
+      "file": "packages/libplacebo.cmake",
+      "url": "https://github.com/haasn/libplacebo.git",
+      "tracks": "master",
+      "commit": "01097db3b288b49405903a0ab7d1e56d349d10ea"
+    },
+    "libpng": {
+      "file": "packages/libpng.cmake",
+      "url": "https://github.com/glennrp/libpng.git",
+      "tracks": "master",
+      "commit": "1de8239f30b0aeda0ae20a5c8f115007aeb6b600"
+    },
+    "libpsl": {
+      "file": "packages/libpsl.cmake",
+      "url": "https://github.com/rockdaboot/libpsl.git",
+      "tracks": "master",
+      "commit": "aa3a80e18f25caf3916636c8668dcc0fff7c016d"
+    },
+    "libsamplerate": {
+      "file": "packages/libsamplerate.cmake",
+      "url": "https://github.com/libsndfile/libsamplerate.git",
+      "tracks": "master",
+      "commit": "0844c208f683527c08ea8a80acc13b398aa9c8bf"
+    },
+    "libsdl2": {
+      "file": "packages/libsdl2.cmake",
+      "url": "https://github.com/libsdl-org/SDL.git",
+      "tracks": "SDL2",
+      "commit": "0000a4b07a9cf42ec8327bc2a5e466253a432b49"
+    },
+    "libsixel": {
+      "file": "packages/libsixel.cmake",
+      "url": "https://github.com/saitoha/libsixel.git",
+      "tracks": "master",
+      "commit": "af12e5bc6f3f69ad83479da85ddb371420da9b17"
+    },
+    "libsoxr": {
+      "file": "packages/libsoxr.cmake",
+      "url": "https://gitlab.com/shinchiro/soxr.git",
+      "tracks": "master",
+      "commit": "945b592b70470e29f917f4de89b4281fbbd540c0"
+    },
+    "libsrt": {
+      "file": "packages/libsrt.cmake",
+      "url": "https://github.com/Haivision/srt.git",
+      "tracks": "master",
+      "commit": "378dca7ac773ee8f7a3e92656cea5b9a431e8eb2"
+    },
+    "libssh": {
+      "file": "packages/libssh.cmake",
+      "url": "https://gitlab.com/libssh/libssh-mirror.git",
+      "tracks": "master",
+      "commit": "708f3877f5744ba2ffda83be91e3358e76ada746"
+    },
+    "libudfread": {
+      "file": "packages/libudfread.cmake",
+      "url": "https://code.videolan.org/videolan/libudfread.git",
+      "tracks": "master",
+      "commit": "b0bc6957e7e07d5f35391f210596d9eb71cffdd9"
+    },
+    "libunibreak": {
+      "file": "packages/libunibreak.cmake",
+      "url": "https://github.com/adah1972/libunibreak.git",
+      "tracks": "master",
+      "commit": "9266fa15190eb2017476e6315b5176143a8f80b3"
+    },
+    "libva": {
+      "file": "packages/libva.cmake",
+      "url": "https://github.com/intel/libva.git",
+      "tracks": "master",
+      "commit": "f052e984e0c8bf10784198cc311b23c567b1367f"
+    },
+    "libvpl": {
+      "file": "packages/libvpl.cmake",
+      "url": "https://github.com/intel/libvpl.git",
+      "tracks": "main",
+      "commit": "ec718e8ede859f16d29c3cdeba3a3025031bc83d"
+    },
+    "libvpx": {
+      "file": "packages/libvpx.cmake",
+      "url": "https://chromium.googlesource.com/webm/libvpx.git",
+      "tracks": "main",
+      "commit": "994cd44133419df9dd095ef9df5fa5d503ca1558"
+    },
+    "libwebp": {
+      "file": "packages/libwebp.cmake",
+      "url": "https://chromium.googlesource.com/webm/libwebp.git",
+      "tracks": "main",
+      "commit": "627920db1fb3e09c8f088da5f52c25c3ca4c7f03"
+    },
+    "libxml2": {
+      "file": "packages/libxml2.cmake",
+      "url": "https://github.com/GNOME/libxml2.git",
+      "tracks": "master",
+      "commit": "9efd021b6b7a7d8fba15386aadf83a5632725463"
+    },
+    "libzimg": {
+      "file": "packages/libzimg.cmake",
+      "url": "https://github.com/sekrit-twc/zimg.git",
+      "tracks": "master",
+      "commit": "9806db428022893543121c94c7069263cd92a71a"
+    },
+    "libzvbi": {
+      "file": "packages/libzvbi.cmake",
+      "url": "https://github.com/zapping-vbi/zvbi.git",
+      "tracks": "main",
+      "commit": "34bb6f660c5c1bacd4a66cc7b22311e4ca3c1ab5"
+    },
+    "luajit": {
+      "file": "packages/luajit.cmake",
+      "url": "https://github.com/openresty/luajit2.git",
+      "tracks": "v2.1-agentzh",
+      "commit": "9138a5dfce027b7596e82931b37c0176ec3813c4"
+    },
+    "mbedtls": {
+      "file": "packages/mbedtls.cmake",
+      "url": "https://github.com/Mbed-TLS/mbedtls.git",
+      "tracks": "master",
+      "commit": "1ec69067fa1351427f904362c1221b31538c8b57"
+    },
+    "megasdk": {
+      "file": "packages/megasdk.cmake",
+      "url": "https://github.com/meganz/sdk.git",
+      "tracks": "master",
+      "commit": "6b382d59be1034037ff7db03b0f3b75633af1c05"
+    },
+    "mpv-packaging": {
+      "file": "packages/mpv-packaging.cmake",
+      "url": "https://github.com/shinchiro/mpv-packaging.git",
+      "tracks": "master",
+      "commit": "1c534ce8c21fab0be2a394ad73decc15e015693e"
+    },
+    "mujs": {
+      "file": "packages/mujs.cmake",
+      "url": "https://codeberg.org/ccxvii/mujs.git",
+      "tracks": "master",
+      "commit": "a968144dcf3516635e3cb02d1849ccb4401d3668"
+    },
+    "nettle": {
+      "file": "packages/nettle.cmake",
+      "url": "https://gitlab.com/shinchiro/nettle.git",
+      "tracks": "master",
+      "commit": "075f781415cbb8ac5560d543f7436a622c9b29b4"
+    },
+    "nghttp2": {
+      "file": "packages/nghttp2.cmake",
+      "url": "https://github.com/nghttp2/nghttp2.git",
+      "tracks": "master",
+      "commit": "00f2328847648589c0c140df93c35102f2c9238f"
+    },
+    "nghttp3": {
+      "file": "packages/nghttp3.cmake",
+      "url": "https://github.com/ngtcp2/nghttp3.git",
+      "tracks": "main",
+      "commit": "27268d13047ce22e9849c74427bafd19688c3785"
+    },
+    "ngtcp2": {
+      "file": "packages/ngtcp2.cmake",
+      "url": "https://github.com/ngtcp2/ngtcp2.git",
+      "tracks": "main",
+      "commit": "4f7affe5723648a7ab75dff0e4683e06a83f8460"
+    },
+    "ogg": {
+      "file": "packages/ogg.cmake",
+      "url": "https://github.com/xiph/ogg.git",
+      "tracks": "master",
+      "commit": "be05b13e98b048f0b5a0f5fa8ce514d56db5f822"
+    },
+    "openal-soft": {
+      "file": "packages/openal-soft.cmake",
+      "url": "https://github.com/kcat/openal-soft.git",
+      "tracks": "master",
+      "commit": "efbdc579b794f12c0b271aa35f82a0bbcc58b59d"
+    },
+    "opus": {
+      "file": "packages/opus.cmake",
+      "url": "https://github.com/xiph/opus.git",
+      "tracks": "main",
+      "commit": "ba1d664ca860a1154afa31081cd2a3f72fc8f2b1"
+    },
+    "opus-tools": {
+      "file": "packages/opus-tools.cmake",
+      "url": "https://github.com/xiph/opus-tools.git",
+      "tracks": "master",
+      "commit": "41105874ca3003e179404d2d81b6b30cc0cf5242"
+    },
+    "opusfile": {
+      "file": "packages/opusfile.cmake",
+      "url": "https://github.com/xiph/opusfile.git",
+      "tracks": "main",
+      "commit": "6dfd29e7adb87f2e193575fc3fa88cbf1a0b27df"
+    },
+    "readline": {
+      "file": "packages/readline.cmake",
+      "url": "https://git.sailfishos.org/mirror/readline.git",
+      "tracks": "master",
+      "commit": "f95e81428a77b37d83e56c0c7099956e8a7adfc8"
+    },
+    "rubberband": {
+      "file": "packages/rubberband.cmake",
+      "url": "https://github.com/breakfastquay/rubberband.git",
+      "tracks": "default",
+      "commit": "e4296ac80b1170018a110bc326fd0d45a0eb27d6"
+    },
+    "shaderc": {
+      "file": "packages/shaderc.cmake",
+      "url": "https://github.com/google/shaderc.git",
+      "tracks": "main",
+      "commit": "c3e1f22aed55183768795a060e3b1ff45fac867a"
+    },
+    "speex": {
+      "file": "packages/speex.cmake",
+      "url": "https://github.com/xiph/speex.git",
+      "tracks": "master",
+      "commit": "05895229896dc942d453446eba6f9f5ddcf95422"
+    },
+    "spirv-cross": {
+      "file": "packages/spirv-cross.cmake",
+      "url": "https://github.com/KhronosGroup/SPIRV-Cross.git",
+      "tracks": "main",
+      "commit": "13096d49ecd14db2819f924401c72760079aee7e"
+    },
+    "spirv-headers": {
+      "file": "packages/spirv-headers.cmake",
+      "url": "https://github.com/KhronosGroup/SPIRV-Headers.git",
+      "tracks": "main",
+      "commit": "f6f78c717057ac7f5f3ea021f3f962aaf9d4da7e"
+    },
+    "spirv-tools": {
+      "file": "packages/spirv-tools.cmake",
+      "url": "https://github.com/KhronosGroup/SPIRV-Tools.git",
+      "tracks": "main",
+      "commit": "ce1291d6b94ff29a7421c8bb9a67c3c2bc224f79"
+    },
+    "subrandr": {
+      "file": "packages/subrandr.cmake",
+      "url": "https://github.com/afishhh/subrandr.git",
+      "tracks": "master",
+      "commit": "d73d44a65e318580e60f153fa84be5a90dde72df"
+    },
+    "uavs3d": {
+      "file": "packages/uavs3d.cmake",
+      "url": "https://github.com/uavs3/uavs3d.git",
+      "tracks": "master",
+      "commit": "0e20d2c291853f196c68922a264bcd8471d75b68"
+    },
+    "uchardet": {
+      "file": "packages/uchardet.cmake",
+      "url": "https://gitlab.freedesktop.org/uchardet/uchardet.git",
+      "tracks": "master",
+      "commit": "06029ec3340cdf6bf9a6a537dafb3f39eda0560e"
+    },
+    "vapoursynth": {
+      "file": "packages/vapoursynth.cmake",
+      "url": "https://github.com/vapoursynth/vapoursynth.git",
+      "tracks": "master",
+      "commit": "e46204429041e95a881b61eedddd46c08f9a307c"
+    },
+    "vorbis": {
+      "file": "packages/vorbis.cmake",
+      "url": "https://github.com/xiph/vorbis.git",
+      "tracks": "master",
+      "commit": "c2aa86b05e981c96bf381fc6aa11cdd03eccc2fb"
+    },
+    "vulkan": {
+      "file": "packages/vulkan.cmake",
+      "url": "https://github.com/KhronosGroup/Vulkan-Loader.git",
+      "tracks": "main",
+      "commit": "47fb7ffc516c6b3338bb498729fc712cc8d17222"
+    },
+    "vulkan-header": {
+      "file": "packages/vulkan-header.cmake",
+      "url": "https://github.com/KhronosGroup/Vulkan-Headers.git",
+      "tracks": "main",
+      "commit": "d277a0a3cda9c682708c93279f0c72cd6b0ae3f3"
+    },
+    "x264": {
+      "file": "packages/x264.cmake",
+      "url": "https://code.videolan.org/videolan/x264.git",
+      "tracks": "master",
+      "commit": "0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee"
+    },
+    "x265": {
+      "file": "packages/x265.cmake",
+      "url": "https://github.com/Multicorewareinc/x265.git",
+      "tracks": "master",
+      "commit": "90041ef0ff1bd411df961eed0a9ceef79324cc41"
+    },
+    "xxhash": {
+      "file": "packages/xxhash.cmake",
+      "url": "https://github.com/Cyan4973/xxHash.git",
+      "tracks": "dev",
+      "commit": "2ec67caeb18ec15ae60c0853174331089acddfc0"
+    },
+    "xz": {
+      "file": "packages/xz.cmake",
+      "url": "https://github.com/tukaani-project/xz.git",
+      "tracks": "master",
+      "commit": "3d078b52adbff566ccfc51067dfbf742ecf3ef86"
+    },
+    "zlib": {
+      "file": "packages/zlib.cmake",
+      "url": "https://github.com/zlib-ng/zlib-ng.git",
+      "tracks": "develop",
+      "commit": "5556ee460378cc51fd9f5f2494fab25551686792"
+    },
+    "zstd": {
+      "file": "packages/zstd.cmake",
+      "url": "https://github.com/facebook/zstd.git",
+      "tracks": "dev",
+      "commit": "8056d5f42c7e3e4f07c68da9113332b7e93de9e8"
+    }
+  },
+  "rewrites": [
+    {
+      "file": "toolchain/rustup.cmake",
+      "from": "--default-toolchain nightly --target",
+      "to": "--default-toolchain nightly-2026-12-01 --target",
+      "why": "rustup installed the nightly of the day; nightly-2026-12-01 is rustc 1.102.0-nightly (75a3786af 2026-11-30), the toolchain run 48584237040's tree held (subrandr is its only cargo build)."
+    },
+    {
+      "file": "toolchain/cppwinrt.cmake",
+      "from": "windows-rs/raw/master/crates/libs/default/Windows.winmd",
+      "to": "windows-rs/raw/dba7bd6da3c1398ca15c9faa7d9f8a65c4b1bc12/crates/libs/default/Windows.winmd",
+      "why": "cppwinrt's headers are generated from the Windows.winmd on windows-rs master; dba7bd6 is master as run 48584237040's tree fetched it (its cppwinrt install step ran 2026-12-01T22:55Z on aarch64, 22:59Z on x86_64)."
+    }
+  ]
+}

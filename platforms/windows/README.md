@@ -17,7 +17,8 @@ master) plus winbuild's live-fetch toolchain and ffmpeg-side packages
 (`packages/openssl.cmake`, which winbuild pins to an unreleased master
 snapshot) -- using upstream's
 own `GIT_REMOTE_NAME origin` / `GIT_TAG` / `GIT_RESET` idiom from
-`packages/mbedtls.cmake`, then
+`packages/mbedtls.cmake`, pins every other git package winbuild can clone to
+the commit `packages.json` names (see "Key coarseness"), then
 configures with `-DCOMPILER_TOOLCHAIN=clang` (mandatory for aarch64),
 bootstraps the toolchain (`ninja llvm`, `ninja rustup`, `ninja llvm-clang`)
 and runs `ninja mpv`. Full builds need a Linux host with the winbuild README
@@ -71,15 +72,27 @@ moves.
 `group.json` lists components `mpv`, `ffmpeg`, `libass`,
 `mpv-winbuild-cmake`, `mingw-w64`, `llvm`, `svt-av1`, `nv-codec-headers`,
 `openssl` and `fontconfig` (the last six being packages
-`pin_packages.EXTRA_COMPONENTS` pins; it also pins `libaribcaption`). The winbuild graph builds ~60 more dependencies (freetype,
-harfbuzz, x264, dav1d, ...). Those are deliberately NOT individual
-versions.json components: they track whatever `GIT_RESET`/URL pins the
-winbuild commit carries, so they are keyed -- coarsely but honestly --
-through the `mpv-winbuild-cmake` commit pin. Bumping that pin is the only
-way their sources move, and it moves the libmpv-windows key. What the key
-does not see is network drift for the few winbuild packages that themselves
-track a branch tip; treat a winbuild pin bump as the refresh point for
-those.
+`pin_packages.EXTRA_COMPONENTS` pins; it also pins `libaribcaption`). The
+winbuild graph builds ~60 more dependencies (freetype, harfbuzz, x264, dav1d,
+...). Those are not versions.json components: `packages.json`, a driver file
+of the group and so part of its key, pins each git package winbuild can clone
+(88 at the pinned winbuild commit, 76 of which the x86_64 build clones) to a commit,
+and two downloads it takes outside git: the rust nightly (`rustup.cmake`) and
+cppwinrt's `Windows.winmd` (a windows-rs commit instead of master). Moving any
+of them moves the libmpv-windows key, as a winbuild bump does.
+
+winbuild itself names no `GIT_TAG` or `GIT_RESET` for most of these, or a
+branch, so before the lock each cold build cloned that day's heads: on
+2026-12-10 zstd's `dev` crashed clang 22 ("unknown codeview register R19") on
+x86_64 and Vulkan-Headers' `main` dropped a name ffmpeg n8.0.1 uses on
+aarch64, in a build of a key a tree cloned around 2026-12-01 had built. The
+lock holds that tree's commits (its provenance says how they were read).
+`pin_packages.py` fails when any package file at the winbuild pin is left on
+a branch, tag or other moving name, and CI runs it over the real checkout, so
+a winbuild bump that adds a package, or moves a remote or one of its own
+`GIT_RESET`s, has to refresh `packages.json`. `game-music-emu`, whose
+repository no longer answers, is the one package listed without a commit; it
+is not in libmpv's graph.
 
 `mingw-w64` is the exception: winbuild clones its master tip at
 toolchain-bootstrap time, and it defines the target ABI (headers + CRT), so
@@ -109,10 +122,10 @@ stamps without the log (or vice versa) rebuilds everything.
 
 Why reusing a restored tree is sound:
 
-- dependency sources can only move through the `mpv-winbuild-cmake` commit;
-  the pin-free last restore tier reuses a tree across winbuild bumps, and
-  recipe changes still land because changed step command lines dirty their
-  packages;
+- dependency sources can only move through the `mpv-winbuild-cmake` commit
+  and `packages.json`; the pin-free last restore tier reuses a tree across
+  winbuild bumps, and recipe changes still land because changed step command
+  lines dirty their packages;
 - the packages `pin_packages.py` pins get new step command lines whenever
   their pins or patch series change, which dirties exactly those packages and
   their dependents, and the injected PATCH_COMMAND resets to the pin before
@@ -129,9 +142,8 @@ Why reusing a restored tree is sound:
   makes a warm run a true no-op -- while a pin bump still invalidates
   through the gitinfo.txt content change and the vanilla clone-script
   staleness compare;
-- packages that track a branch tip upstream are frozen by their stamps on a
-  warm tree -- tighter, not looser, than a cold rebuild that would fetch the
-  tip of the day;
+- every git source is pinned to a commit, so a warm tree and a cold rebuild
+  of the same key compile the same sources;
 - the toolchain targets (`ninja llvm/rustup/llvm-clang`) run on every
   build; on a clean warm tree they are stamp-driven no-ops (~50ms), and a
   moved pin re-drives exactly its dirty subgraph. There is deliberately no
@@ -190,10 +202,8 @@ The zip itself is sorted, `-X`, with every mtime at 2020-01-01 and every mode
 at `u+rw,go-w,a+rX`, as the apple zips are, so the umask has no say. The build
 leg runs `scripts/test_build_date.sh` on it before upload.
 
-A rebuild only reproduces from a restored tree: 57 of the 95 git packages at
-the pinned winbuild commit name no `GIT_TAG` or `GIT_RESET` and clone a branch
-tip, so a cold rebuild of the same key fetches different sources; see "Key
-coarseness".
+A cold rebuild of a key compiles the same sources as a restored tree: every
+git package is pinned to a commit (see "Key coarseness").
 
 ### Debug symbols
 

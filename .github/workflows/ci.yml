@@ -46,6 +46,17 @@ jobs:
       - name: Test windows package pinning
         run: python3 platforms/windows/test_pin_packages.py
 
+      # pin_packages.py over the real winbuild checkout at its pin, as build.sh
+      # runs it: it fails when a package there is still on a branch or other
+      # moving name (a winbuild bump that adds one, or a lock entry it lost).
+      - name: Check every windows package is pinned
+        run: |
+          read -r url commit < <(python3 platforms/windows/pin_packages.py --print-winbuild-pin)
+          git init -q "$RUNNER_TEMP/winbuild"
+          git -C "$RUNNER_TEMP/winbuild" fetch -q --depth 1 "$url" "$commit"
+          git -C "$RUNNER_TEMP/winbuild" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
+          python3 platforms/windows/pin_packages.py --winbuild "$RUNNER_TEMP/winbuild"
+
       # The linux driver has no other runner. The build plan needs only bash,
       # git and python3 (every build tool is stubbed and JOBS=1 keeps nproc out
       # of it), and it is the only gate on the mpv/ffmpeg configure flags whose

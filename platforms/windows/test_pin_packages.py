@@ -30,7 +30,8 @@ import pin_packages  # noqa: E402
 # Where each fixture lives inside a winbuild checkout, and which component it
 # carries, both derived from the driver's own tables so a new pinned package
 # cannot leave the test covering a stale subset. mbedtls.cmake is upstream's
-# own pinned+patched idiom: the tests read it, nothing rewrites it.
+# own pinned+patched idiom: the tests compare against it, and it is planted
+# as the package packages.json pins.
 CHECKOUT_FILES = {f"{c}.cmake": f"packages/{c}.cmake" for c in pin_packages.COMPONENTS}
 CHECKOUT_FILES.update({Path(r).name: r for r in pin_packages.EXTRA_COMPONENTS.values()})
 CHECKOUT_FILES["custom_steps.cmake"] = "cmake/custom_steps.cmake"
@@ -38,6 +39,39 @@ CHECKOUT_FILES["davs2.cmake"] = "packages/davs2.cmake"
 COMPONENT_FILES = {c: f"{c}.cmake" for c in pin_packages.COMPONENTS}
 COMPONENT_FILES.update({c: Path(r).name for c, r in pin_packages.EXTRA_COMPONENTS.items()})
 IDIOM_FIXTURE = "mbedtls.cmake"
+# The real lock, and the upstream files of the shapes it meets; every other
+# package it pins is planted as a minimal file (plant_checkout()).
+LOCK = pin_packages.load_lock()
+LOCK_FIXTURES = {f"{name}.cmake": entry["file"] for name, entry in LOCK["packages"].items()
+                 if name in {"zstd", "x265", "curl", "lame", "angle-headers", "mbedtls", "cppwinrt"}}
+LOCK_FIXTURES["rustup.cmake"] = "toolchain/rustup.cmake"
+CHECKOUT_FILES.update(LOCK_FIXTURES)
+
+
+def plant_checkout(winbuild):
+    """A synthetic winbuild checkout: every fixture where it lives, and for
+    each other package packages.json lists, the file winbuild writes for most
+    of them, cloning its branch."""
+    for fixture, relative in CHECKOUT_FILES.items():
+        path = winbuild / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(TESTDATA / fixture, path)
+    for name, entry in LOCK["packages"].items():
+        path = winbuild / entry["file"]
+        if path.exists():
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tag = f"    GIT_REMOTE_NAME origin\n    GIT_TAG {entry['tracks']}\n" if "tracks" in entry else ""
+        path.write_text(
+            f"ExternalProject_Add({name}\n"
+            f"    GIT_REPOSITORY {entry['url']}\n"
+            "    SOURCE_DIR ${SOURCE_LOCATION}\n"
+            '    GIT_CLONE_FLAGS "--filter=tree:0"\n'
+            '    UPDATE_COMMAND ""\n'
+            f"{tag}"
+            "    LOG_DOWNLOAD 1 LOG_UPDATE 1\n"
+            ")\n", encoding="utf-8")
+
 
 PATCH = """diff --git a/a.c b/a.c
 index 0000000..1111111 100644
@@ -180,10 +214,7 @@ class PinPackagesTest(unittest.TestCase):
         self.pins = {component: pin_packages.resolved_pins(versions, component)
                      for component in COMPONENT_FILES}
         self.winbuild = self.tmp / "mpv-winbuild-cmake"
-        for fixture, relative in CHECKOUT_FILES.items():
-            path = self.winbuild / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(TESTDATA / fixture, path)
+        plant_checkout(self.winbuild)
 
     def package_text(self, component):
         return (self.winbuild / CHECKOUT_FILES[COMPONENT_FILES[component]]).read_text(
@@ -201,7 +232,7 @@ class PinPackagesTest(unittest.TestCase):
             fields = line.strip().lstrip("#").split()
             if len(fields) == 2 and len(fields[0]) == 64:
                 recorded[fields[1]] = fields[0]
-        self.assertEqual(sorted(recorded), sorted([*CHECKOUT_FILES, IDIOM_FIXTURE]))
+        self.assertEqual(sorted(recorded), sorted({*CHECKOUT_FILES, IDIOM_FIXTURE}))
         for name, digest in recorded.items():
             with self.subTest(fixture=name):
                 blob = (TESTDATA / name).read_bytes()
@@ -327,6 +358,92 @@ class PinPackagesTest(unittest.TestCase):
         (self.winbuild / "packages" / "mpv-9999-stale.patch").write_text(PATCH)
         self.assertEqual(self.run_main(), 0)
         self.assertEqual(first, read_tree(self.winbuild))
+
+    def locked_text(self, name):
+        return (self.winbuild / LOCK["packages"][name]["file"]).read_text(encoding="utf-8")
+
+    def test_main_pins_every_locked_package_to_its_commit(self):
+        # 2026-12-10: zstd's dev head and Vulkan-Headers' main head broke a
+        # cold build of a key a warm tree had built; nothing winbuild clones
+        # may follow a branch.
+        self.assertEqual(self.run_main(), 0)
+        for name, entry in LOCK["packages"].items():
+            if "unavailable" in entry:
+                continue
+            with self.subTest(package=name):
+                text = self.locked_text(name)
+                self.assertEqual(pin_packages.keyword_values(text, "GIT_TAG"), [entry["commit"]])
+                self.assertEqual(pin_packages.keyword_values(text, "GIT_RESET"), [entry["commit"]])
+                self.assertEqual(pin_packages.keyword_values(text, "GIT_REPOSITORY"), [entry["url"]])
+        self.assertEqual(pin_packages.floating_sources(self.winbuild, LOCK), [])
+        # zstd's branch is gone, x265's five other ExternalProjects are left
+        # alone, curl's git am becomes the pinned git apply, lame keeps its
+        # script step, winbuild's own angle-headers GIT_RESET stays the commit.
+        self.assertNotIn("GIT_TAG dev", self.locked_text("zstd"))
+        x265 = self.locked_text("x265")
+        self.assertEqual(x265.count('UPDATE_COMMAND ""'), 6)
+        self.assertIn('    UPDATE_COMMAND ""\n    GIT_REMOTE_NAME origin\n'
+                      f"    GIT_TAG {LOCK['packages']['x265']['commit']}\n", x265)
+        curl = self.locked_text("curl")
+        self.assertNotIn("git am", curl)
+        self.assertIn(f'"git reset --hard {LOCK["packages"]["curl"]["commit"]} -q '
+                      f'&& {pin_packages.applied_patches("curl")}"', curl)
+        self.assertIn("    PATCH_COMMAND chmod 755 ${DEBPATCH} && ${DEBPATCH}\n", self.locked_text("lame"))
+        self.assertNotIn("GIT_TAG main", self.locked_text("angle-headers"))
+        # What winbuild downloads outside git: a dated nightly, a winmd at a commit.
+        rustup = (self.winbuild / "toolchain/rustup.cmake").read_text(encoding="utf-8")
+        cppwinrt = self.locked_text("cppwinrt")
+        for rule in LOCK["rewrites"]:
+            text = rustup if rule["file"] == "toolchain/rustup.cmake" else cppwinrt
+            self.assertIn(rule["to"], text)
+            self.assertNotIn(rule["from"], text)
+        # build.sh resets and purges a locked source whose HEAD moved, and
+        # tracks the patches of one whose patch step is now ours.
+        pins = subprocess.run([sys.executable, str(HERE / "pin_packages.py"), "--print-pins"],
+                              capture_output=True, text=True, check=True).stdout
+        self.assertIn(f"zstd\tzstd\t{LOCK['packages']['zstd']['commit']}\t", pins)
+        sets = {row[0] for row in pin_packages.patch_sets(self.winbuild, pin_packages.load_versions(REPO), LOCK)}
+        self.assertIn("curl", sets)
+        self.assertNotIn("lame", sets)
+
+    def test_a_package_left_on_a_branch_fails(self):
+        # A winbuild bump that adds a package, or a lock that loses one, stops
+        # the build instead of cloning today's head.
+        added = self.winbuild / "packages/newdep.cmake"
+        added.write_text('ExternalProject_Add(newdep\n    GIT_REPOSITORY https://example.invalid/newdep.git\n'
+                         '    GIT_TAG main\n    UPDATE_COMMAND ""\n)\n', encoding="utf-8")
+        with self.assertRaises(SystemExit):
+            self.run_main()
+        self.assertEqual([relpath for relpath, _ in pin_packages.floating_sources(self.winbuild, LOCK)],
+                         ["packages/newdep.cmake"])
+        added.unlink()
+        # A download from a branch name is caught the same way.
+        (self.winbuild / "toolchain/fetch.cmake").write_text(
+            "    COMMAND wget https://github.com/o/r/raw/main/file\n", encoding="utf-8")
+        self.assertEqual([relpath for relpath, _ in pin_packages.floating_sources(self.winbuild, LOCK)],
+                         ["toolchain/fetch.cmake"])
+        with self.assertRaises(SystemExit):
+            self.run_main()
+
+    def test_lock_fails_on_a_moved_remote_or_reset(self):
+        # winbuild moving a locked package's remote or its own GIT_RESET is a
+        # source nobody audited: the lock is refreshed, not overridden.
+        text = (TESTDATA / "angle-headers.cmake").read_text(encoding="utf-8")
+        entry = dict(LOCK["packages"]["angle-headers"])
+        pinned = pin_packages.pin_locked_text(text, "angle-headers", entry)
+        self.assertEqual(pin_packages.pin_locked_text(pinned, "angle-headers", entry), pinned)
+        with self.assertRaises(SystemExit):
+            pin_packages.pin_locked_text(text, "angle-headers", {**entry, "commit": "1" * 40})
+        with self.assertRaises(SystemExit):
+            pin_packages.pin_locked_text(text, "angle-headers", {**entry, "url": "https://example.invalid/angle.git"})
+        # A rewrite whose text winbuild changed is re-audited, not skipped.
+        rule = {"file": "toolchain/rustup.cmake", "from": "--default-toolchain nightly --target",
+                "to": "--default-toolchain nightly-2026-12-01 --target"}
+        rustup = (TESTDATA / "rustup.cmake").read_text(encoding="utf-8")
+        once = pin_packages.substitute(rustup, rule)
+        self.assertEqual(pin_packages.substitute(once, rule), once)
+        with self.assertRaises(SystemExit):
+            pin_packages.substitute(rustup.replace("nightly", "stable"), rule)
 
     def test_upstream_git_am_step_becomes_a_pinned_git_apply(self):
         # winbuild patches openssl with `git am`, which commits: build.sh would
@@ -630,10 +747,7 @@ class PatchStateTest(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="patch-state-test-"))
         self.addCleanup(shutil.rmtree, self.tmp)
         self.winbuild = self.tmp / "mpv-winbuild-cmake"
-        for fixture, relative in CHECKOUT_FILES.items():
-            path = self.winbuild / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(TESTDATA / fixture, path)
+        plant_checkout(self.winbuild)
         self.assertEqual(pin_packages.main(["--winbuild", str(self.winbuild), "--repo", str(REPO)]), 0)
 
         self.sources = self.tmp / "src"
@@ -649,10 +763,12 @@ class PatchStateTest(unittest.TestCase):
         self.commit = git(self.source, "rev-parse", "HEAD")
 
         # This repo's versions.json with libass pinned to the test's commit,
-        # beside a copy of the driver, so its default --repo finds it.
+        # beside a copy of the driver and its lock, so its default --repo
+        # finds it.
         self.repo = self.tmp / "repo"
         (self.repo / "platforms/windows").mkdir(parents=True)
         shutil.copyfile(HERE / "pin_packages.py", self.repo / "platforms/windows/pin_packages.py")
+        shutil.copyfile(HERE / "packages.json", self.repo / "platforms/windows/packages.json")
         self.versions = json.loads((REPO / "versions.json").read_text(encoding="utf-8"))
         libass = self.versions["components"]["libass"]
         libass.setdefault("overrides", {}).setdefault("windows", {})["commit"] = self.commit
@@ -684,7 +800,7 @@ class PatchStateTest(unittest.TestCase):
             (self.stamps / f"libass-{step}").touch()
 
     def libass_state(self):
-        rows = pin_packages.patch_state(self.winbuild, self.versions, self.sources,
+        rows = pin_packages.patch_state(self.winbuild, self.versions, LOCK, self.sources,
                                         self.build, self.state)
         return {row[0]: row for row in rows}["libass"]
 
@@ -692,14 +808,14 @@ class PatchStateTest(unittest.TestCase):
         (self.state / "libass").write_text(f"{digest}\n", encoding="utf-8")
 
     def test_patch_sets_digest_covers_comments_and_the_pin(self):
-        sets = {row[0]: row for row in pin_packages.patch_sets(self.winbuild, self.versions)}
+        sets = {row[0]: row for row in pin_packages.patch_sets(self.winbuild, self.versions, LOCK)}
         _, commit, digest, patches = sets["libass"]
         self.assertEqual((commit, patches), (self.commit, [self.patch]))
         self.write_patch("A reworded comment.")
-        reworded = {row[0]: row for row in pin_packages.patch_sets(self.winbuild, self.versions)}
+        reworded = {row[0]: row for row in pin_packages.patch_sets(self.winbuild, self.versions, LOCK)}
         self.assertNotEqual(reworded["libass"][2], digest)
         self.versions["components"]["libass"]["overrides"]["windows"]["commit"] = "0" * 40
-        moved = {row[0]: row for row in pin_packages.patch_sets(self.winbuild, self.versions)}
+        moved = {row[0]: row for row in pin_packages.patch_sets(self.winbuild, self.versions, LOCK)}
         self.assertNotIn(moved["libass"][2], (digest, reworded["libass"][2]))
         # Only packages with a patch step have a series to check.
         self.assertNotIn("mingw-w64", sets)
