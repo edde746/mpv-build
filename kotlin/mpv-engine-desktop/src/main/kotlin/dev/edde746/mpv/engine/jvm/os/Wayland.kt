@@ -183,7 +183,7 @@ internal object Wl {
 
     /**
      * Routes [proxy]'s events to [handler], on the thread that dispatches its queue. A handler that throws is logged to
-     * [log]: an exception must never cross into libwayland.
+     * [log], and nothing ever crosses into libwayland, not even what logging it threw ([upcall]).
      */
     fun listen(proxy: MemorySegment, log: EngineLog, handler: Handler) {
         handlers[proxy.address()] = Listener(handler, log)
@@ -193,16 +193,11 @@ internal object Wl {
 
     @JvmStatic
     @Suppress("unused") // the upcall's target
-    private fun dispatch(impl: MemorySegment, proxy: MemorySegment, opcode: Int, message: MemorySegment, args: MemorySegment): Int {
-        val listener = handlers[proxy.address()] ?: return 0
-        try {
-            listener.handler.event(opcode, Args(args.reinterpret(8L * MAX_ARGS)))
-        } catch (t: Throwable) {
-            // EngineLog never throws back what the app's logger threw.
-            listener.log.e(TAG, t) { "wayland event $opcode failed" }
+    private fun dispatch(impl: MemorySegment, proxy: MemorySegment, opcode: Int, message: MemorySegment, args: MemorySegment): Int =
+        upcall(0, { t -> handlers[proxy.address()]?.log?.e(TAG, t) { "wayland event $opcode failed" } }) {
+            handlers[proxy.address()]?.handler?.event(opcode, Args(args.reinterpret(8L * MAX_ARGS)))
+            0
         }
-        return 0
-    }
 
     private const val TAG = "Wayland"
 

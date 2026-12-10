@@ -14,6 +14,7 @@ import dev.edde746.mpv.engine.jvm.os.Protocols
 import dev.edde746.mpv.engine.jvm.os.QueueWait
 import dev.edde746.mpv.engine.jvm.os.WaylandFrames
 import dev.edde746.mpv.engine.jvm.os.Wl
+import dev.edde746.mpv.engine.jvm.os.upcall
 import dev.edde746.mpv.engine.jvm.video.hdr.CompositorColorSupport
 import dev.edde746.mpv.engine.jvm.video.hdr.CompositorLuminanceSupport
 import dev.edde746.mpv.engine.jvm.video.hdr.HdrDecision
@@ -493,7 +494,7 @@ internal class VideoPlane private constructor(
         // Never block this thread on the compositor: the frame callbacks pace it.
         Egl.swapInterval(eglDisplay, 0)
         val a = Arena.ofShared().also { renderArena = it }
-        val getProcAddress = mpv_opengl_init_params.get_proc_address.allocate({ _, name -> Egl.procAddress(name) }, a)
+        val getProcAddress = mpv_opengl_init_params.get_proc_address.allocate({ _, name -> upcall(MemorySegment.NULL) { Egl.procAddress(name) } }, a)
         val init = mpv_opengl_init_params.allocate(a)
         mpv_opengl_init_params.get_proc_address(init, getProcAddress)
         mpv_opengl_init_params.get_proc_address_ctx(init, MemorySegment.NULL)
@@ -506,8 +507,8 @@ internal class VideoPlane private constructor(
         val rc = MpvFfi.mpv_render_context_create(out, core.handle, params)
         check(rc >= 0) { "mpv_render_context_create: ${MpvCore.errorString(rc)}" }
         render = out.get(ValueLayout.ADDRESS, 0)
-        // Called on mpv's threads; must not throw (an exception in an upcall aborts the JVM).
-        val onUpdate = mpv_render_update_fn.allocate({ _ -> mpvUpdate.set(true); Posix.signal(wakeFd) }, a)
+        // Called on mpv's threads ([upcall]).
+        val onUpdate = mpv_render_update_fn.allocate({ _ -> upcall(Unit) { mpvUpdate.set(true); Posix.signal(wakeFd) } }, a)
         MpvFfi.mpv_render_context_set_update_callback(render, onUpdate, MemorySegment.NULL)
         this.core = core
         outputColour = OutputColour(write = { name, value -> core.setString(name, value) }, canCommand = { this.core != null })

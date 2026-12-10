@@ -78,8 +78,8 @@ internal object Egl {
     }
 
     @JvmStatic
-    @Suppress("unused") // the upcall's target; must not throw (an exception in an upcall aborts the JVM)
-    private fun skiaProc(ctx: MemorySegment, name: MemorySegment): MemorySegment = procAddress(name)
+    @Suppress("unused") // the upcall's target
+    private fun skiaProc(ctx: MemorySegment, name: MemorySegment): MemorySegment = upcall(MemorySegment.NULL) { procAddress(name) }
 
     fun error(): Int = getError.call() as Int
 

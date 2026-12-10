@@ -27,6 +27,23 @@ internal fun MethodHandle.call(vararg args: Any?): Any? = invokeWithArguments(*a
 internal fun ptr(address: Long): MemorySegment = MemorySegment.ofAddress(address)
 
 /**
+ * The body of an FFM upcall. An exception crossing into native code aborts the JVM, so whatever [body] throws goes to
+ * [onFailure] (its report), whatever that throws too (an app's logger or redactor) is dropped, and the upcall returns
+ * [fallback] to the native caller.
+ */
+internal inline fun <T> upcall(fallback: T, onFailure: (Throwable) -> Unit = {}, body: () -> T): T =
+    try {
+        body()
+    } catch (failure: Throwable) {
+        try {
+            onFailure(failure)
+        } catch (reportFailure: Throwable) {
+            // Nothing is left to tell: the report itself failed.
+        }
+        fallback
+    }
+
+/**
  * Reads a NUL-terminated C string. Decoding replaces malformed UTF-8 with U+FFFD: every string coming out of mpv is
  * sanitized this way (file names, titles and tags are not guaranteed to be valid UTF-8).
  */
