@@ -69,8 +69,15 @@ The app passes in what is its own:
   desktop, `AndroidEngineOptions.log` on Android). By default it writes to the
   platform's log (`System.Logger`, logcat, `NSLog`) and passes every line
   through `MpvRedactor`, which removes credentials: URLs beyond their host,
-  home directories, key-shaped values and tokens. This also covers mpv's own
-  lines, the desktop's `logFile` and error messages. Pass
+  home directories, key-shaped values and tokens, and the whole value of a
+  credential header. This also covers mpv's own lines, the desktop's `logFile`
+  and error messages. The credential headers are
+  `MpvRedactor.CREDENTIAL_HEADERS`: `Authorization`, `Proxy-Authorization`,
+  `Cookie`, `Set-Cookie`, and every `X-*Token`, `X-*Key` and
+  `X-*Authorization` (`*` is any run of letters, digits and `-`). An app that
+  sends a credential in a header of its own adds its name, for example
+  `EngineLog(redact = MpvRedactor(MpvRedactor.CREDENTIAL_HEADERS + "X-Device-Secret")::redact)`;
+  otherwise mpv's verbose levels log that header's value. Pass
   `EngineLog(logger, redact)` to route lines to your own logger; replace the
   redaction only with one of your own. A logger that throws falls back to the
   platform's log instead of stopping the engine.
