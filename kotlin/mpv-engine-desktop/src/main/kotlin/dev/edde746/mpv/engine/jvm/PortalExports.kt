@@ -10,25 +10,30 @@ import java.awt.Window
 import java.awt.event.HierarchyEvent
 import java.awt.event.HierarchyListener
 import java.lang.foreign.MemorySegment
-import java.lang.reflect.InvocationTargetException
 import java.util.WeakHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.ReentrantLock
 
 /**
  * Windows' xdg-foreign exports for portal dialogs ([WaylandSession.portalParent]), tied to each window's native
  * lifetime. AWT makes and destroys a window's `wl_surface` on its event thread (show, hide, dispose), so a window's
  * surface is looked up and exported there, while the window still has it. Its export ends ([end]) as the window hides
  * or goes: a [WaylandWindow] ends it before its surface goes, any other window once AWT reports it hidden, when only
- * the export object is touched, never the surface. The handle is awaited apart from the event thread's work, at most
- * [handleTimeoutMs], so a caller off the event thread never holds it waiting for the compositor, and one on it waits
- * no longer than that.
+ * the export object is touched, never the surface.
+ *
+ * One deadline, [handleTimeoutMs] after the call, bounds all of it: the compositor's first answer, the event thread
+ * taking the request (a request it reaches past the deadline exports nothing) and the handle. Nothing waits on a lock
+ * or the event thread longer than that.
  *
  * Generic over the window ([W]) so its threading runs without a display ([Native]).
  */
 internal class PortalExports<W : Any>(private val native: Native<W>, private val handleTimeoutMs: Long) {
-    /** What the compositor connection does for [PortalExports]. */
+    /** What the compositor connection does for [PortalExports]. Deadlines are [System.nanoTime] values. */
     interface Native<W> {
-        /** Whether the compositor exports toplevels; the first call may wait for it, at most [timeoutMs]. Any thread. */
-        fun available(timeoutMs: Long): Boolean
+        /** Whether the compositor exports toplevels; the first call may wait for it, until [deadline]. Any thread. */
+        fun available(deadline: Long): Boolean
 
         /** On the event thread: [window]'s `wl_surface` while it has one (displayable and showing), else null. */
         fun surface(window: W): MemorySegment?
@@ -39,39 +44,52 @@ internal class PortalExports<W : Any>(private val native: Native<W>, private val
         /** Ends [export], waking a [dispatch] in progress. Any thread. */
         fun destroy(export: MemorySegment)
 
-        /** Reads and dispatches the exports' events, at most [timeoutMs]. Any thread. */
-        fun dispatch(timeoutMs: Long)
+        /** Reads and dispatches the exports' events, until [deadline] at most. Any thread. */
+        fun dispatch(deadline: Long)
 
         /** On the event thread: calls [gone] once [window] hides or loses its peer. */
         fun watch(window: W, gone: () -> Unit)
     }
 
+    /** One export: its handle once the compositor sent it, and whether it ended, read and changed together. */
     private class Entry {
         lateinit var proxy: MemorySegment
-        @Volatile var handle: String? = null
-        @Volatile var ended = false
+        private var handle: String? = null
+        private var ended = false
+
+        @Synchronized fun handled(handle: String) {
+            if (!ended) this.handle = handle
+        }
+
+        @Synchronized fun end() {
+            ended = true
+        }
+
+        /** `wayland:<handle>` while the export lasts and has its handle. */
+        @Synchronized fun parent(): String? = if (ended) null else handle?.let { "wayland:$it" }
+
+        @Synchronized fun ended(): Boolean = ended
     }
 
     /** Each window's export; guarded by itself, held across no wait. */
     private val entries = WeakHashMap<W, Entry>()
 
-    /** `wayland:<handle>` for [window], or null (no surface, no exporter, or no handle within [handleTimeoutMs]). Any thread. */
+    /** `wayland:<handle>` for [window], or null (no surface, no exporter, or none within [handleTimeoutMs]). Any thread. */
     fun parent(window: W): String? {
         val deadline = System.nanoTime() + handleTimeoutMs * 1_000_000
-        if (!native.available(handleTimeoutMs)) return null
-        val entry = onEventThread { begin(window) } ?: return null
+        if (!native.available(deadline)) return null
+        val entry = onEventThread(deadline) { begin(window) } ?: return null
         while (true) {
-            entry.handle?.let { return "wayland:$it" }
-            val left = (deadline - System.nanoTime()) / 1_000_000
-            if (entry.ended || left <= 0) return null
-            native.dispatch(left)
+            entry.parent()?.let { return it }
+            if (entry.ended() || millisLeft(deadline) <= 0) return null
+            native.dispatch(deadline)
         }
     }
 
     /** Ends [window]'s export, if it has one. Any thread. */
     fun end(window: W) {
         val entry = synchronized(entries) { entries.remove(window) } ?: return
-        entry.ended = true
+        entry.end()
         native.destroy(entry.proxy)
     }
 
@@ -84,23 +102,43 @@ internal class PortalExports<W : Any>(private val native: Native<W>, private val
         val surface = native.surface(window) ?: return null
         synchronized(entries) { entries[window] }?.let { return it }
         val entry = Entry()
-        entry.proxy = native.export(surface) { entry.handle = it }
+        entry.proxy = native.export(surface, entry::handled)
         synchronized(entries) { entries[window] = entry }
         native.watch(window) { end(window) }
         return entry
     }
 
-    private fun <T> onEventThread(block: () -> T): T {
-        if (EventQueue.isDispatchThread()) return block()
-        var result: Result<T>? = null
-        try {
-            EventQueue.invokeAndWait { result = runCatching(block) }
-        } catch (e: InvocationTargetException) {
-            throw e.cause ?: e
+    /**
+     * [block] on the event thread, its answer awaited until [deadline]; null past it. The event thread skips a request
+     * it reaches once its caller gave up or its deadline passed.
+     */
+    private fun <T : Any> onEventThread(deadline: Long, block: () -> T?): T? {
+        if (EventQueue.isDispatchThread()) return if (millisLeft(deadline) > 0) block() else null
+        val state = AtomicInteger(PENDING)
+        val done = CountDownLatch(1)
+        var result: Result<T?>? = null
+        EventQueue.invokeLater {
+            if (millisLeft(deadline) <= 0 || !state.compareAndSet(PENDING, RUNNING)) return@invokeLater
+            result = runCatching(block)
+            done.countDown()
         }
-        return result!!.getOrThrow()
+        val left = millisLeft(deadline)
+        if (left > 0 && done.await(left, TimeUnit.MILLISECONDS)) return result!!.getOrThrow()
+        // Given up: a request the event thread hasn't begun never runs; one it began finishes there, and its export
+        // stays the window's for the next call.
+        state.compareAndSet(PENDING, ABANDONED)
+        return null
+    }
+
+    private companion object {
+        const val PENDING = 0
+        const val RUNNING = 1
+        const val ABANDONED = 2
     }
 }
+
+/** Milliseconds until [deadline], a [System.nanoTime] value; 0 or less once it passed. */
+internal fun millisLeft(deadline: Long): Long = (deadline - System.nanoTime()) / 1_000_000
 
 /**
  * [PortalExports]' compositor side: one connection-wide `zxdg_exporter_v2` on its own queue, found once (within a
@@ -118,9 +156,22 @@ internal object WaylandPortalExports : PortalExports.Native<Window> {
     /** The exporter once found; null before, NULL where the compositor has none. */
     @Volatile private var exporter: MemorySegment? = null
 
-    @Synchronized
-    override fun available(timeoutMs: Long): Boolean {
+    /** Held by the one thread reading the queue; taken with the taker's own deadline, never waited on past it. */
+    private val reading = ReentrantLock()
+
+    override fun available(deadline: Long): Boolean {
         exporter?.let { return it.address() != 0L }
+        if (!reading.tryLock(maxOf(0, millisLeft(deadline)), TimeUnit.MILLISECONDS)) return false
+        try {
+            exporter?.let { return it.address() != 0L }
+            return discover(deadline)
+        } finally {
+            reading.unlock()
+        }
+    }
+
+    /** Lists the compositor's globals, waiting for its answer until [deadline]. Under [reading]. */
+    private fun discover(deadline: Long): Boolean {
         val wrapper = Wl.wrapper(display, queue)
         var found = MemorySegment.NULL
         var answered = false
@@ -131,9 +182,8 @@ internal object WaylandPortalExports : PortalExports.Native<Window> {
             val sync = Wl.request(wrapper, 0, null, newInterface = Wl.coreInterface("wl_callback"), newVersion = 1)
             Wl.listen(sync, log) { _, _ -> answered = true }
             Wl.flush(display)
-            val deadline = System.nanoTime() + timeoutMs * 1_000_000
             while (!answered && !wait.lost) {
-                val left = (deadline - System.nanoTime()) / 1_000_000
+                val left = millisLeft(deadline)
                 if (left <= 0) break
                 wait.await(left.toInt())
             }
@@ -145,7 +195,7 @@ internal object WaylandPortalExports : PortalExports.Native<Window> {
         if (!answered) {
             // Asked again next time: the compositor may just have been slow.
             if (found.address() != 0L) Wl.destroy(found, 0)
-            log.w(TAG) { "the compositor didn't list its globals within $timeoutMs ms: this portal dialog opens unattached" }
+            log.w(TAG) { "the compositor didn't list its globals in time: this portal dialog opens unattached" }
             return false
         }
         if (found.address() == 0L) log.i(TAG) { "the compositor has no xdg-foreign exporter: portal dialogs open unattached" }
@@ -169,9 +219,14 @@ internal object WaylandPortalExports : PortalExports.Native<Window> {
         Posix.signal(wakeFd)
     }
 
-    @Synchronized
-    override fun dispatch(timeoutMs: Long) {
-        wait.await(timeoutMs.toInt())
+    override fun dispatch(deadline: Long) {
+        val left = millisLeft(deadline)
+        if (left <= 0 || !reading.tryLock(left, TimeUnit.MILLISECONDS)) return
+        try {
+            millisLeft(deadline).takeIf { it > 0 }?.let { wait.await(it.toInt()) }
+        } finally {
+            reading.unlock()
+        }
     }
 
     override fun watch(window: Window, gone: () -> Unit) {

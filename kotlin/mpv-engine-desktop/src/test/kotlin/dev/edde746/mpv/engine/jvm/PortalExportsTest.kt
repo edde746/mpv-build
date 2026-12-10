@@ -4,6 +4,7 @@ import java.awt.EventQueue
 import java.lang.foreign.MemorySegment
 import java.util.Collections
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
@@ -25,12 +26,13 @@ class PortalExportsTest {
         @Volatile private var exports = 0
         @Volatile private var pending: ((String) -> Unit)? = null
         @Volatile var onDispatch: () -> Unit = {}
+        @Volatile var afterHandle: () -> Unit = {}
 
         private fun record(what: String) {
             calls += what to EventQueue.isDispatchThread()
         }
 
-        override fun available(timeoutMs: Long) = true
+        override fun available(deadline: Long) = true
 
         override fun surface(window: String): MemorySegment? {
             record("surface")
@@ -48,10 +50,15 @@ class PortalExportsTest {
             woken.release()
         }
 
-        override fun dispatch(timeoutMs: Long) {
+        override fun dispatch(deadline: Long) {
             onDispatch()
             val handle = answer(exports)
-            if (handle == null) woken.tryAcquire(timeoutMs, TimeUnit.MILLISECONDS) else pending?.invoke(handle)
+            if (handle == null) {
+                woken.tryAcquire(maxOf(0, millisLeft(deadline)), TimeUnit.MILLISECONDS)
+            } else {
+                pending?.invoke(handle)
+                afterHandle()
+            }
         }
 
         override fun watch(window: String, gone: () -> Unit) {
@@ -105,6 +112,40 @@ class PortalExportsTest {
         val started = System.nanoTime()
         assertNull(exports.parent("window"))
         assertTrue((System.nanoTime() - started) / 1_000_000 < 5_000, "no wait for the full timeout")
+        assertEquals(listOf(0x2001L), native.destroyed)
+    }
+
+    /**
+     * An event thread held up (a long handler) costs a caller off it no more than its bound: null in time, and the
+     * request, reached once the deadline passed, exports nothing.
+     */
+    @Test
+    fun aHeldEventThreadCostsTheCallerItsBoundAndTheExpiredRequestNeverExports() {
+        val native = FakeNative { "handle-$it" }
+        val exports = PortalExports(native, 300)
+        val held = CountDownLatch(1)
+        val holding = CountDownLatch(1)
+        EventQueue.invokeLater {
+            holding.countDown()
+            held.await(10, TimeUnit.SECONDS)
+        }
+        assertTrue(holding.await(5, TimeUnit.SECONDS))
+        val started = System.nanoTime()
+        val parent = CompletableFuture.supplyAsync { exports.parent("window") }
+        assertNull(parent.get(5, TimeUnit.SECONDS))
+        assertTrue((System.nanoTime() - started) / 1_000_000 < 2_000, "the wait is bounded")
+        held.countDown()
+        EventQueue.invokeAndWait {}
+        assertEquals(emptyList(), native.calls.map { it.first }, "the expired request never looked up nor exported")
+    }
+
+    /** A window that goes after its handle arrived but before the caller read it answers null, never the stale handle. */
+    @Test
+    fun aWindowGoingAfterItsHandleArrivedAnswersNull() {
+        val native = FakeNative { "handle-$it" }
+        val exports = PortalExports(native, 2_000)
+        native.afterHandle = { EventQueue.invokeAndWait { exports.end("window") } }
+        assertNull(exports.parent("window"))
         assertEquals(listOf(0x2001L), native.destroyed)
     }
 }

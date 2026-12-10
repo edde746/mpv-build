@@ -160,10 +160,10 @@ color-management-v1).
   xdg-foreign-unstable-v2), so a file chooser opens attached and modal to it;
   pass it as kmp-kit's `FileDialogs(portalParent = …)` (kit's
   `DesktopWindow.portalParent` covers X11). Null while the window isn't
-  showing, where the compositor has no `zxdg_exporter_v2`, or when it doesn't
-  answer within a second (the dialog then opens unattached). Any thread: the
-  window is exported on the AWT event thread; the export ends as the window
-  hides or is disposed.
+  showing, where the compositor has no `zxdg_exporter_v2`, or when the AWT
+  event thread or the compositor doesn't answer within a second (the dialog
+  then opens unattached). Any thread: the window is exported on the AWT event
+  thread; the export ends as the window hides or is disposed.
 - **System:** a compositor with `wl_subcompositor` and `wp_viewporter`, and EGL
   with an OpenGL ES 3 context (`libwayland-client.so.0`,
   `libwayland-egl.so.1`, `libEGL.so.1`). HDR also needs

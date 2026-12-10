@@ -340,8 +340,8 @@ public object WaylandSession {
      * hasn't answered within a second. The window is exported once while it shows; the export ends as it hides or is
      * disposed. Fits kmp-kit's `FileDialogs(portalParent = WaylandSession::portalParent)`.
      *
-     * Any thread: the window's surface is looked up and exported on the AWT event thread (waiting for it from another
-     * thread), where AWT makes and destroys it, and the compositor's answer is awaited at most a second.
+     * Any thread: the window's surface is looked up and exported on the AWT event thread, where AWT makes and destroys
+     * it, and the whole call takes a second at most (a busy event thread or a silent compositor answers null then).
      */
     public fun portalParent(window: Window): String? = if (active) portalExports.parent(window) else null
 
