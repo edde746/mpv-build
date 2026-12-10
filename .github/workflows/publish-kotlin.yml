@@ -1,27 +1,43 @@
 name: Publish Kotlin engine
 
-# Publishes kotlin/ to Maven Central (dev.edde746:mpv-engine, mpv-engine-jvm, mpv-engine-android) when a tag
-# kotlin/v<version> is pushed: uploaded, signed and released, waiting until Central has published it. The tag's version
-# must be kotlin/gradle.properties' mpvEngine.version. A dispatch builds and tests without publishing.
+# Uploads kotlin/ to Maven Central (dev.edde746:mpv-engine with its platform variants, mpv-engine-jvm,
+# mpv-engine-android and mpv-android) when a tag kotlin/v<version> is pushed, as one deployment that Central validates.
+# Nothing is public until the deployment is published from the Central Portal (Deployments, Publish); a version on
+# Central can't be replaced or removed.
+#
+# The tag must be mpvEngine.version (kotlin/gradle.properties) on a commit of main whose push the Libraries workflow
+# passed. Before anything is uploaded, `verify` builds and tests that commit, stages the publication and builds a JVM,
+# an Android and an Apple consumer against it (kotlin/consumer-check). `publish` then runs in the `release` environment,
+# which alone holds the Central credentials and the signing key and which a maintainer approves (docs/kotlin.md,
+# Publishing). A dispatch runs `verify` only.
 on:
   push:
     tags:
       - "kotlin/v[0-9]+.[0-9]+.[0-9]+*"
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
 jobs:
-  publish:
+  verify:
     # macOS: the Apple targets' artifacts are only built there.
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
     defaults:
       run:
         working-directory: kotlin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
         with:
           distribution: temurin
@@ -34,9 +50,41 @@ jobs:
         run: |
           version=$(sed -n 's/^mpvEngine\.version=\(.*\)$/\1/p' gradle.properties)
           [[ "kotlin/v$version" == "$GITHUB_REF_NAME" ]] || { echo "tag $GITHUB_REF_NAME, gradle.properties $version"; exit 1; }
-      - run: ./gradlew build
-      - run: ./gradlew publishToMavenCentral --no-configuration-cache
+      - name: Check that main holds the commit and the Libraries workflow passed on it
         if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "$GITHUB_SHA is not on main"; exit 1; }
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/libraries.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push&status=success" --jq '.total_count')
+          [[ "$passed" -gt 0 ]] || { echo "no successful Libraries run on main for $GITHUB_SHA"; exit 1; }
+      - name: Check the pinned Android libraries against this commit
+        working-directory: .
+        run: python3 scripts/keys.py verify --platform-group android
+      - run: ./gradlew build
+      - run: ./gradlew publishAllPublicationsToStagingRepository
+      - name: Build consumers against the staged publication
+        run: consumer-check/run.sh
+
+  publish:
+    needs: verify
+    if: github.event_name == 'push'
+    runs-on: macos-26
+    timeout-minutes: 60
+    environment: release
+    defaults:
+      run:
+        working-directory: kotlin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - run: ./gradlew publishToMavenCentral --no-configuration-cache
         env:
           ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
