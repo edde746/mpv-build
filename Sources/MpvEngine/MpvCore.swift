@@ -21,9 +21,15 @@ import QuartzCore
 /// The end: `destroy()`, or mpv's own shutdown (a `quit` command), which ends the handle and reports `.shutdown`. A
 /// running core that is let go of ends on `queue` once its last reference is gone. The core keeps the layer it presents
 /// into until its handle is gone.
+///
+/// Redaction: every log line (`MpvEvent.logMessage`) and every error the core reports passes through `redact` first
+/// (`MpvRedactor.standard` by default). mpv's lines name the URLs it opens, with their tokens, and echo the HTTP headers
+/// it sends (`http-header-fields`), with their credentials. A failed property write names the property, never the value.
 public final class MpvCore: @unchecked Sendable {
     /// The serial queue the core is confined to. A caller may confine its own state to it too.
     public let queue: DispatchQueue
+    /// What every log line and error description the core reports passes through.
+    private let redact: @Sendable (String) -> String
 
     // Confined to `queue`.
     private var session: Session?
@@ -72,9 +78,15 @@ public final class MpvCore: @unchecked Sendable {
         }
     }
 
-    /// `label` and `qos`: the core's queue's.
-    public init(label: String = "mpv-core", qos: DispatchQoS = .userInitiated) {
+    /// `label` and `qos`: the core's queue's. `redact`: what the core's log lines and error descriptions pass through,
+    /// `MpvRedactor.standard`'s rules unless the app gives its own (`MpvRedactor(credentialHeaders:)` extends them).
+    public init(
+        label: String = "mpv-core",
+        qos: DispatchQoS = .userInitiated,
+        redact: @escaping @Sendable (String) -> String = { MpvRedactor.standard.redact($0) }
+    ) {
         queue = DispatchQueue(label: label, qos: qos)
+        self.redact = redact
     }
 
     /// A running core ends on `queue`, which the last reference may not have been let go of on: the main thread must
@@ -83,7 +95,7 @@ public final class MpvCore: @unchecked Sendable {
         guard let session else { return }
         // The core is gone: nothing else holds these.
         nonisolated(unsafe) let ending = (session, pending)
-        queue.async { Self.end(ending.0, cancelling: ending.1) }
+        queue.async { [redact] in Self.end(ending.0, cancelling: ending.1, redact: redact) }
     }
 
     /// The handle is up: `start` succeeded, and neither `destroy` nor mpv's shutdown ended it.
@@ -107,6 +119,14 @@ public final class MpvCore: @unchecked Sendable {
     public func start(_ configuration: MpvConfiguration, layer: CALayer? = nil, onEvent: @escaping (MpvEvent) -> Void) throws {
         onQueue()
         precondition(session == nil, "MpvCore.start: the core is already running")
+        do {
+            try open(configuration, layer: layer, onEvent: onEvent)
+        } catch let error as MpvError {
+            throw redacted(error)
+        }
+    }
+
+    private func open(_ configuration: MpvConfiguration, layer: CALayer?, onEvent: @escaping (MpvEvent) -> Void) throws {
         if case let .verify(caFile) = configuration.tls { try Self.checkRoots(caFile) }
         guard let handle = mpv_create() else { throw Self.createFailure() }
         do {
@@ -147,10 +167,10 @@ public final class MpvCore: @unchecked Sendable {
         self.session = nil
         let unanswered = pending
         pending = [:]
-        Self.end(session, cancelling: unanswered)
+        Self.end(session, cancelling: unanswered, redact: redact)
     }
 
-    private static func end(_ session: Session, cancelling requests: [UInt64: Request]) {
+    private static func end(_ session: Session, cancelling requests: [UInt64: Request], redact: (String) -> String) {
         // After this returns no wakeup callback is running or can start (libmpv takes the same lock).
         mpv_set_wakeup_callback(session.handle, nil, nil)
         mpv_terminate_destroy(session.handle)
@@ -158,7 +178,7 @@ public final class MpvCore: @unchecked Sendable {
         for id in requests.keys.sorted() {
             let request = requests[id]!
             // Nobody hears of a failure without a completion: the handle that would report it is gone.
-            _ = request.answer(.failure(notRunning(request, "the core ended before mpv answered")))
+            _ = request.answer(.failure(notRunning(request, "the core ended before mpv answered", redact: redact)))
         }
     }
 
@@ -166,9 +186,13 @@ public final class MpvCore: @unchecked Sendable {
     public func setLogLevel(_ level: String) throws {
         onQueue()
         guard let session else {
-            throw MpvError(code: MPV_ERROR_UNINITIALIZED.rawValue, description: "request_log_messages failed: the core is not running")
+            throw redacted(MpvError(code: MPV_ERROR_UNINITIALIZED.rawValue, description: "request_log_messages failed: the core is not running"))
         }
-        try Self.check(mpv_request_log_messages(session.handle, level), "request_log_messages")
+        do {
+            try Self.check(mpv_request_log_messages(session.handle, level), "request_log_messages")
+        } catch let error as MpvError {
+            throw redacted(error)
+        }
     }
 
     // MARK: Requests
@@ -188,10 +212,10 @@ public final class MpvCore: @unchecked Sendable {
         }
     }
 
-    /// Sets the property `name` to `value` (`mpv_set_property_async`, as a string). `secret`: a failure names the
-    /// property without its value (HTTP headers can carry credentials).
-    public func setProperty(_ name: String, _ value: String, secret: Bool = false, completion: ((MpvError?) -> Void)? = nil) {
-        send(.reply(secret ? "set \(name)" : "set \(name)=\(value)", completion)) { handle, id in
+    /// Sets the property `name` to `value` (`mpv_set_property_async`, as a string). A failure names the property
+    /// without its value: HTTP headers and URLs carry credentials.
+    public func setProperty(_ name: String, _ value: String, completion: ((MpvError?) -> Void)? = nil) {
+        send(.reply("set \(name)", completion)) { handle, id in
             value.withCString { valuePointer in
                 var data: UnsafePointer<CChar>? = valuePointer
                 return mpv_set_property_async(handle, id, name, MPV_FORMAT_STRING, &data)
@@ -199,9 +223,10 @@ public final class MpvCore: @unchecked Sendable {
         }
     }
 
-    /// Sets the property `name` to `value` (`mpv_set_property_async`, as a double).
+    /// Sets the property `name` to `value` (`mpv_set_property_async`, as a double). A failure names the property
+    /// without its value.
     public func setProperty(_ name: String, _ value: Double, completion: ((MpvError?) -> Void)? = nil) {
-        send(.reply("set \(name)=\(value)", completion)) { handle, id in
+        send(.reply("set \(name)", completion)) { handle, id in
             var data = value
             return mpv_set_property_async(handle, id, name, MPV_FORMAT_DOUBLE, &data)
         }
@@ -219,7 +244,7 @@ public final class MpvCore: @unchecked Sendable {
     private func send(_ request: Request, _ call: (OpaquePointer, UInt64) -> CInt) {
         onQueue()
         guard let session else {
-            _ = request.answer(.failure(Self.notRunning(request, "the core is not running")))
+            _ = request.answer(.failure(Self.notRunning(request, "the core is not running", redact: redact)))
             return
         }
         let id = nextRequestId
@@ -232,7 +257,7 @@ public final class MpvCore: @unchecked Sendable {
     private func complete(_ id: UInt64, _ status: CInt, value: MpvValue?) {
         guard let request = pending.removeValue(forKey: id) else { return }
         let result: Result<MpvValue, MpvError> = status < 0
-            ? .failure(MpvError(code: status, description: "\(request.description) failed: \(MpvError.message(status))"))
+            ? .failure(redacted(MpvError(code: status, description: "\(request.description) failed: \(MpvError.message(status))")))
             : .success(value ?? .unavailable)
         if let unheard = request.answer(result) { session?.onEvent(.requestFailed(unheard)) }
     }
@@ -275,7 +300,8 @@ public final class MpvCore: @unchecked Sendable {
             session.onEvent(.endFile(MpvEndFile(data.assumingMemoryBound(to: mpv_event_end_file.self).pointee)))
         case MPV_EVENT_LOG_MESSAGE:
             guard let data = event.data else { return }
-            session.onEvent(.logMessage(MpvLogMessage(data.assumingMemoryBound(to: mpv_event_log_message.self).pointee)))
+            let message = data.assumingMemoryBound(to: mpv_event_log_message.self).pointee
+            session.onEvent(.logMessage(MpvLogMessage(message, redact: redact)))
         case MPV_EVENT_SHUTDOWN:
             // mpv asks its clients to destroy their handle now; the requests in flight complete first.
             destroy()
@@ -292,8 +318,12 @@ public final class MpvCore: @unchecked Sendable {
         throw MpvError(code: status, description: "\(what): \(MpvError.message(status))")
     }
 
-    private static func notRunning(_ request: Request, _ reason: String) -> MpvError {
-        MpvError(code: MPV_ERROR_UNINITIALIZED.rawValue, description: "\(request.description) failed: \(reason)")
+    private func redacted(_ error: MpvError) -> MpvError {
+        MpvError(code: error.code, description: redact(error.description))
+    }
+
+    private static func notRunning(_ request: Request, _ reason: String, redact: (String) -> String) -> MpvError {
+        MpvError(code: MPV_ERROR_UNINITIALIZED.rawValue, description: redact("\(request.description) failed: \(reason)"))
     }
 
     /// `mpv_create` fails in a numeric locale other than C (and prints so to stderr).

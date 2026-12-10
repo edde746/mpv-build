@@ -89,18 +89,69 @@ final class MpvCoreTests: XCTestCase {
         wait(for: [failed], timeout: 10)
     }
 
-    func testAFailedWriteWithoutCompletionIsAnEvent() throws {
+    func testAFailedWriteNamesThePropertyWithoutItsValue() throws {
         try start()
         let failed = expectation(description: "failed")
         onEvent = { event in
             if case let .requestFailed(error) = event {
-                // A secret write names the property without its value.
                 XCTAssertEqual(error.description, "set no-such-property failed: property not found")
                 failed.fulfill()
             }
         }
-        core.queue.async { [core] in core!.setProperty("no-such-property", "token", secret: true) }
+        core.queue.async { [core] in core!.setProperty("no-such-property", "Bearer s3cr3t") }
         wait(for: [failed], timeout: 10)
+    }
+
+    /// mpv echoes the header list it is given (`Set property: http-header-fields=…`, at `v`) and names the URL it
+    /// fails to open, credentials and all.
+    func testMpvsLinesReachTheAppRedacted() throws {
+        try start()
+        let seen = expectation(description: "the header echo and the URL")
+        var echo = false
+        var url = false
+        onEvent = { event in
+            guard case let .logMessage(message) = event, !(echo && url) else { return }
+            echo = echo || message.text.contains("http-header-fields")
+            url = url || message.text.contains("http://127.0.0.1:9/")
+            if echo && url { seen.fulfill() }
+        }
+        try core.queue.sync {
+            try core.setLogLevel("v")
+            core.setProperty("http-header-fields", "Authorization: Bearer s3cr3t-bearer,Cookie: sid=s3cr3t-cookie,X-Plex-Token: s3cr3t-plex")
+            core.command(["loadfile", "http://user:s3cr3t-password@127.0.0.1:9/a.mkv?token=s3cr3t-query"])
+        }
+        wait(for: [seen], timeout: 10)
+        flush()
+        let lines = events.compactMap { event -> String? in
+            if case let .logMessage(message) = event { return message.text }
+            return nil
+        }
+        XCTAssertFalse(lines.contains { $0.contains("s3cr3t") }, lines.filter { $0.contains("s3cr3t") }.joined(separator: "\n"))
+        XCTAssertTrue(lines.contains { $0.contains("http://127.0.0.1:9/…") }, lines.joined(separator: "\n"))
+    }
+
+    func testAnAppsRedactorTakesEveryLineAndError() throws {
+        core = MpvCore(redact: { _ in "(withheld)" })
+        try start()
+        let failed = expectation(description: "failed")
+        onEvent = { event in
+            if case let .requestFailed(error) = event {
+                XCTAssertEqual(error.description, "(withheld)")
+                failed.fulfill()
+            }
+        }
+        try core.queue.sync {
+            try core.setLogLevel("v")
+            core.setProperty("no-such-property", "x")
+        }
+        wait(for: [failed], timeout: 10)
+        flush()
+        let lines = events.compactMap { event -> String? in
+            if case let .logMessage(message) = event { return message.text }
+            return nil
+        }
+        XCTAssertFalse(lines.isEmpty)
+        XCTAssertEqual(Set(lines), ["(withheld)"])
     }
 
     func testABatchOfEventsEndsDrained() throws {
@@ -146,7 +197,8 @@ final class MpvCoreTests: XCTestCase {
     func testARootsFileWithoutACertificateFailsTheStart() throws {
         let file = try temporaryFile("roots.pem", contents: "not a certificate\n")
         XCTAssertThrowsError(try start(tls: .verify(caFile: file))) { error in
-            XCTAssertEqual((error as? MpvError)?.description, "tls-ca-file \(file): no PEM certificate to read")
+            // The file's path as the redactor leaves it: the temporary directory's UUID goes.
+            XCTAssertEqual((error as? MpvError)?.description, "tls-ca-file \(MpvRedactor.standard.redact(file)): no PEM certificate to read")
         }
         XCTAssertFalse(core.queue.sync { core.isRunning })
     }
@@ -208,7 +260,7 @@ final class MpvCoreTests: XCTestCase {
         }
         XCTAssertEqual(answers, [
             "get mpv-version failed: the core ended before mpv answered",
-            "set volume=42.0 failed: the core ended before mpv answered",
+            "set volume failed: the core ended before mpv answered",
         ])
         flush()
         XCTAssertEqual(answers.count, 2)

@@ -76,15 +76,15 @@ public enum MpvLogLevel: Int32, Comparable, Sendable {
     public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
 }
 
-/// One line of mpv's log (MPV_EVENT_LOG_MESSAGE). mpv prints URLs it opens as they are: a caller that keeps the lines
-/// may have to redact them.
+/// One line of mpv's log (MPV_EVENT_LOG_MESSAGE). The core hands its text over redacted (`MpvCore`'s `redact`): mpv
+/// prints the URLs it opens and the headers it sends as they are.
 public struct MpvLogMessage: Equatable, Sendable {
     /// The module that wrote it (`cplayer`, `ffmpeg`, `vo/avfoundation`, ...).
     public let prefix: String
     /// The level as mpv names it (`error`, `warn`, `v`, ...).
     public let levelName: String
     public let level: MpvLogLevel
-    /// The line without its trailing newline.
+    /// The line without its trailing newline, redacted.
     public let text: String
 
     public init(prefix: String, levelName: String, level: MpvLogLevel, text: String) {
@@ -94,12 +94,12 @@ public struct MpvLogMessage: Equatable, Sendable {
         self.text = text
     }
 
-    init(_ message: mpv_event_log_message) {
+    init(_ message: mpv_event_log_message, redact: (String) -> String) {
         self.init(
             prefix: message.prefix.map(mpvString) ?? "",
             levelName: message.level.map(mpvString) ?? "",
             level: MpvLogLevel(rawValue: Int32(message.log_level.rawValue)) ?? .trace,
-            text: (message.text.map(mpvString) ?? "").trimmingCharacters(in: .newlines)
+            text: redact((message.text.map(mpvString) ?? "").trimmingCharacters(in: .newlines))
         )
     }
 }

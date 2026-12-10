@@ -61,6 +61,16 @@ what to set, observe and show, and builds on these pieces.
   in `cacert.pem`, with any it trusts besides). `start` fails when the file
   holds no certificate. `.insecure` (`tls-verify=no`) is the explicit opt-out.
   An option or a config file that changes either value fails the start.
+- **Redaction.** Every log line (`MpvEvent.logMessage`) and every error the
+  core reports passes through `MpvCore(redact:)` first, `MpvRedactor`'s rules
+  by default: mpv's lines name the URLs it opens and echo the
+  `http-header-fields` it sends. The values of credential headers
+  (`Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`,
+  `X-*Token`, `X-*Key`, `X-*Authorization`) and of credential pairs become
+  `…`, a URL keeps only its origin, and a home directory becomes `~`.
+  `MpvRedactor(credentialHeaders:)` extends the header set; an app with a
+  redactor of its own passes it instead. A failed property write names the
+  property, never its value. The Kotlin engines apply the same rules.
 - **Locale.** libmpv runs only in the C numeric locale, which Apple processes
   start in. The core never changes it: in another, `start` fails with an
   error naming it, and an app that calls `setlocale(LC_ALL, "")` sets
