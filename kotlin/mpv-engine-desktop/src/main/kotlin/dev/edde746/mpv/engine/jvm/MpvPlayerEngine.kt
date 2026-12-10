@@ -717,7 +717,12 @@ public class MpvPlayerEngine internal constructor(
         val (rc, entry) = c.loadfile(request.url, "replace")
         if (rc < 0) return refuse("loadfile", rc)
         // The load sent is the latest ([load]); its file's events are told apart by the entry ([loadEntries]).
-        entry?.let { loadEntries.issued(lifecycle.state.loadId, it) }
+        val id = lifecycle.state.loadId
+        if (entry != null) {
+            loadEntries.issued(id, entry)
+        } else {
+            log.w(TAG) { "load $id: mpv's loadfile named no playlist entry; every file event of this load is ignored" }
+        }
     }
 
     /**
