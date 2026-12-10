@@ -10,6 +10,12 @@ let package = Package(
             name: "MPVKit",
             targets: ["_MPVKit"]
         ),
+        // A Swift engine over libmpv: the handle, its options and event loop, typed property values, async requests,
+        // and the display layer and format of vo_avfoundation's video (Sources/MpvEngine).
+        .library(
+            name: "MpvEngine",
+            targets: ["MpvEngine"]
+        ),
     ],
     targets: [
         .target(
@@ -61,6 +67,18 @@ let package = Package(
                 .linkedLibrary("z"),
                 .linkedLibrary("c++"),
             ]
+        ),
+        .target(
+            name: "MpvEngine",
+            // `_MPVKit` rather than `Libmpv` alone: it links everything libmpv needs (FFmpeg, libass, the system
+            // frameworks) and brings the licence bundle.
+            dependencies: ["_MPVKit"],
+            path: "Sources/MpvEngine"
+        ),
+        .testTarget(
+            name: "MpvEngineTests",
+            dependencies: ["MpvEngine"],
+            path: "Tests/MpvEngineTests"
         ),
 
         //AUTO_GENERATE_TARGETS_BEGIN//

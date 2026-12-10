@@ -1,0 +1,180 @@
+import Foundation
+import QuartzCore
+
+/// One mpv option set before `mpv_initialize`.
+public struct MpvOption: Equatable, Sendable {
+    public var name: String
+    public var value: String
+    /// mpv may not have the option (`MPV_ERROR_OPTION_NOT_FOUND`): it is skipped then instead of failing the start.
+    /// For instance the Lua scripts' options, on a libmpv built without Lua (iOS, tvOS).
+    public var ifAvailable: Bool
+
+    public init(_ name: String, _ value: String, ifAvailable: Bool = false) {
+        self.name = name
+        self.value = value
+        self.ifAvailable = ifAvailable
+    }
+}
+
+/// A property the engine observes from its start: its changes arrive as `MpvEvent.propertyChanged`, read in `format`.
+public struct MpvObservation: Equatable, Sendable {
+    public var name: String
+    public var format: MpvFormat
+
+    public init(_ name: String, _ format: MpvFormat) {
+        self.name = name
+        self.format = format
+    }
+}
+
+/// How `MpvEngine.start` sets the handle up.
+public struct MpvConfiguration: Equatable, Sendable {
+    /// mpv's `wid`: the layer the video output presents into (`MpvConfiguration.wid(of:)`); nil for none. The caller
+    /// keeps the layer alive until the engine is destroyed.
+    public var wid: Int64?
+    /// The least severe log level the engine reports (`mpv_request_log_messages`: `no`, `fatal`, `error`, `warn`,
+    /// `info`, `v`, `debug`, `trace`).
+    public var logLevel: String
+    /// The caller's options, in order.
+    public var options: [MpvOption]
+    /// The PEM file of the roots FFmpeg's TLS trusts (`tls-ca-file`), which it doesn't take from the system: with
+    /// `tls-verify=yes` among the options, HTTPS streams check their server against it. Nil leaves mpv's default.
+    public var tlsCAFile: String?
+    /// mpv's config directory (`config=yes`, `config-dir`); nil reads no config. `fallbackFontDirectory` makes one that
+    /// holds only libass's last-resort font.
+    public var configDirectory: String?
+    public var observedProperties: [MpvObservation]
+
+    public init(
+        wid: Int64? = nil,
+        logLevel: String = "warn",
+        options: [MpvOption] = [],
+        tlsCAFile: String? = nil,
+        configDirectory: String? = nil,
+        observedProperties: [MpvObservation] = []
+    ) {
+        self.wid = wid
+        self.logLevel = logLevel
+        self.options = options
+        self.tlsCAFile = tlsCAFile
+        self.configDirectory = configDirectory
+        self.observedProperties = observedProperties
+    }
+
+    /// The string options `start` sets after `wid`, in order: `options`, then `tls-ca-file`, then the config
+    /// directory's.
+    public var startupOptions: [MpvOption] {
+        var startup = options
+        if let tlsCAFile { startup.append(MpvOption("tls-ca-file", tlsCAFile)) }
+        if let configDirectory {
+            startup.append(MpvOption("config", "yes"))
+            startup.append(MpvOption("config-dir", configDirectory))
+        }
+        return startup
+    }
+
+    /// `layer` as mpv's `wid`: its address. vo_avfoundation presents into an `AVSampleBufferDisplayLayer` and adds its
+    /// subtitle layer to that layer's superlayer.
+    public static func wid(of layer: CALayer) -> Int64 {
+        Int64(Int(bitPattern: Unmanaged.passUnretained(layer).toOpaque()))
+    }
+
+    /// Makes `directory` a config directory whose `subfont.ttf` links to `font`, and returns its path: libass's
+    /// last-resort font, which libmpv looks for only with a config directory. libass's CoreText provider draws each
+    /// script in the font CoreText falls back to, and for CJK ideographs that is PingFang, whose outlines (Apple's
+    /// `hvgl` table, on iOS, tvOS and macOS 26) FreeType can't read: without a last resort libass draws boxes. The
+    /// directory should hold nothing else, so mpv reads no mpv.conf, input.conf or script from it. A link to another
+    /// file (an app update moves its bundle) is replaced.
+    public static func fallbackFontDirectory(font: URL, in directory: URL) throws -> String {
+        let files = FileManager.default
+        let link = directory.appendingPathComponent("subfont.ttf")
+        let target = try? files.destinationOfSymbolicLink(atPath: link.path)
+        if target != font.path {
+            if target != nil { try files.removeItem(at: link) }
+            try files.createDirectory(at: directory, withIntermediateDirectories: true)
+            try files.createSymbolicLink(at: link, withDestinationURL: font)
+        }
+        return directory.path
+    }
+}
+
+/// The output options of mpv-build's Apple outputs (vo_avfoundation, its audio outputs), for each platform.
+public enum MpvAppleOutput {
+    /// The video and audio output options for this platform, for `MpvConfiguration.options`.
+    public static let options: [MpvOption] = {
+        var options = [
+            MpvOption("vo", "avfoundation"),
+            // Subtitles go to the VO's own layer next to the display layer instead of a Core Image composite of every
+            // frame, which would also round-trip HDR frames through linear P3.
+            MpvOption("avfoundation-composite-osd", "no"),
+        ]
+        #if os(tvOS) || os(macOS)
+        // Samples carry mpv's scheduled display time against a free-running timebase, so audio clock
+        // drift never accumulates in the VO, and no seek or stop moves the display layer's clock. On media time it
+        // jumps back with every backward seek and to 0 when a file stops; on macOS 27 frames already taken for display
+        // then sit ahead of it, and the window server stops updating the screen until the clock reaches them, or its
+        // watchdog panics the Mac first. iOS stays on media time, which AVPictureInPictureController reads; tvOS has no
+        // picture in picture, and the Mac's borrows the layers and never reads the clock.
+        options.append(MpvOption("avfoundation-presentation", "host"))
+        #endif
+        if !audioOutput.isEmpty { options.append(MpvOption("ao", audioOutput)) }
+        #if !os(macOS)
+        // ao_audiounit sets the audio session's category with MixWithOthers unless the output is exclusive, and the
+        // system gives a session that mixes with other apps' audio no Now Playing and no remote media controls. The
+        // other iOS and tvOS outputs ignore the option.
+        options.append(MpvOption("audio-exclusive", "yes"))
+        // mpv expands its default title (`${?media-title:…}`) on every OSD update, to name a window and an audio stream
+        // that iOS and tvOS don't have.
+        options.append(MpvOption("title", "mpv"))
+        #endif
+        options += [
+            MpvOption("hwdec-codecs", "all"),
+            MpvOption("hwdec-software-fallback", "yes"),
+        ]
+        return options
+    }()
+
+    /// mpv's `ao`: the audio outputs mpv tries in turn, each refusing what it can't play. Empty for mpv's own.
+    ///
+    /// - Mac: CoreAudio first, so PCM plays through the one HAL-backed timing path, then AVFoundation. AVFoundation takes
+    ///   Dolby passthrough: CoreAudio hands a bitstream to coreaudio_exclusive, which refuses an output without IEC 61937
+    ///   streams (every built-in, AirPods and most USB outputs), so AC-3 and E-AC-3 reach the system's Dolby decoder
+    ///   (Atmos on AirPods and the built-in speakers). It also plays everything when CoreAudio fails to open (macOS 27
+    ///   betas reject ao_coreaudio's channel layout), where a single entry would mean no audio at all. mpv-build has no
+    ///   `spatial` output for the Mac.
+    /// - iPhone and iPad: AVFoundation before AudioUnit, mpv's default. ao_audiounit opens as many channels as the route
+    ///   reports, and AirPods report 2 with Spatial Audio, so every 5.1 and 7.1 track was mixed down to stereo;
+    ///   ao_avfoundation hands the system the track's own channels, which it spatializes, and its AC-3 and E-AC-3 go to
+    ///   the system's Dolby decoder. AudioUnit only where AVFoundation's fails to open.
+    /// - Apple TV: mpv's default (AudioUnit, then AVFoundation): AudioUnit plays PCM with the channels HDMI reports, and
+    ///   refuses a bitstream, which AVFoundation then hands to the system's Dolby decoder.
+    /// - From iOS and tvOS 26, mpv-build's `spatial` first. It takes TrueHD and DTS-HD passthrough alone, refusing every
+    ///   other format before it touches the audio session, and plays TrueHD Atmos and DTS:X as Apple spatial audio; a
+    ///   track its renderer can't play (TrueHD or DTS-HD MA without objects) reopens the output, and mpv decodes it. On
+    ///   tvOS the trailing comma keeps mpv's default outputs after it.
+    ///
+    /// `audio-exclusive` is on for iOS and tvOS alone (`options`): on the Mac it would open every CoreAudio output, PCM
+    /// included, in hog mode.
+    public static let audioOutput: String = {
+        #if os(macOS)
+        return "coreaudio,avfoundation"
+        #elseif os(iOS)
+        if #available(iOS 26, *) { return "spatial,avfoundation,audiounit" }
+        return "avfoundation,audiounit"
+        #else
+        if #available(tvOS 26, *) { return "spatial," }
+        return ""
+        #endif
+    }()
+
+    /// The formats passthrough names in `audio-spdif`: AC-3 and E-AC-3, which ao_avfoundation hands the
+    /// system's Dolby decoder (on Apple TV the HDMI output then carries Dolby to a TV or receiver that takes it), and
+    /// from iOS and tvOS 26 TrueHD and DTS-HD for `spatial` (`audioOutput`). The other formats would only cost an
+    /// output's refusal before mpv decodes them: no Apple output carries DTS or TrueHD to HDMI.
+    public static let passthroughCodecs: [String] = {
+        #if !os(macOS)
+        if #available(iOS 26, tvOS 26, *) { return ["ac3", "eac3", "truehd", "dts-hd"] }
+        #endif
+        return ["ac3", "eac3"]
+    }()
+}

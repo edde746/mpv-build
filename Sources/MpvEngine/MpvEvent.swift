@@ -1,0 +1,101 @@
+import Foundation
+import Libmpv
+
+/// What the engine reports from libmpv's event queue (`MpvEngine.onEvent`), on the engine's queue.
+public enum MpvEvent: Sendable {
+    /// An observed property changed (`MpvConfiguration.observedProperties`).
+    case propertyChanged(name: String, value: MpvValue)
+    /// A file starts loading (MPV_EVENT_START_FILE): a `loadfile`, or the next entry of mpv's playlist.
+    case startFile
+    /// The file is open and its tracks are known (MPV_EVENT_FILE_LOADED).
+    case fileLoaded
+    /// A frame is up after a load or a seek (MPV_EVENT_PLAYBACK_RESTART).
+    case playbackRestart
+    case endFile(MpvEndFile)
+    /// A line of mpv's log, at or above `MpvConfiguration.logLevel`.
+    case logMessage(MpvLogMessage)
+    /// A request without a completion failed (`MpvEngine.command`, `setProperty`).
+    case requestFailed(MpvError)
+    /// The engine has handed over every event libmpv had queued: what changed in this batch is all in, and the
+    /// caller can act on it once (publish its state, apply what the batch decided).
+    case drained
+}
+
+/// A file ended (MPV_EVENT_END_FILE).
+public struct MpvEndFile: Equatable, Sendable {
+    /// mpv's `mpv_end_file_reason`.
+    public struct Reason: RawRepresentable, Equatable, Sendable {
+        public let rawValue: Int32
+        public init(rawValue: Int32) { self.rawValue = rawValue }
+
+        public static let eof = Reason(rawValue: Int32(MPV_END_FILE_REASON_EOF.rawValue))
+        public static let stop = Reason(rawValue: Int32(MPV_END_FILE_REASON_STOP.rawValue))
+        public static let quit = Reason(rawValue: Int32(MPV_END_FILE_REASON_QUIT.rawValue))
+        public static let error = Reason(rawValue: Int32(MPV_END_FILE_REASON_ERROR.rawValue))
+        public static let redirect = Reason(rawValue: Int32(MPV_END_FILE_REASON_REDIRECT.rawValue))
+    }
+
+    public let reason: Reason
+    /// mpv's error code when `reason` is `error`, else 0.
+    public let error: Int32
+    /// mpv's text for `error` (`MpvError.message`).
+    public let errorMessage: String
+
+    public init(reason: Reason, error: Int32, errorMessage: String) {
+        self.reason = reason
+        self.error = error
+        self.errorMessage = errorMessage
+    }
+
+    init(_ event: mpv_event_end_file) {
+        self.init(
+            reason: Reason(rawValue: Int32(event.reason.rawValue)),
+            error: event.error,
+            errorMessage: MpvError.message(event.error)
+        )
+    }
+}
+
+/// mpv's log levels (`mpv_log_level`), most severe first.
+public enum MpvLogLevel: Int32, Comparable, Sendable {
+    case fatal = 10
+    case error = 20
+    case warn = 30
+    case info = 40
+    case verbose = 50
+    case debug = 60
+    case trace = 70
+
+    /// An error or a fatal error.
+    public var isFailure: Bool { self <= .error }
+
+    public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+}
+
+/// One line of mpv's log (MPV_EVENT_LOG_MESSAGE). mpv prints URLs it opens as they are: a caller that keeps the lines
+/// may have to redact them.
+public struct MpvLogMessage: Equatable, Sendable {
+    /// The module that wrote it (`cplayer`, `ffmpeg`, `vo/avfoundation`, ...).
+    public let prefix: String
+    /// The level as mpv names it (`error`, `warn`, `v`, ...).
+    public let levelName: String
+    public let level: MpvLogLevel
+    /// The line without its trailing newline.
+    public let text: String
+
+    public init(prefix: String, levelName: String, level: MpvLogLevel, text: String) {
+        self.prefix = prefix
+        self.levelName = levelName
+        self.level = level
+        self.text = text
+    }
+
+    init(_ message: mpv_event_log_message) {
+        self.init(
+            prefix: message.prefix.map(mpvString) ?? "",
+            levelName: message.level.map(mpvString) ?? "",
+            level: MpvLogLevel(rawValue: Int32(message.log_level.rawValue)) ?? .trace,
+            text: (message.text.map(mpvString) ?? "").trimmingCharacters(in: .newlines)
+        )
+    }
+}
