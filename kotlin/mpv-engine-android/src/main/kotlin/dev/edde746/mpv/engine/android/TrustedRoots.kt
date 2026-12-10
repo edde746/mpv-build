@@ -13,9 +13,11 @@ import kotlin.io.encoding.Base64
  * a static OpenSSL, which reads neither Android's Conscrypt store nor any system path, so without this file every HTTPS
  * stream fails verification (`tls-verify=yes`).
  *
- * The roots are the platform trust manager's (`TrustManagerFactory` with no key store): Android's `AndroidCAStore`
- * as the app's network security config's base config takes it, the system's CAs the user left on, and the CAs the user
- * added where the config trusts them. mpv then trusts the servers the app's HTTP client trusts, and no other.
+ * The roots are the platform trust manager's accepted issuers (`TrustManagerFactory` with no key store): Android's
+ * `AndroidCAStore` as the app's network security config's base config takes it, the system's CAs the user left on, and
+ * the CAs the user added where that config trusts them. One OpenSSL PEM file applies to every host, so mpv trusts the
+ * union of those issuers for every host: certificate pinning and the config's per-domain rules don't apply to playback.
+ * An app that needs them supplies its own file ([AndroidEngineOptions.tlsCaFile]).
  */
 internal object TrustedRoots {
     private const val FILE_NAME = "mpv-engine-ca.pem"

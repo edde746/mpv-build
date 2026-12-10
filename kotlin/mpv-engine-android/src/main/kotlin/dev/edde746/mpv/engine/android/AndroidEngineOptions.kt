@@ -23,8 +23,11 @@ public class AndroidEngineOptions private constructor(builder: Builder) {
 
     /**
      * The PEM file of the roots mpv's TLS trusts (`tls-ca-file`; the engine verifies, `tls-verify=yes`). Null, the
-     * default: the roots the app's own HTTPS trusts, exported from Android's trust store once per process (into the
-     * app's cache). mpv-build's FFmpeg reads no Android trust store, so without a file every HTTPS stream fails.
+     * default: the issuers the app's trust manager accepts, exported from Android's trust store (into the app's cache,
+     * written again when the cache was cleared). mpv-build's FFmpeg reads no Android trust store, so without a file
+     * every HTTPS stream fails. One file serves every host: mpv trusts the union of those issuers for every host, and
+     * certificate pinning and the network security config's per-domain rules don't apply to playback. An app that needs
+     * them supplies its own file here.
      */
     public val tlsCaFile: String? = builder.tlsCaFile
 
