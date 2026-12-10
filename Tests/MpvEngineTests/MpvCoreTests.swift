@@ -369,6 +369,57 @@ final class MpvCoreTests: XCTestCase {
         XCTAssertFalse(events.contains { if case .shutdown = $0 { true } else { false } })
     }
 
+    /// The old start's requests complete after its `.shutdown`, each once and with the cancellation, even when the
+    /// `.shutdown` handler has started the core again; the new start's requests get only their own answers.
+    func testOldCompletionsFollowARestartFromTheShutdownHandler() throws {
+        let newAnswered = expectation(description: "the new start's request answered")
+        var shutdownSeen = false
+        var oldAnswers: [Int: [String]] = [:]
+        var newAnswers: [String] = []
+        var asked = 0
+        let configuration = try configuration()
+        // Three requests at a time, asked again as each batch is answered, until a batch is in flight at the shutdown.
+        func ask() {
+            for last in [false, false, true] {
+                asked += 1
+                let request = asked
+                core.getProperty("mpv-version", format: .string) { result in
+                    switch result {
+                    case .success:
+                        oldAnswers[request, default: []].append("answered")
+                        if last, !shutdownSeen { ask() }
+                    case let .failure(error):
+                        XCTAssertTrue(shutdownSeen, "a cancellation before the old start's .shutdown")
+                        oldAnswers[request, default: []].append(error.code == MPV_ERROR_UNINITIALIZED.rawValue ? "cancelled" : "\(error)")
+                    }
+                }
+            }
+        }
+        try core.queue.sync {
+            try core.start(configuration) { [self] event in
+                guard case .shutdown = event else { return }
+                shutdownSeen = true
+                do {
+                    try core.start(configuration, onEvent: record)
+                } catch {
+                    XCTFail("restart: \(error)")
+                }
+                core.getProperty("mpv-version", format: .string) { result in
+                    newAnswers.append((try? result.get().string).map { _ in "answered" } ?? "\(result)")
+                    newAnswered.fulfill()
+                }
+            }
+            core.command(["quit"]) { _ in ask() }
+        }
+        wait(for: [newAnswered], timeout: 10)
+        flush()
+        XCTAssertEqual(newAnswers, ["answered"])
+        XCTAssertEqual(oldAnswers.count, asked, "every old request completed")
+        XCTAssertTrue(oldAnswers.values.allSatisfy { $0.count == 1 }, "each once: \(oldAnswers)")
+        XCTAssertTrue(oldAnswers.values.contains(["cancelled"]), "a batch was in flight at the shutdown: \(oldAnswers)")
+        XCTAssertTrue(core.queue.sync { core.isRunning })
+    }
+
     func testACallbackThatDestroysEndsTheBatch() throws {
         try start()
         let destroyed = expectation(description: "destroyed")

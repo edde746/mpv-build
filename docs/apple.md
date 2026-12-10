@@ -50,11 +50,14 @@ what to set, observe and show, and builds on these pieces.
 - **The end.** `destroy()`, mpv's own shutdown (a `quit`: the core ends the
   handle, then reports `shutdown`), or letting go of a running core, which
   then ends on its queue. The core keeps `layer` until its handle is gone.
-  Every request completes exactly once: with mpv's answer, or with
-  `MPV_ERROR_UNINITIALIZED` when the core isn't running or ends first; at a
-  shutdown, after the `shutdown` event. A callback or completion may destroy
-  or start the core again: the batch it came from ends there, and no event of
-  an ended start follows.
+  Every request completes exactly once, to its own completion: with mpv's
+  answer, or with `MPV_ERROR_UNINITIALIZED` when the core isn't running or
+  ends first. A start's requests in flight at its end complete after the end
+  (at a shutdown, after the `shutdown` event), even when a callback before
+  them (the `shutdown` handler, an earlier completion) has started the core
+  again: an app that restarts from those callbacks tags its requests with a
+  generation of its own. A callback may destroy or start the core again: the
+  batch it came from ends there, and no event of an ended start follows.
 - **TLS.** `MpvConfiguration.tls` has no default. `.verify(caFile:)` sets
   `tls-verify=yes` with a PEM of the roots to trust: mpv-build's FFmpeg uses
   OpenSSL, which reads neither the system's trust store nor the app's, so

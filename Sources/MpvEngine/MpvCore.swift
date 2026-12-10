@@ -16,8 +16,11 @@ import Security
 /// layer work to the main thread, so the main thread must never wait for `queue`. `queue` waits for the player only in
 /// `start` and `destroy` (`mpv_initialize`, `mpv_terminate_destroy`): requests use libmpv's async API.
 ///
-/// Every request completes exactly once: with mpv's answer, or with `MPV_ERROR_UNINITIALIZED` when the core isn't
-/// running (before `start`, after its end) or ends before mpv answers.
+/// Every request completes exactly once, to its own completion: with mpv's answer, or with `MPV_ERROR_UNINITIALIZED`
+/// when the core isn't running (before `start`, after its end) or ends before mpv answers. A start's requests in flight
+/// at its end complete after the end (after `.shutdown`, at mpv's shutdown), one by one, even when a callback before
+/// them (the `.shutdown` handler, an earlier completion) has started the core again: an app that restarts from those
+/// callbacks tells the old start's completions from the new one's by a generation of its own.
 ///
 /// The end: `destroy()`, or mpv's own shutdown (a `quit` command), which ends the handle and reports `.shutdown`. A
 /// running core that is let go of ends on `queue` once its last reference is gone. The core keeps the layer it presents
@@ -160,14 +163,16 @@ public final class MpvCore: @unchecked Sendable {
         }, wakeup.toOpaque())
     }
 
-    /// Ends the handle, then completes the requests in flight with `MPV_ERROR_UNINITIALIZED`. No event follows, and a
-    /// completion may start the core again. Nothing happens when it isn't running.
+    /// Ends the handle, then completes the requests in flight with `MPV_ERROR_UNINITIALIZED`, each to its own
+    /// completion, in the order they were made. No event follows, and a completion may start the core again: the old
+    /// requests after it still complete, with the cancellation. Nothing happens when it isn't running.
     public func destroy() {
         end(lastEvent: nil)
     }
 
-    /// Ends the handle, hands the start `lastEvent`, then completes the requests in flight: a completion that starts
-    /// the core again comes after the old start's last event, and nothing of the old start reaches the new one.
+    /// Ends the handle, hands the start `lastEvent`, then completes the requests in flight. Any of those callbacks may
+    /// start the core again: the old requests still complete, each once and with the cancellation, and no event of
+    /// the old start follows.
     private func end(lastEvent: MpvEvent?) {
         onQueue()
         guard let session else { return }
