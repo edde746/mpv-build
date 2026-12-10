@@ -54,8 +54,8 @@ dependencies {
       dependencies { classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.4.21") }
   }
   ```
-- **Desktop.** JDK 25 (the FFM API), Compose Multiplatform, and the natives
-  below.
+- **Desktop.** See [Desktop engine](#desktop-engine) below: JDK 25,
+  Compose Multiplatform 1.12.1 exactly, and an mpv-build libmpv.
 - **Without Gradle** (Maven, Bazel, a plain classpath): Gradle's module
   metadata is what leads a consumer of `dev.edde746:mpv-engine` to its JVM or
   Android artifact, and nothing else reads it. Name the platform artifact
@@ -68,11 +68,10 @@ The app passes in what is its own:
   receives every engine log line and redacts text (URLs, tokens) before the
   engine puts it into an error. The default prints to standard output and
   redacts nothing.
-- **TLS roots.** `MpvEngineOptions(tlsCaFile = …)` on desktop takes a function
-  that returns a PEM file for mpv's `tls-ca-file`; it runs when the engine
-  creates its mpv handle. On Android, HTTPS verifies by default against the
-  roots the app's network security config trusts, which the engine exports to
-  a PEM in the app's cache; `AndroidEngineOptions.tlsCaFile` overrides it
+- **TLS roots.** Streams are verified on every platform. On desktop see
+  [TLS](#tls) below. On Android, HTTPS verifies by default against the roots
+  the app's network security config trusts, which the engine exports to a PEM
+  in the app's cache; `AndroidEngineOptions.tlsCaFile` overrides it
   (`MpvPlayerEngine(context, AndroidEngineOptions { … })`).
 - **Playback options.** `PlaybackOptions.of(hardwareDecoding, cacheMegabytes,
   decoder)` maps the app's settings to mpv options.
@@ -83,16 +82,65 @@ The app passes in what is its own:
   assets under `mpv-engine/subtitle-fonts/`); an app that shipped its own
   `subtitle-fonts` copy drops it.
 
-### Desktop natives
+### Desktop engine
 
-`mpv-engine-jvm` doesn't bundle libmpv. `MpvNatives` loads it from the
-directory the `mpv.dir` system property names, else the `MPV_DIR` environment
-variable, else `mpv/` in a packaged Compose app's resources: an extracted
+#### Requirements
+
+- **JDK 25 or later** (the FFM API). The JVM must let the library call native
+  code: start it with `--enable-native-access=ALL-UNNAMED` (or the module's
+  name on the module path). Without it, `MpvPlayerEngine(...)` and
+  `desktopAudioPlayer(...)` throw at construction, naming the flag. The engine
+  needs no `--add-exports`.
+- **Compose Multiplatform 1.12.1 exactly** (Skiko 0.150.1). The video hosts
+  read Compose's Skiko canvas, whose internals change between releases, so the
+  module declares Compose `strictly`: a build that resolves another version
+  fails at dependency resolution instead of at playback.
+- **Windows:** set the system property `compose.interop.blending=true` before
+  Compose starts: mpv renders into a child window under Compose's
+  DirectComposition layer, and Compose's transparent pixels show the video.
+- **Linux:** JetBrains Runtime in a Wayland session, with AWT on JBR's Wayland
+  toolkit (WLToolkit): mpv renders into a Wayland subsurface below the window.
+  In an X11 session the app runs, but every playback fails with an error saying
+  video needs a Wayland session.
+
+#### libmpv
+
+`mpv-engine-jvm` doesn't bundle libmpv. It loads an extracted mpv-build
 `libmpv-windows` or `libmpv-linux` artifact (`artifacts.json`; the Gradle
-plugin below fetches one). On Linux the `mpv.preload` property names a
-directory of shared objects loaded first (`liblua5.2.so.0`, `libmujs.so.3`,
-`libdisplay-info.so.1` under their Ubuntu sonames). The JVM needs
-`--enable-native-access=ALL-UNNAMED`.
+plugin below fetches one), chosen once per process: `MpvNatives.select(dir,
+preload = null)` before the first engine, or the system property
+`-Ddev.edde746.mpv.dir=<dir>`, else `mpv/` in a packaged Compose app's
+resources (`compose.application.resources.dir`). Selecting another directory
+later throws. On Linux, `preload` (or `-Ddev.edde746.mpv.preload=<dir>`) names
+a directory of shared objects loaded first (the Ubuntu sonames libmpv links:
+`liblua5.2.so.0`, `libmujs.so.3`, `libdisplay-info.so.1`).
+
+**Process-wide effect:** on Linux, loading libmpv sets the C library's
+`LC_NUMERIC` to `C` for the whole process, once (mpv refuses to start
+otherwise). Java's own formatting is unaffected; native code in the process
+formats numbers with `.`.
+
+#### TLS
+
+Streams are verified (`tls-verify=yes`). By default mpv trusts the JDK's roots
+plus the system's (Windows' certificate store as the user sees it; on Linux the
+distribution's CA bundle), written once per process to a temporary PEM only the
+user can read, deleted at exit. Pass `MpvEngineOptions { tlsCaFile = <pem> }`
+to use the roots your HTTP client trusts instead; a `tls-ca-file` line of the
+user's mpv.conf (`userConfig`) wins over both.
+
+#### Releasing
+
+`engine.release()`, then `engine.awaitReleased(timeout)` before disposing the
+player's window.
+
+#### Changes from the engine's earlier, app-internal form
+
+- `PASSTHROUGH_CODECS` is `MPV_PASSTHROUGH_CODECS`.
+- The system properties `mpv.dir` and `mpv.preload` are
+  `dev.edde746.mpv.dir` and `dev.edde746.mpv.preload`; the library no longer
+  reads the `MPV_DIR` environment variable (this build's own `libmpvTest` task
+  still takes `-Pmpv.dir` or `MPV_DIR`).
 
 ### Android natives
 
@@ -120,7 +168,8 @@ machine:
 
 - `./gradlew :mpv-engine-jvm:libmpvTest -Pmpv.dir=<dir>` (or `MPV_DIR`) runs the
   desktop engine windowless against an extracted libmpv, on Windows and Linux.
-  On Linux set `MPV_PRELOAD` as above. The Libraries workflow runs it on Linux.
+  On Linux set `MPV_PRELOAD` to the preload directory. The Libraries workflow
+  runs it on Linux.
 - `./gradlew :mpv-engine-android:connectedDebugAndroidTest
   -Pandroid.testInstrumentationRunnerArguments.mediaUrl=<url>` runs the Android
   engine on a device or emulator against an HTTP media server: the sample at
@@ -203,8 +252,8 @@ The workflows rely on these settings of the GitHub repository:
 `dev.edde746.mpv-artifacts`: it fetches the libmpv tarballs of one desktop
 group (`linux` or `windows`) that a consumer's lock file pins, verifies each
 against its sha256 and extracts it into `build/mpv/<variant>/`, for
-`mpv-engine-jvm`'s `mpv.dir`. It runs on Gradle 8.14 or newer (checked on
-8.14.3, 9.0.0 and 9.8.0) and JDK 17 or newer.
+`MpvNatives.select` or `dev.edde746.mpv.dir`. It runs on Gradle 8.14 or newer
+(checked on 8.14.3, 9.0.0 and 9.8.0) and JDK 17 or newer.
 
 ```kotlin
 // settings.gradle.kts
