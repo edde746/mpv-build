@@ -18,7 +18,8 @@ import kotlin.io.encoding.Base64
  * `AndroidCAStore` as the app's network security config's base config takes it, the system's CAs the user left on, and
  * the CAs the user added where that config trusts them. One OpenSSL PEM file applies to every host, so mpv trusts the
  * union of those issuers for every host: certificate pinning and the config's per-domain rules don't apply to playback.
- * An app that needs them supplies its own file ([AndroidEngineOptions.tlsCaFile]).
+ * An app's own file ([AndroidEngineOptions.tlsCaFile]) only chooses another set of roots, which mpv trusts for every
+ * host just the same: no file expresses pinning or per-domain rules.
  */
 internal object TrustedRoots {
     /** The roots' PEM text, read from the platform by the first call of the process. */

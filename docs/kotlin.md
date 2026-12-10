@@ -88,9 +88,10 @@ The app passes in what is its own:
   exports to a PEM in the app's cache and writes again if the cache is
   cleared. One PEM serves every host, so the engine trusts the union of those
   issuers for every host: certificate pinning and per-domain network security
-  config rules don't apply to playback. An app that needs them supplies its
-  own file with `AndroidEngineOptions.tlsCaFile`
-  (`MpvPlayerEngine(context, AndroidEngineOptions { … })`).
+  config rules don't apply to playback. `AndroidEngineOptions.tlsCaFile`
+  (`MpvPlayerEngine(context, AndroidEngineOptions { … })`) only replaces that
+  set with another PEM, which the engine trusts for every host just the same:
+  no CA file expresses pinning or per-domain rules.
 - **Playback options.** `PlaybackOptions.of(hardwareDecoding, cacheMegabytes,
   decoder)` maps the app's settings to mpv options.
 - **Subtitle style.** `SubtitleStyle` is the style mpv draws with; an app maps
