@@ -28,9 +28,9 @@ internal expect fun platformLogger(): EngineLogger
  * One engine's log: [logger] gets each line through [redact] ([MpvRedactor.DEFAULT] by default; an app that redacts
  * its whole log may pass its own, never a no-op it hasn't meant, and one that sends its own credential headers passes
  * an [MpvRedactor] that knows their names). A [logger] that throws doesn't take the engine's thread with it: the line
- * and what the logger threw go to [EngineLogger.PLATFORM] instead. Nor does a [redact] that throws: the text is
- * redacted by [MpvRedactor.DEFAULT] instead, never handed on as it was, and what [redact] threw goes to
- * [EngineLogger.PLATFORM].
+ * and what the logger threw go to [EngineLogger.PLATFORM] instead. Nor does a [redact] that throws: each text it throws
+ * on is redacted by [MpvRedactor.DEFAULT] instead, never handed on as it was, and the first thing it threw for a line
+ * (its message, a throwable's messages) goes to [EngineLogger.PLATFORM], once a line.
  *
  * A sink never gets a [Throwable] as it was thrown, whose message or a cause's may carry a URL or a header: it gets a
  * copy whose message and every cause's are redacted. Each copy reads as its original in a trace (`java.io.IOException:
@@ -48,26 +48,59 @@ public class EngineLog(
 
     /** Logs [message]'s line at [level], redacted, with [error] redacted. */
     public fun log(level: EngineLogger.Level, tag: String, error: Throwable?, message: () -> String) {
-        val line = redact(message())
-        val redactedError = error?.let { redacted(it) { text -> redact(text) } }
+        val redactor = LineRedactor()
         try {
-            logger.log(level, tag, line, redactedError)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            if (logger === EngineLogger.PLATFORM) throw t
-            EngineLogger.PLATFORM.log(level, tag, line, redactedError)
-            EngineLogger.PLATFORM.log(EngineLogger.Level.ERROR, TAG, "the app's logger threw", redacted(t) { text -> redact(text) })
+            val line = redactor(message())
+            val redactedError = error?.let { redacted(it, redactor) }
+            try {
+                logger.log(level, tag, line, redactedError)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (logger === EngineLogger.PLATFORM) throw t
+                EngineLogger.PLATFORM.log(level, tag, line, redactedError)
+                EngineLogger.PLATFORM.log(EngineLogger.Level.ERROR, TAG, "the app's logger threw", redacted(t, redactor))
+            }
+        } finally {
+            redactor.report()
         }
     }
 
     /** [text] as this log redacts it: for text the engine keeps or hands on (an [EngineError.message]). */
-    public fun redact(text: String): String = try {
-        redact.invoke(text)
-    } catch (t: Throwable) {
-        val fallback = MpvRedactor.DEFAULT::redact
-        EngineLogger.PLATFORM.log(EngineLogger.Level.ERROR, TAG, "the app's redactor threw; MpvRedactor.DEFAULT redacted the text", redacted(t, fallback))
-        fallback(text)
+    public fun redact(text: String): String {
+        val redactor = LineRedactor()
+        return try {
+            redactor(text)
+        } finally {
+            redactor.report()
+        }
+    }
+
+    /**
+     * [redact] for the texts of one line: a text it throws on is redacted by [MpvRedactor.DEFAULT] instead, and the
+     * first throwable is kept for [report].
+     */
+    private inner class LineRedactor : (String) -> String {
+        private var failure: Throwable? = null
+
+        override fun invoke(text: String): String = try {
+            redact.invoke(text)
+        } catch (t: Throwable) {
+            if (failure == null) failure = t
+            MpvRedactor.DEFAULT.redact(text)
+        }
+
+        /** Tells [EngineLogger.PLATFORM] what the app's redactor threw for this line, if it threw. */
+        fun report() {
+            val t = failure ?: return
+            failure = null
+            EngineLogger.PLATFORM.log(
+                EngineLogger.Level.ERROR,
+                TAG,
+                "the app's redactor threw; MpvRedactor.DEFAULT redacted the line",
+                redacted(t, MpvRedactor.DEFAULT::redact),
+            )
+        }
     }
 
     private companion object {
