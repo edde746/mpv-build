@@ -5,9 +5,10 @@ import dev.edde746.mpv.engine.AudioState
 /**
  * Moments of an [MpvPlayerEngine]'s life an app may mark: performance marks, diagnostics, device tests. Every method
  * does nothing unless overridden. They are called on the thread the moment happens on (the caller's, the engine's
- * executor, or the engine's delivery lane: one thread, `mpv-engine-events-<n>`, that runs every one of mpv's callbacks
- * in mpv's order and is never the executor, so a method told there may call [MpvPlayerEngine.properties]) and must
- * return quickly; one that throws is logged and the engine goes on.
+ * executor, or the engine's event lane: mpv's callbacks run there one at a time, in mpv's order, on a thread named
+ * `mpv-engine-events-<n>` that may be replaced by a new one of the same name after idling, and is never the executor,
+ * so a method told there may call [MpvPlayerEngine.properties]) and must return quickly; one that throws is logged and
+ * the engine goes on.
  */
 public interface MpvEngineEvents {
     /**
@@ -26,14 +27,15 @@ public interface MpvEngineEvents {
     /**
      * mpv opened a file of the load [loadId] ([MpvPlayerEngine.load]'s id) after its `file-loaded`: its tracks,
      * chapters and length are known. Each entry of a playlist the load opened tells it too. Called on the engine's
-     * delivery lane, the thread `mpv-engine-events-<n>` (never mpv's own delivery thread or the engine's executor),
-     * after the load's [onLoadfile] returned.
+     * event lane (a thread named `mpv-engine-events-<n>`, one at a time with mpv's other callbacks, never mpv's own
+     * delivery thread or the engine's executor), after the load's [onLoadfile] returned.
      */
     public fun onFileOpened(loadId: Long) {}
 
     /**
-     * A load's first playback restart: its first frame. Called on the engine's delivery lane, the thread
-     * `mpv-engine-events-<n>` (never mpv's own delivery thread or the engine's executor).
+     * A load's first playback restart: its first frame. Called on the engine's event lane (a thread named
+     * `mpv-engine-events-<n>`, one at a time with mpv's other callbacks, never mpv's own delivery thread or the
+     * engine's executor).
      */
     public fun onPlaying() {}
 

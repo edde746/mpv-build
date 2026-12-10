@@ -99,10 +99,11 @@ import java.util.concurrent.atomic.AtomicLong
  * callbacks); [detachSurface] and [detachOsdSurface] block it until mpv has let go of the Surface, at most
  * [SURFACE_HANDOFF_TIMEOUT_MS]. After [release] that is the teardown's first step, which moves mpv to the placeholder
  * before terminating it: the termination itself can take seconds and holds no host Surface.
- * mpv's callbacks run in mpv's order on the engine's delivery lane (`mpv-engine-events-<n>`, one thread that is never
- * the executor), which only publishes state and queues work on the executor: the library's delivery thread hands them
- * over without waiting. [PlayerEngineListener.onState] fires on that lane or the executor; a listener that throws is
- * logged, and the engine goes on.
+ * mpv's callbacks run one at a time, in mpv's order, on the engine's event lane (a thread named
+ * `mpv-engine-events-<n>`, replaced by a new one of the same name after idling, and never the executor), which only
+ * publishes state and queues work on the executor: the library's delivery thread hands them over without waiting.
+ * [PlayerEngineListener.onState] fires on that lane or the executor; a listener that throws is logged, and the engine
+ * goes on.
  *
  * @param options how the engine is set up ([AndroidEngineOptions]).
  */
@@ -252,7 +253,7 @@ public class MpvPlayerEngine(
 
     /**
      * The load each of mpv's playlist entries belongs to: what mpv's file events and hooks count for. Every mpv
-     * callback runs on its delivery lane, `mpv-engine-events-<n>`, in mpv's order.
+     * callback runs on its event lane, threads named `mpv-engine-events-<n>`, one at a time in mpv's order.
      */
     private val loadEntries = LoadEntries(deliveryLane("mpv-engine-events-$engineId")) { e ->
         log.w(TAG, e) { "Handling an mpv callback failed" }
@@ -557,11 +558,14 @@ public class MpvPlayerEngine(
         } else {
             null
         }
-        // The entry loadfile creates: what mpv's file events wait for ([LoadEntries]). They go on only once the engine
-        // took the outcome: the load's own state set and onLoadfile told, or (refused, no entry) the playing file
-        // current again.
-        var issuing = false
-        val entry: Long?
+        // A refused load: mpv never took the descriptor, and the file mpv plays on is current again.
+        fun refuse(e: Throwable): Boolean {
+            fd?.let(contentFds::close)
+            // mpv-build's MpvException carries no error code to tell the kind by.
+            publish { fail(EngineError(log.redact(e.message ?: "loadfile failed"))) }
+            publish { keepOutgoing() }
+            return false
+        }
         try {
             applyFileOptions(p, request.options, request.live)
             decideHdrSurface(p, request)
@@ -575,22 +579,21 @@ public class MpvPlayerEngine(
             for ((name, value) in fileProperties) {
                 if (MpvLoad.refusalFailsLoad(name)) p.setAppProperty(name, value) else mpvCall(name) { it.setAppProperty(name, value) }
             }
-            loadEntries.issuing()
-            issuing = true
-            entry = p.command("loadfile", if (fd != null) "fdclose://$fd" else request.url, "replace")
         } catch (e: Exception) {
-            // mpv never took the descriptor.
-            fd?.let(contentFds::close)
-            // mpv-build's MpvException carries no error code to tell the kind by.
-            publish { fail(EngineError(log.redact(e.message ?: "loadfile failed"))) }
-            publish { keepOutgoing() }
-            if (issuing) loadEntries.issued(id, null)
-            return false
+            return refuse(e)
         }
-        liveFile = request.live
-        event("loadfile") { it.onLoadfile() }
-        loadEntries.issued(id, entry)
-        return true
+        // mpv's events of the entry loadfile creates wait for it ([LoadEntries]), and go on once the engine took the
+        // outcome: the load's own state set and onLoadfile told, or the playing file current again. However that ends.
+        return loadEntries.issue(id, { p.command("loadfile", if (fd != null) "fdclose://$fd" else request.url, "replace") }) { outcome ->
+            outcome.fold(
+                onSuccess = {
+                    liveFile = request.live
+                    event("loadfile") { it.onLoadfile() }
+                    true
+                },
+                onFailure = ::refuse,
+            )
+        }
     }
 
     /**

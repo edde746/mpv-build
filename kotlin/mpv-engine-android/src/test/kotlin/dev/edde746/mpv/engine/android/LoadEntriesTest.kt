@@ -6,9 +6,11 @@ import java.util.Collections
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -254,6 +256,60 @@ class LoadEntriesTest {
         // The drain the error ended queued the next one before it ended: past it, that one ran too.
         settle()
         assertEquals(listOf("line", "started 1"), ran())
+    }
+
+    /**
+     * The engine's load as it issues it ([LoadEntries.issue]): the lifecycle's load, then the loadfile ([command]),
+     * during which mpv already hands over the new file's events, then the engine taking the outcome ([settle]).
+     */
+    private fun <T> issued(id: Long, command: () -> Long?, settle: (Result<Long?>) -> T): T {
+        settle()
+        lifecycle.load(id)
+        return entries.issue(id, command, settle)
+    }
+
+    /** mpv hands over [entry]'s start-file and file-loaded, as it may before its loadfile returned. */
+    private fun opens(entry: Long) {
+        start(entry)
+        fileLoaded(entry)
+    }
+
+    /**
+     * The accepted load's notification throws after the loadfile (an app's logger throwing a cancellation, which the
+     * engine's log passes on): the file's held events still go on as its own, and the next load's arrive as usual.
+     */
+    @Test
+    fun aThrowAfterAnAcceptedLoadfileStillReleasesItsEvents() {
+        load(1, entry = 100)
+        opens(100)
+        assertFailsWith<CancellationException> {
+            issued(2, { opens(101); 101L }) { throw CancellationException("the app's logger") }
+        }
+        assertEquals(listOf("started 1", "opened 1", "started 2", "opened 2"), ran())
+
+        issued(3, { opens(102); 102L }) { it.getOrThrow() }
+        assertEquals(listOf("started 1", "opened 1", "started 2", "opened 2", "started 3", "opened 3"), ran())
+    }
+
+    /**
+     * A refused loadfile's recovery throws (its descriptor's cleanup or its report): what waited still goes on, with
+     * no entry for the refused load, and the next load's events arrive as usual.
+     */
+    @Test
+    fun aThrowInARefusedLoadfilesRecoveryStillReleasesWhatWaited() {
+        load(1, entry = 100)
+        assertFailsWith<IllegalStateException> {
+            issued(2, { opens(101); throw IllegalArgumentException("mpv refused the loadfile") }) { outcome ->
+                assertTrue(outcome.isFailure)
+                lifecycle.keepOutgoing()
+                throw IllegalStateException("the descriptor's cleanup")
+            }
+        }
+        // A file of the playing load's playlist, not the refused load's.
+        assertEquals(listOf("started 1", "opened 1"), ran())
+
+        issued(3, { opens(102); 102L }) { it.getOrThrow() }
+        assertEquals(listOf("started 1", "opened 1", "started 3", "opened 3"), ran())
     }
 
     @Test

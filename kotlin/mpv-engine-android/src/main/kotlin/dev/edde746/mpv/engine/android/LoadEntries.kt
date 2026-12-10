@@ -12,8 +12,8 @@ import java.util.concurrent.TimeUnit
  * the next load went out.
  *
  * Every callback runs on [lane], one at a time and in mpv's order ([deliver], [deliverInOrder]), whether it waited or
- * not: an app's callbacks see one thread, and that thread is never the engine's executor, so one may wait on the
- * executor. While a `loadfile` runs, its entry is unknown and mpv may already deliver that entry's events: an entry
+ * not: an app's callbacks never run at once, and never on the engine's executor, so one may wait on the executor.
+ * While a `loadfile` runs, its entry is unknown and mpv may already deliver that entry's events: an entry
  * above every known one is then either the new load's or a playlist file of the one before. Such a callback waits,
  * without blocking mpv's delivery thread or the executor, until [issued], and everything after it waits behind it. A
  * refused `loadfile` creates no entry, so what waited goes to the load it belongs to under the entries known.
@@ -36,7 +36,29 @@ internal class LoadEntries(private val lane: Executor, private val failed: (Exce
     /** A [drain] is queued on [lane] or running there. Under [lock]. */
     private var draining = false
 
-    /** A `loadfile` goes to mpv now; [issued] must follow, whatever it does. */
+    /**
+     * Sends load [loadId]'s `loadfile` ([command], which returns the entry it created) and runs [settle] with its
+     * outcome: the entry, or the exception mpv refused it with. The engine takes the outcome there (the load's own
+     * state and its `onLoadfile`, or the playing file current again), and only then does what waited for the entry go
+     * on ([issued]): exactly once, however [command] or [settle] end, with no entry when [command] threw.
+     */
+    fun <T> issue(loadId: Long, command: () -> Long?, settle: (Result<Long?>) -> T): T {
+        issuing()
+        var entry: Long? = null
+        try {
+            val outcome = try {
+                Result.success(command())
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            entry = outcome.getOrNull()
+            return settle(outcome)
+        } finally {
+            issued(loadId, entry)
+        }
+    }
+
+    /** A `loadfile` goes to mpv now; [issued] must follow, whatever it does ([issue] pairs them). */
     fun issuing() {
         synchronized(lock) { issuing++ }
     }
@@ -126,8 +148,8 @@ internal class LoadEntries(private val lane: Executor, private val failed: (Exce
 }
 
 /**
- * One engine's delivery lane ([LoadEntries]): a single daemon thread named [name], in the order callbacks are queued,
- * which ends while nothing is queued.
+ * One engine's delivery lane ([LoadEntries]): one daemon thread at a time, named [name], running callbacks in the order
+ * they are queued. The thread ends after 10 s with nothing queued, and a new one of the same name takes over.
  */
 internal fun deliveryLane(name: String): Executor =
     ThreadPoolExecutor(1, 1, 10, TimeUnit.SECONDS, LinkedBlockingQueue()) { Thread(it, name).apply { isDaemon = true } }
