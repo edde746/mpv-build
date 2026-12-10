@@ -998,6 +998,8 @@ public final class dev/edde746/mpv/engine/MpvUserConfig {
 	public final fun get (Ljava/lang/String;)Ljava/lang/String;
 	public final fun getKeys ()Ljava/util/Set;
 	public final fun getOptions ()Ljava/util/List;
+	public final fun reserving (Ljava/util/Map;Ldev/edde746/mpv/engine/EngineLog;)Ldev/edde746/mpv/engine/MpvUserConfig;
+	public static synthetic fun reserving$default (Ldev/edde746/mpv/engine/MpvUserConfig;Ljava/util/Map;Ldev/edde746/mpv/engine/EngineLog;ILjava/lang/Object;)Ldev/edde746/mpv/engine/MpvUserConfig;
 	public final fun yielding (Ljava/util/Map;)Ljava/util/Map;
 }
 

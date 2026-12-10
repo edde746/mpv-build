@@ -115,8 +115,8 @@ public class MpvPlayerEngine internal constructor(
      */
     private val startupSettings = linkedMapOf<String, String>()
 
-    /** The user's mpv.conf: mpv reads it after the engine's own options; it wins over the engine's later writes. */
-    private val userConfig = MpvUserConfig.of(options.userConfig, host.reservedOptions, log)
+    /** The user's mpv.conf without the host's own options: mpv reads it after the engine's; it wins over the engine's later writes. */
+    private val userConfig = options.userConfig.reserving(host.reservedOptions, log)
 
     /** The top of the volume ([MpvEngineOptions.volumeMax], or a mpv.conf line's): mpv's `volume-max`, which [setVolume] stays within. */
     private val volumeMax = userConfig["volume-max"]?.toDoubleOrNull() ?: options.volumeMax

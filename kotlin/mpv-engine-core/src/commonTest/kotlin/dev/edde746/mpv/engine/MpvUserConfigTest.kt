@@ -32,6 +32,25 @@ class MpvUserConfigTest {
     }
 
     @Test
+    fun anEngineReservesItsOwnNamesInAConfigTheAppBuilt() {
+        val app = of(hdrConfig + "vo=gpu-next\n[HDR]\nprofile-cond=p.hdr\nvo=gpu\n", mapOf("hdr-enabled" to "the app's HDR setting"))
+        assertEquals(1, warnings.size, "$warnings")
+        val engine = app.reserving(mapOf("vo" to "the host's", "target-trc" to "the host's"), log)
+        assertEquals(
+            listOf(
+                "load-auto-profiles" to "yes",
+                "include" to "memory://\n\ntarget-prim=bt.2020\ntarget-peak=4000\ntone-mapping=bt.2390\nsub-scale=1.5\n\n[HDR]\nprofile-cond=p.hdr\n\n",
+            ),
+            engine.options,
+            "both sets of lines blank, line numbers kept",
+        )
+        assertEquals(setOf("target-prim", "target-peak", "tone-mapping", "sub-scale"), engine.keys)
+        assertEquals(4, warnings.size, "the app's line warned once: $warnings")
+        assertTrue(warnings.drop(1).all { it.endsWith("the host's") }, "$warnings")
+        assertEquals("gpu-next", app["vo"], "the app's config unchanged")
+    }
+
+    @Test
     fun aLineUnderAnOlderSubtitleNameKeepsItsValue() {
         val config = of("sub-border-size=0.2\nsub-shadow-color='#20000000'\nsub-border-color=#FF0000\n")
         assertFalse(config.appWrites("sub-outline-size"))

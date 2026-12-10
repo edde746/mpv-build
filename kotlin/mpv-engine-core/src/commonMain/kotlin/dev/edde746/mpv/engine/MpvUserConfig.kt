@@ -7,9 +7,9 @@ package dev.edde746.mpv.engine
  * decoding, subtitle styling, `volume-max`, the HDR output) asks [appWrites] first, so an option the config sets keeps
  * its value over the app's.
  *
- * Some names stay with the engine or the app ([of]'s `reserved`): their lines are left out of what mpv reads, each
- * with a warning naming why (a video host that renders through `vo=libmpv` keeps `vo`, `gpu-context` and `gpu-api`:
- * a windowed vo would open a window of its own).
+ * Some names stay with the engine or the app ([of]'s `reserved`, [reserving]): their lines are left out of what mpv
+ * reads, each with a warning naming why (a video host that renders through `vo=libmpv` keeps `vo`, `gpu-context` and
+ * `gpu-api`: a windowed vo would open a window of its own).
  */
 public class MpvUserConfig private constructor(
     /**
@@ -20,6 +20,8 @@ public class MpvUserConfig private constructor(
     public val options: List<Pair<String, String>>,
     /** The values the config's default section gives, as mpv reads them, a later line's over an earlier one's. */
     private val values: Map<String, String>,
+    /** The config's text as mpv reads it: the reserved names' lines blank. */
+    private val text: String,
 ) {
     /** The names the config's default section sets; a profile's own options apply only while mpv applies it. */
     public val keys: Set<String> get() = values.keys
@@ -41,9 +43,16 @@ public class MpvUserConfig private constructor(
     public fun decoderOptions(app: String): String =
         listOf(app, this[DECODER_OPTIONS].orEmpty().trim()).filter { it.isNotEmpty() }.joinToString(",")
 
+    /**
+     * This config with [reserved]'s names left out too, each line skipped logged to [log] with why, as [of] skips
+     * them: an engine adds the names it keeps for itself (the desktop's video host's `vo`, `wid`, …) to a config an
+     * app built with the names it keeps.
+     */
+    public fun reserving(reserved: Map<String, String>, log: EngineLog = EngineLog()): MpvUserConfig = of(text, reserved, log)
+
     public companion object {
         /** No config. */
-        public val EMPTY: MpvUserConfig = MpvUserConfig(emptyList(), emptyMap())
+        public val EMPTY: MpvUserConfig = MpvUserConfig(emptyList(), emptyMap(), "")
 
         /** The decoder's AVOptions, one list an engine's own keys and the config's share ([decoderOptions]). */
         public const val DECODER_OPTIONS: String = "vd-lavc-o"
@@ -53,8 +62,7 @@ public class MpvUserConfig private constructor(
 
         /**
          * The config [text] for an engine. [reserved] names the options whose lines are skipped, each with why (logged
-         * to [log] with the line): the video host's own (`VideoHost.reservedOptions` on the desktop), and names the app
-         * keeps for itself.
+         * to [log] with the line): the names the app keeps for itself. An engine adds its own ([reserving]).
          */
         public fun of(text: String, reserved: Map<String, String> = emptyMap(), log: EngineLog = EngineLog()): MpvUserConfig {
             val values = linkedMapOf<String, String>()
@@ -83,15 +91,16 @@ public class MpvUserConfig private constructor(
                     }
                 }
             }
+            val mpvText = read.joinToString("\n")
             val options = if (!anyLine) {
                 emptyList()
             } else {
                 listOfNotNull(
                     if (conditional) "load-auto-profiles" to "yes" else null,
-                    "include" to "memory://" + read.joinToString("\n"),
+                    "include" to "memory://$mpvText",
                 )
             }
-            return MpvUserConfig(options, values)
+            return MpvUserConfig(options, values, mpvText)
         }
 
         /** One line of the config as mpv's parser reads it (its `m_config_parse`). */

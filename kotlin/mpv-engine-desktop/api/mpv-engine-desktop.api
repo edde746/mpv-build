@@ -19,7 +19,7 @@ public final class dev/edde746/mpv/engine/jvm/MpvEngineOptions {
 	public final fun getSubtitleFallbackFont ()Ljava/lang/String;
 	public final fun getSubtitleFontsDirectory ()Ljava/nio/file/Path;
 	public final fun getTlsCaFile ()Ljava/nio/file/Path;
-	public final fun getUserConfig ()Ljava/lang/String;
+	public final fun getUserConfig ()Ldev/edde746/mpv/engine/MpvUserConfig;
 	public final fun getVolumeMax ()D
 	public final fun getWindowClassName ()Ljava/lang/String;
 	public final fun toBuilder ()Ldev/edde746/mpv/engine/jvm/MpvEngineOptions$Builder;
@@ -42,7 +42,7 @@ public final class dev/edde746/mpv/engine/jvm/MpvEngineOptions$Builder {
 	public final fun getSubtitleFallbackFont ()Ljava/lang/String;
 	public final fun getSubtitleFontsDirectory ()Ljava/nio/file/Path;
 	public final fun getTlsCaFile ()Ljava/nio/file/Path;
-	public final fun getUserConfig ()Ljava/lang/String;
+	public final fun getUserConfig ()Ldev/edde746/mpv/engine/MpvUserConfig;
 	public final fun getVolumeMax ()D
 	public final fun getWindowClassName ()Ljava/lang/String;
 	public final fun setAudioRecovery (Z)V
@@ -58,7 +58,7 @@ public final class dev/edde746/mpv/engine/jvm/MpvEngineOptions$Builder {
 	public final fun setSubtitleFallbackFont (Ljava/lang/String;)V
 	public final fun setSubtitleFontsDirectory (Ljava/nio/file/Path;)V
 	public final fun setTlsCaFile (Ljava/nio/file/Path;)V
-	public final fun setUserConfig (Ljava/lang/String;)V
+	public final fun setUserConfig (Ldev/edde746/mpv/engine/MpvUserConfig;)V
 	public final fun setVolumeMax (D)V
 	public final fun setWindowClassName (Ljava/lang/String;)V
 }

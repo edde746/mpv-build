@@ -10,6 +10,7 @@ import dev.edde746.mpv.engine.EngineState
 import dev.edde746.mpv.engine.HardwareDecoder
 import dev.edde746.mpv.engine.LOUDNESS_NORMALIZATION_FILTER
 import dev.edde746.mpv.engine.LoadRequest
+import dev.edde746.mpv.engine.MpvUserConfig
 import dev.edde746.mpv.engine.PlaybackOptions
 import dev.edde746.mpv.engine.PlayerEngineListener
 import dev.edde746.mpv.engine.TrackKind
@@ -552,7 +553,7 @@ class MpvPlayerEngineTest {
             "profile-cond=false",
             "deband-grain=7",
         ).joinToString("\n")
-        val configured = MpvPlayerEngine(WINDOWLESS.toBuilder().apply { userConfig = conf }.build(), WindowlessHost())
+        val configured = MpvPlayerEngine(WINDOWLESS.toBuilder().apply { userConfig = MpvUserConfig.of(conf) }.build(), WindowlessHost())
         try {
             val reports = Reports()
             configured.setListener(reports)

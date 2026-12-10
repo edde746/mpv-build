@@ -52,11 +52,12 @@ public class MpvEngineOptions private constructor(builder: Builder) {
     public val tlsCaFile: Path? = builder.tlsCaFile
 
     /**
-     * The user's mpv.conf text ([MpvUserConfig]): mpv reads it after the engine's own options, and its lines win over the
-     * engine's later writes. The video output's own options (`vo`, `wid`, `gpu-api`, …) stay the engine's: their lines
-     * are skipped with a warning.
+     * The user's mpv.conf ([MpvUserConfig.of], with the names the app keeps for itself reserved): mpv reads it after
+     * the engine's own options, and its lines win over the engine's later writes. The video output's own options (`vo`,
+     * `wid`, `gpu-api`, …) stay the engine's: it skips their lines too ([MpvUserConfig.reserving]), with a warning to
+     * [log]. None by default.
      */
-    public val userConfig: String = builder.userConfig
+    public val userConfig: MpvUserConfig = builder.userConfig
 
     /** The most [MpvPlayerEngine.setVolume] asks for (mpv's `volume-max`), 100 to 1000; a [userConfig] line's where it sets one. */
     public val volumeMax: Double = builder.volumeMax
@@ -120,7 +121,7 @@ public class MpvEngineOptions private constructor(builder: Builder) {
         public var logFile: Path? = null
         public var shaderCache: Path? = null
         public var tlsCaFile: Path? = null
-        public var userConfig: String = ""
+        public var userConfig: MpvUserConfig = MpvUserConfig.EMPTY
         public var volumeMax: Double = MPV_VOLUME_MAX
         public var preferredAudioDevice: String? = null
         public var audioRecovery: Boolean = true

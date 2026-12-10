@@ -1261,6 +1261,7 @@ final class dev.edde746.mpv.engine/MpvUserConfig { // dev.edde746.mpv.engine/Mpv
     final fun appWrites(kotlin/String): kotlin/Boolean // dev.edde746.mpv.engine/MpvUserConfig.appWrites|appWrites(kotlin.String){}[0]
     final fun decoderOptions(kotlin/String): kotlin/String // dev.edde746.mpv.engine/MpvUserConfig.decoderOptions|decoderOptions(kotlin.String){}[0]
     final fun get(kotlin/String): kotlin/String? // dev.edde746.mpv.engine/MpvUserConfig.get|get(kotlin.String){}[0]
+    final fun reserving(kotlin.collections/Map<kotlin/String, kotlin/String>, dev.edde746.mpv.engine/EngineLog = ...): dev.edde746.mpv.engine/MpvUserConfig // dev.edde746.mpv.engine/MpvUserConfig.reserving|reserving(kotlin.collections.Map<kotlin.String,kotlin.String>;dev.edde746.mpv.engine.EngineLog){}[0]
     final fun yielding(kotlin.collections/Map<kotlin/String, kotlin/String>): kotlin.collections/Map<kotlin/String, kotlin/String> // dev.edde746.mpv.engine/MpvUserConfig.yielding|yielding(kotlin.collections.Map<kotlin.String,kotlin.String>){}[0]
 
     final object Companion { // dev.edde746.mpv.engine/MpvUserConfig.Companion|null[0]
