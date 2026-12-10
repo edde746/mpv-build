@@ -72,13 +72,18 @@ public class MpvUserConfig private constructor(
             val read = text.removePrefix(BOM).split('\n').map { raw ->
                 when (val line = readLine(raw)) {
                     null -> raw
+                    ConfigLine.Refused -> {
+                        // mpv reports it with its line number.
+                        anyLine = true
+                        raw
+                    }
                     is ConfigLine.Section -> {
                         defaultSection = line.name == DEFAULT_PROFILE
                         anyLine = true
                         raw
                     }
                     is ConfigLine.Option -> {
-                        val reason = reserved[line.name]
+                        val reason = reserved[line.name] ?: reserved[line.name.removePrefix(NO)]
                         if (reason != null) {
                             log.w(TAG) { "mpv.conf line ${raw.trim()} skipped: $reason" }
                             // Blank, so mpv's messages keep naming the config's own line numbers.
@@ -86,7 +91,7 @@ public class MpvUserConfig private constructor(
                         }
                         anyLine = true
                         if (!defaultSection && line.name == "profile-cond") conditional = true
-                        if (defaultSection) values[ALIASES[line.name] ?: line.name] = line.value
+                        if (defaultSection && line.value != null) values[ALIASES[line.name] ?: line.name] = line.value
                         raw
                     }
                 }
@@ -108,51 +113,95 @@ public class MpvUserConfig private constructor(
             /** `[name]`: the lines after it are the profile [name]'s, or the default section's again for `default`. */
             data class Section(val name: String) : ConfigLine
 
-            /** An option and its value; a flag without `=` is `yes`, its `no-` form `no`. */
-            data class Option(val name: String, val value: String) : ConfigLine
+            /**
+             * An option line; a flag without `=` is `yes`, its `no-` form `no`. [value] is null where mpv refuses the
+             * line (an unterminated quote, characters after the value, a fixed length longer than the line) or where
+             * this reading can't tell what mpv reads (a fixed length written with a sign or blanks, which mpv's
+             * `strtoll` takes). Either way the line reaches mpv as written and is reserved by its name.
+             */
+            data class Option(val name: String, val value: String?) : ConfigLine
+
+            /** A line mpv refuses before it names an option: a section without its `]`, a line without a name. */
+            data object Refused : ConfigLine
         }
 
-        /** [raw] as mpv reads it; null for a blank or comment line, and for one mpv refuses. */
+        /**
+         * [raw] as the pinned mpv's `m_config_parse` (`options/parse_configfile.c`) reads it, over the line's UTF-8
+         * bytes as mpv does: blanks are ASCII's, `"…"` and `'…'` end at the next same quote (no escapes), and a fixed
+         * length (`%7%alsa/é`) counts bytes. Null for a blank or comment line.
+         */
         private fun readLine(raw: String): ConfigLine? {
-            val line = raw.trimEnd('\r').trimStart()
-            if (line.isEmpty() || line.startsWith('#')) return null
-            if (line.startsWith('[')) {
-                val end = line.indexOf(']')
-                if (end < 0 || !isBlankOrComment(line.substring(end + 1))) return null
-                return ConfigLine.Section(line.substring(1, end))
+            // mpv's line ends at `\n`, and a `\r` before it goes with it.
+            val b = raw.removeSuffix("\r").encodeToByteArray()
+            var at = skipBlanks(b, 0) ?: return null
+            if (b[at] == '['.code.toByte()) {
+                val end = b.find(']', at + 1)
+                if (end < 0 || skipBlanks(b, end + 1) != null) return ConfigLine.Refused
+                return ConfigLine.Section(b.decodeToString(at + 1, end))
             }
-            val option = line.removePrefix("--")
-            val nameEnd = option.indexOfFirst { !(it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '_' || it == '-') }
-                .let { if (it < 0) option.length else it }
-            val name = option.substring(0, nameEnd)
-            if (name.isEmpty()) return null
-            val rest = option.substring(nameEnd).trimStart()
-            if (isBlankOrComment(rest)) {
-                return if (name.startsWith("no-")) ConfigLine.Option(name.removePrefix("no-"), "no") else ConfigLine.Option(name, "yes")
-            }
-            if (!rest.startsWith('=')) return null
-            val value = rest.substring(1).trimStart()
-            return when {
-                value.startsWith('"') || value.startsWith('\'') -> {
-                    val end = value.indexOf(value[0], startIndex = 1)
-                    if (end < 0 || !isBlankOrComment(value.substring(end + 1))) return null
-                    ConfigLine.Option(name, value.substring(1, end))
+            if (b.size >= at + 2 && b[at] == '-'.code.toByte() && b[at + 1] == '-'.code.toByte()) at += 2
+            val nameStart = at
+            while (at < b.size && isNameByte(b[at])) at++
+            val name = b.decodeToString(nameStart, at)
+            if (name.isEmpty()) return ConfigLine.Refused
+            val afterName = skipBlanks(b, at)
+                ?: return if (name.startsWith(NO)) ConfigLine.Option(name.removePrefix(NO), "no") else ConfigLine.Option(name, "yes")
+            if (b[afterName] != '='.code.toByte()) return ConfigLine.Option(name, null)
+            val start = skipBlanks(b, afterName + 1) ?: return ConfigLine.Option(name, "")
+            val value = when (val first = (b[start].toInt() and 0xFF).toChar()) {
+                '"', '\'' -> {
+                    val end = b.find(first, start + 1)
+                    if (end < 0 || skipBlanks(b, end + 1) != null) null else b.decodeToString(start + 1, end)
                 }
-                // Fixed-length quoting: `%5%value`.
-                value.startsWith('%') -> {
-                    val lengthEnd = value.indexOf('%', startIndex = 1)
-                    val length = if (lengthEnd < 0) null else value.substring(1, lengthEnd).toIntOrNull()
-                    if (length == null || length > value.length - lengthEnd - 1) return null
-                    val end = lengthEnd + 1 + length
-                    if (!isBlankOrComment(value.substring(end))) return null
-                    ConfigLine.Option(name, value.substring(lengthEnd + 1, end))
-                }
-                // Unquoted: up to an inline comment.
-                else -> ConfigLine.Option(name, value.substringBefore('#').trim())
+                '%' -> fixedLength(b, start + 1)
+                // Unquoted: up to an inline comment, without the blanks around it.
+                else -> b.decodeToString(start, b.find('#', start).let { if (it < 0) b.size else it }).trimEnd { it in BLANKS }
             }
+            return ConfigLine.Option(name, value)
         }
 
-        private fun isBlankOrComment(text: String): Boolean = text.trimStart().let { it.isEmpty() || it.startsWith('#') }
+        /**
+         * The value of `%<length>%value` whose length starts at [from]: <length> UTF-8 bytes, then only blanks or a
+         * comment. Null where mpv refuses it, and for a length that isn't plain digits (mpv's `strtoll` also takes a
+         * sign and leading blanks).
+         */
+        private fun fixedLength(b: ByteArray, from: Int): String? {
+            var at = from
+            while (at < b.size && b[at] in DIGITS) at++
+            if (at == from || at - from > MAX_LENGTH_DIGITS || at == b.size || b[at] != '%'.code.toByte()) return null
+            val start = at + 1
+            val length = b.decodeToString(from, at).toLong()
+            if (length > b.size - start) return null
+            val end = start + length.toInt()
+            if (skipBlanks(b, end) != null) return null
+            return b.decodeToString(start, end)
+        }
+
+        /** The first byte at or after [from] that isn't an ASCII blank; null when only blanks or a comment follow. */
+        private fun skipBlanks(b: ByteArray, from: Int): Int? {
+            var at = from
+            while (at < b.size && (b[at].toInt() and 0xFF).toChar() in BLANKS) at++
+            return at.takeIf { it < b.size && b[it] != '#'.code.toByte() }
+        }
+
+        private fun ByteArray.find(char: Char, from: Int): Int {
+            for (i in from until size) if (this[i] == char.code.toByte()) return i
+            return -1
+        }
+
+        /** mpv's option name characters: ASCII letters and digits, `_` and `-`. */
+        private fun isNameByte(byte: Byte): Boolean {
+            val c = (byte.toInt() and 0xFF).toChar()
+            return c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_' || c == '-'
+        }
+
+        /** mpv's blanks (`mp_isspace`). */
+        private const val BLANKS = " \t\n\r\u000B\u000C"
+        private val DIGITS = '0'.code.toByte()..'9'.code.toByte()
+
+        /** More digits than any line's length needs; a longer run is left to mpv. */
+        private const val MAX_LENGTH_DIGITS = 18
+        private const val NO = "no-"
 
         /** mpv's older names for subtitle options the engines write, each kept under the name they write. */
         private val ALIASES: Map<String, String> = mapOf(

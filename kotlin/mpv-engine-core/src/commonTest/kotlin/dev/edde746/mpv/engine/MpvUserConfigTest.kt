@@ -102,6 +102,45 @@ class MpvUserConfigTest {
         assertEquals("150", config["volume-max"])
     }
 
+    /** A fixed length counts the value's UTF-8 bytes, as mpv's parser does: `é` is two, an emoji four. */
+    @Test
+    fun aFixedLengthCountsUtf8Bytes() {
+        val exact = of("audio-device=%7%alsa/é\nosd-msg1=%6%a😀b  # a comment\n")
+        assertEquals("alsa/é", exact["audio-device"])
+        assertEquals("a😀b", exact["osd-msg1"])
+        for (refused in listOf("audio-device=%6%alsa/é", "audio-device=%8%alsa/é", "osd-msg1=%5%a😀b")) {
+            val config = of(refused)
+            assertEquals(emptySet(), config.keys, refused)
+            assertEquals(listOf("include" to "memory://$refused"), config.options, "mpv still reads the line, and reports it: $refused")
+        }
+    }
+
+    /** mpv's quotes end at the next same quote, with no escapes; a line mpv refuses sets nothing but still reaches it. */
+    @Test
+    fun quotesEndAtTheNextSameQuoteWithoutEscapes() {
+        val text = "sub-font=\"Noto Sans CJK 日本\"\nosd-font='say \"hi\"' # quoted\ntitle=\"a\\\"b\"\nsub-color=\"#FF0000\nvo gpu\n[broken\n"
+        val config = of(text)
+        assertEquals("Noto Sans CJK 日本", config["sub-font"])
+        assertEquals("say \"hi\"", config["osd-font"])
+        assertEquals(setOf("sub-font", "osd-font"), config.keys, "an escaped quote, an unterminated one and extra characters: mpv refuses each")
+        assertEquals(text, config.mpvText())
+    }
+
+    /**
+     * Reservation goes by the option's name whatever its value: a fixed-length Unicode value, and a length mpv's
+     * `strtoll` reads but this reading leaves to mpv (leading blanks), whose line, unreserved, still reaches mpv.
+     */
+    @Test
+    fun aReservedNameIsSkippedWhateverItsValue() {
+        val unread = "audio-device=% 7%alsa/é"
+        assertEquals(listOf("include" to "memory://$unread"), of(unread).options)
+        val reserved = mapOf("audio-device" to "the app's output", "vo" to "the host's")
+        val config = of("audio-device=%7%alsa/é\n$unread\nno-vo\nvolume=50", reserved)
+        assertEquals("\n\n\nvolume=50", config.mpvText())
+        assertEquals(setOf("volume"), config.keys)
+        assertEquals(3, warnings.size, "$warnings")
+    }
+
     /** Every repeated list line reaches mpv, which appends each: `glsl-shader`, mpv's command-line form, among them. */
     @Test
     fun repeatedShaderLinesAllReachMpv() {
