@@ -244,7 +244,7 @@ public class MpvPlayerEngine(
     private val decoderHolds = DecoderHoldGate()
 
     /** The load each of mpv's playlist entries belongs to: what mpv's file events and hooks count for. */
-    private val loadEntries = LoadEntries()
+    private val loadEntries = LoadEntries { e -> log.w(TAG, e) { "Handling an mpv callback failed" } }
 
     private val decoderHoldTokens = AtomicLong()
 
@@ -545,6 +545,10 @@ public class MpvPlayerEngine(
         } else {
             null
         }
+        // The entry loadfile creates, once it returns: what mpv's file events wait for ([LoadEntries]). A refused one
+        // creates none, and what waited goes on after the playing file is current again.
+        var issuing = false
+        var entry: Long? = null
         try {
             applyFileOptions(p, request.options, request.live)
             decideHdrSurface(p, request)
@@ -559,12 +563,8 @@ public class MpvPlayerEngine(
                 if (MpvLoad.refusalFailsLoad(name)) p.setAppProperty(name, value) else mpvCall(name) { it.setAppProperty(name, value) }
             }
             loadEntries.issuing()
-            var entry: Long? = null
-            try {
-                entry = p.command("loadfile", if (fd != null) "fdclose://$fd" else request.url, "replace")
-            } finally {
-                loadEntries.issued(id, entry)
-            }
+            issuing = true
+            entry = p.command("loadfile", if (fd != null) "fdclose://$fd" else request.url, "replace")
         } catch (e: Exception) {
             // mpv never took the descriptor.
             fd?.let(contentFds::close)
@@ -572,6 +572,8 @@ public class MpvPlayerEngine(
             publish { fail(EngineError(log.redact(e.message ?: "loadfile failed"))) }
             publish { keepOutgoing() }
             return false
+        } finally {
+            if (issuing) loadEntries.issued(id, entry)
         }
         liveFile = request.live
         event("loadfile") { it.onLoadfile() }
@@ -1970,8 +1972,14 @@ public class MpvPlayerEngine(
         MpvState.androidOutputRange(lifecycle.transfer, targetParams, it.videoPlane, it.displayHdr, it.dolbyVisionDecoder, it.sdrHeadroom)
     }
 
+    /**
+     * mpv's callbacks reach the engine in mpv's order through [loadEntries], each file event with the load its playlist
+     * entry belongs to: one whose entry's `loadfile` hasn't returned yet waits for it, and what follows waits behind.
+     */
     private val callbacks = object : MpvPlayer.Listener {
-        override fun onPropertyChange(change: PropertyChange) {
+        override fun onPropertyChange(change: PropertyChange) = loadEntries.deliverInOrder { onProperty(change) }
+
+        private fun onProperty(change: PropertyChange) {
             when (change.name) {
                 "video-target-params" -> publish {
                     targetParams = change.string()
@@ -2057,58 +2065,63 @@ public class MpvPlayerEngine(
 
         /**
          * The playlist entry of the last `start-file` delivered: the file a hook that follows it is for (mpv hands its
-         * client hooks in order with its events). Listener-thread confined.
+         * client hooks in order with its events). Only the deliveries use it, one at a time.
          */
         private var startedEntry: Long? = null
 
-        /**
-         * mpv's file events count for the load their playlist entry belongs to ([LoadEntries]) and only while that
-         * load is current: one of a replaced file delivered after the next load went out is not that load's. What
-         * mpv itself does per file (its video route, the decode stall watch) follows every file.
-         */
         override fun onEvent(event: MpvEvent) {
             when (event) {
-                is MpvEvent.StartFile -> {
-                    startedEntry = event.sourceId
-                    val load = loadEntries.loadOf(event.sourceId)
-                    publish { if (startFileOf(load)) hdrTransferSeen = false }
-                    // All of these are per file; give the plane and hardware decoding back to the next one.
-                    submit("per-file video route reset") {
-                        player?.let {
-                            holdHwdec(it, GpuVoPolicy.REASON_HW_DECODE_FAILURE, false)
-                            holdHwdec(it, GpuVoPolicy.REASON_HDR_ASPECTS, false)
-                        }
-                        setGpuVoRequirement(GpuVoPolicy.REASON_FORMAT_REJECTED, false)
-                        setGpuVoRequirement(GpuVoPolicy.REASON_SW_DECODE, false)
-                        setGpuVoRequirement(GpuVoPolicy.REASON_HDR_ASPECTS, false)
-                    }
+                is MpvEvent.StartFile -> loadEntries.deliver(event.sourceId) { load -> onStartFile(event.sourceId, load) }
+                is MpvEvent.FileLoaded -> loadEntries.deliver(event.sourceId) { load -> onFileLoaded(load) }
+                is MpvEvent.PlaybackRestart -> loadEntries.deliver(event.sourceId) { load -> onPlaybackRestart(load) }
+                is MpvEvent.EndFile -> loadEntries.deliver(event.sourceId) { load -> onEndFile(event, load) }
+                is MpvEvent.LogMessage -> loadEntries.deliverInOrder { onLogMessage(event) }
+            }
+        }
+
+        /*
+         * mpv's file events count for [load], the load their playlist entry belongs to, and only while that load is
+         * current: one of a replaced file delivered after the next load went out is not that load's. What mpv itself
+         * does per file (its video route, the decode stall watch) follows every file.
+         */
+
+        private fun onStartFile(entry: Long?, load: Long?) {
+            startedEntry = entry
+            publish { if (startFileOf(load)) hdrTransferSeen = false }
+            // All of these are per file; give the plane and hardware decoding back to the next one.
+            submit("per-file video route reset") {
+                player?.let {
+                    holdHwdec(it, GpuVoPolicy.REASON_HW_DECODE_FAILURE, false)
+                    holdHwdec(it, GpuVoPolicy.REASON_HDR_ASPECTS, false)
                 }
-                is MpvEvent.FileLoaded -> {
-                    val load = loadEntries.loadOf(event.sourceId)
-                    var opened: Long? = null
-                    publish { if (fileLoadedOf(load)) opened = load }
-                    opened?.let { id -> event("file opened") { it.onFileOpened(id) } }
-                    submit("decode stall watch") { watchDecodeStall() }
-                }
-                is MpvEvent.PlaybackRestart -> {
-                    val load = loadEntries.loadOf(event.sourceId)
-                    var first = false
-                    publish { first = playbackRestartOf(load) }
-                    if (first) event("playing") { it.onPlaying() }
-                }
-                is MpvEvent.EndFile -> {
-                    val load = loadEntries.loadOf(event.sourceId)
-                    decoderHolds.onFileEnded(load, redirect = event.reason == EndFileReason.Redirect)
-                    submit("decode stall watch end") { stopDecodeStallWatch() }
-                    // mpv-android names every reason client.h has; one it doesn't name is an mpv newer than it.
-                    val reason = event.reason
-                    if (reason == null) {
-                        log.w(TAG) { "end-file with a reason mpv-android doesn't name: $event" }
-                    } else {
-                        publish { endFileOf(load, reason.id, event.error?.code ?: 0, event.errorMessage ?: "playback error") }
-                    }
-                }
-                is MpvEvent.LogMessage -> onLogMessage(event)
+                setGpuVoRequirement(GpuVoPolicy.REASON_FORMAT_REJECTED, false)
+                setGpuVoRequirement(GpuVoPolicy.REASON_SW_DECODE, false)
+                setGpuVoRequirement(GpuVoPolicy.REASON_HDR_ASPECTS, false)
+            }
+        }
+
+        private fun onFileLoaded(load: Long?) {
+            var opened: Long? = null
+            publish { if (fileLoadedOf(load)) opened = load }
+            opened?.let { id -> event("file opened") { it.onFileOpened(id) } }
+            submit("decode stall watch") { watchDecodeStall() }
+        }
+
+        private fun onPlaybackRestart(load: Long?) {
+            var first = false
+            publish { first = playbackRestartOf(load) }
+            if (first) event("playing") { it.onPlaying() }
+        }
+
+        private fun onEndFile(event: MpvEvent.EndFile, load: Long?) {
+            decoderHolds.onFileEnded(load, redirect = event.reason == EndFileReason.Redirect)
+            submit("decode stall watch end") { stopDecodeStallWatch() }
+            // mpv-android names every reason client.h has; one it doesn't name is an mpv newer than it.
+            val reason = event.reason
+            if (reason == null) {
+                log.w(TAG) { "end-file with a reason mpv-android doesn't name: $event" }
+            } else {
+                publish { endFileOf(load, reason.id, event.error?.code ?: 0, event.errorMessage ?: "playback error") }
             }
         }
 
@@ -2142,7 +2155,10 @@ public class MpvPlayerEngine(
          * while the display switches (the hold is taken first, so an arm never outlives its file whatever the routing
          * does).
          */
-        override fun onHook(player: MpvPlayer, name: String, id: Long) {
+        override fun onHook(player: MpvPlayer, name: String, id: Long) = loadEntries.deliverInOrder { hook(player, name, id) }
+
+        private fun hook(player: MpvPlayer, name: String, id: Long) {
+            // The start-file before it was delivered, with its entry's load known.
             val load = if (name == "on_preloaded") loadEntries.loadOf(startedEntry) else null
             val queued = submit("hook $name") {
                 val hold = if (name == "on_preloaded") decoderHolds.take(load) else null
