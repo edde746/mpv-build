@@ -21,9 +21,14 @@ import kotlin.test.assertFails
 
 class FetchVerifiedTest {
     private val body = Random(7).nextBytes(8 shl 20)
-    private val sha256 = MessageDigest.getInstance("SHA-256").digest(body).joinToString("") { "%02x".format(it) }
+    private val sha256 = sha256(body)
     private val cache = Files.createTempDirectory("mpv-artifacts-test").toFile()
-    private val target = File(cache, "libmpv-test.tar.gz")
+    private val name = "libmpv-test.tar.gz"
+    private val target = File(cache, "$sha256/$name")
+
+    /** Another build's bytes under the same file name. */
+    private val other = Random(8).nextBytes(1 shl 20)
+    private val otherSha256 = sha256(other)
     private val logger = Logging.getLogger(FetchVerifiedTest::class.java)
     private val requests = AtomicInteger()
 
@@ -34,6 +39,10 @@ class FetchVerifiedTest {
 
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         executor = Executors.newCachedThreadPool()
+        createContext("/other") { exchange ->
+            exchange.sendResponseHeaders(200, other.size.toLong())
+            exchange.responseBody.use { it.write(other) }
+        }
         createContext("/asset") { exchange ->
             val n = requests.incrementAndGet()
             exchange.sendResponseHeaders(200, body.size.toLong())
@@ -70,34 +79,44 @@ class FetchVerifiedTest {
         cache.deleteRecursively()
     }
 
-    private fun cached(): List<String> = cache.list()!!.sorted()
+    private fun sha256(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    private fun fetch(from: String = url, sha: String = sha256, idleTimeout: Duration = Duration.ofMinutes(1)) =
+        fetchVerified(from, sha, cache, name, logger, idleTimeout)
+
+    /** The cache's files, by their path in it. */
+    private fun cached(): List<String> =
+        cache.walk().filter { it.isFile }.map { it.relativeTo(cache).invariantSeparatorsPath }.sorted().toList()
+
+    private val targetPath get() = target.relativeTo(cache).invariantSeparatorsPath
 
     @Test
     fun twoConcurrentDownloadsOfOneAssetBothSucceedAndLeaveOneFile() {
         overlap = true
         val pool = Executors.newFixedThreadPool(2)
-        val fetches = List(2) { pool.submit<File> { fetchVerified(url, sha256, target, logger) } }
+        val fetches = List(2) { pool.submit<File> { fetch() } }
         val results = fetches.map { it.get(60, TimeUnit.SECONDS) }
         pool.shutdown()
         assertEquals(listOf(target, target), results)
         assertEquals(2, requests.get())
-        assertEquals(listOf(target.name), cached())
+        assertEquals(listOf(targetPath), cached())
         assertContentEquals(body, target.readBytes())
     }
 
     @Test
     fun aCorruptCachedAssetIsReplacedAndAValidOneReused() {
+        target.parentFile.mkdirs()
         target.writeText("truncated")
-        fetchVerified(url, sha256, target, logger)
+        fetch()
         assertContentEquals(body, target.readBytes())
-        fetchVerified(url, sha256, target, logger)
+        fetch()
         assertEquals(1, requests.get())
-        assertEquals(listOf(target.name), cached())
+        assertEquals(listOf(targetPath), cached())
     }
 
     @Test
     fun aDownloadWithTheWrongChecksumFailsAndLeavesNothing() {
-        assertFails { fetchVerified(url, "0".repeat(64), target, logger) }
+        assertFails { fetch(sha = "0".repeat(64)) }
         assertEquals(emptyList(), cached())
     }
 
@@ -105,17 +124,36 @@ class FetchVerifiedTest {
     fun aDownloadThatStallsFailsAndLeavesNothing() {
         val stalled = url.replace("/asset", "/stall")
         assertTimeoutPreemptively(Duration.ofSeconds(20)) {
-            assertFails { fetchVerified(stalled, sha256, target, logger, idleTimeout = Duration.ofSeconds(1)) }
+            assertFails { fetch(from = stalled, idleTimeout = Duration.ofSeconds(1)) }
         }
         assertEquals(emptyList(), cached())
     }
 
     @Test
     fun aKilledBuildsTempFileGoesADayOnAndALiveOneStays() {
-        val killed = File(cache, "libmpv-other.tar.gz.123.part").apply { writeText("x") }
+        val killed = File(cache, "$otherSha256/$name.123.part").apply { parentFile.mkdirs(); writeText("x") }
         killed.setLastModified(System.currentTimeMillis() - TimeUnit.HOURS.toMillis(25))
-        val live = File(cache, "libmpv-other.tar.gz.456.part").apply { writeText("x") }
-        fetchVerified(url, sha256, target, logger)
-        assertEquals(listOf(live.name, target.name), cached())
+        val live = File(cache, "$otherSha256/$name.456.part").apply { writeText("x") }
+        fetch()
+        assertEquals(listOf(targetPath, live.relativeTo(cache).invariantSeparatorsPath).sorted(), cached())
+    }
+
+    /**
+     * Two builds pinning different bytes under one file name, fetching at once: each gets a file that holds its own
+     * bytes and still does once the other is done, so what one verified is what it extracts.
+     */
+    @Test
+    fun twoPinsOfOneFileNameKeepTheirOwnBytes() {
+        val pool = Executors.newFixedThreadPool(2)
+        val mine = pool.submit<File> { fetch() }
+        val theirs = pool.submit<File> { fetch(from = url.replace("/asset", "/other"), sha = otherSha256) }
+        val (a, b) = listOf(mine, theirs).map { it.get(60, TimeUnit.SECONDS) }
+        pool.shutdown()
+        assertContentEquals(body, a.readBytes())
+        assertContentEquals(other, b.readBytes())
+        // Fetching again reuses each, untouched by the other.
+        assertEquals(a, fetch())
+        assertContentEquals(body, a.readBytes())
+        assertEquals(1, requests.get())
     }
 }

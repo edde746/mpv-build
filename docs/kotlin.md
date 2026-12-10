@@ -332,7 +332,8 @@ mpvArtifacts {
 
 It registers `fetchMpv<Variant>` per variant of the group (`fetchMpvX8664`,
 `fetchMpvAarch64`) and `fetchMpv` for all of them. Downloads are cached in the
-Gradle user home's `caches/mpv-artifacts/`. `.tar.zst` assets (the `linux`
+Gradle user home's `caches/mpv-artifacts/<sha256>/`, so two builds that pin
+different bytes under one file name never share a file. `.tar.zst` assets (the `linux`
 group's) are extracted by the system `tar`, which must read zstd: macOS's
 bsdtar does, GNU tar does with `zstd` installed. `.zip` assets (the
 `windows` group's) need nothing.

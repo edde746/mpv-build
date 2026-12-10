@@ -55,8 +55,9 @@ import javax.inject.Inject
  * ```
  * It registers `fetchMpv<Variant>` per variant in the lock (e.g. `fetchMpvX8664`) plus `fetchMpv` for all of
  * them. Each extracts into `build/mpv/<variant>/`. Downloads are verified against the lock's sha256 and cached in the
- * Gradle user home's `caches/mpv-artifacts/`, so worktrees and CI reuse them; concurrent builds may fetch the same asset
- * there ([fetchVerified]). The lock is validated while the build is configured: a missing group, an empty or malformed
+ * Gradle user home's `caches/mpv-artifacts/<sha256>/`, so worktrees and CI reuse them; concurrent builds may fetch the
+ * same asset there, and builds pinning other bytes under the same file name never share a file ([fetchVerified]). The
+ * lock is validated while the build is configured: a missing group, an empty or malformed
  * `assets`, a checksum that is not a sha256, an archive type the plugin can't extract, each fails the build naming the
  * lock's path. There is no unpinned fallback. `.tar.zst` assets (the linux group's) are extracted by the system `tar`,
  * which must read zstd (bsdtar, or GNU tar with `zstd` installed).
@@ -145,7 +146,7 @@ internal abstract class FetchMpvArtifact @Inject constructor(
 
     @get:Internal abstract val lockPath: Property<String>
 
-    /** Where downloads are kept for every build of this Gradle user home. */
+    /** Where downloads are kept for every build of this Gradle user home, by checksum ([fetchVerified]). */
     @get:Internal abstract val cacheDir: Property<File>
 
     @TaskAction
@@ -153,7 +154,8 @@ internal abstract class FetchMpvArtifact @Inject constructor(
         applePinPath.orNull?.let { path ->
             MpvLock.checkApplePin(appleCommit.get(), applePins.orNull ?: throw GradleException("Missing $path"), path, lockPath.get())
         }
-        val archive = fetchVerified(url.get(), sha256.get(), File(cacheDir.get(), assetName.get()), logger)
+        // A path of this checksum alone: what it holds can't change to other bytes while this task extracts it.
+        val archive = fetchVerified(url.get(), sha256.get(), cacheDir.get(), assetName.get(), logger)
         val out = outputDir.get().asFile
         files.delete { delete(out) }
         out.mkdirs()
@@ -178,17 +180,29 @@ internal fun archiveType(name: String): ArchiveType? = when {
 }
 
 /**
- * Returns [target] holding [url]'s bytes, whose SHA-256 is [sha256], downloading them unless [target] already does.
- * [target]'s directory is shared by concurrent builds: each download writes a temp file of its own there, verifies it
- * and moves it into place atomically. A [target] another build moved in meanwhile is kept when valid (the temp is
- * deleted) and replaced when not. Temp files of killed builds are deleted a day on. A download that sends nothing for
- * [idleTimeout] fails.
+ * Returns `<cacheDir>/<sha256>/<name>` holding [url]'s bytes, whose SHA-256 is [sha256], downloading them unless it
+ * already does. The path is keyed by the checksum, so two consumers that pin different bytes under one file name never
+ * share it, and a file there is only ever replaced by the same bytes: a caller can verify, return and extract it while
+ * other builds fetch. Each download writes a temp file of its own beside the target, verifies it and moves it into place
+ * atomically; a target another build moved in meanwhile is kept when valid (the temp is deleted) and replaced when not
+ * (damaged on disk). Temp files of killed builds are deleted a day on. A download that sends nothing for [idleTimeout]
+ * fails.
  */
-internal fun fetchVerified(url: String, sha256: String, target: File, logger: Logger, idleTimeout: Duration = Duration.ofMinutes(1)): File {
+internal fun fetchVerified(
+    url: String,
+    sha256: String,
+    cacheDir: File,
+    name: String,
+    logger: Logger,
+    idleTimeout: Duration = Duration.ofMinutes(1),
+): File {
+    val target = File(File(cacheDir, sha256), name)
     if (target.isFile && sha256(target) == sha256) return target
     val dir = Files.createDirectories(target.toPath().parent)
     val stale = System.currentTimeMillis() - Duration.ofDays(1).toMillis()
-    dir.toFile().listFiles { f -> f.name.endsWith(".part") && f.lastModified() < stale }?.forEach { it.delete() }
+    cacheDir.listFiles(File::isDirectory)?.forEach { checksumDir ->
+        checksumDir.listFiles { f -> f.name.endsWith(".part") && f.lastModified() < stale }?.forEach { it.delete() }
+    }
     val tmp = Files.createTempFile(dir, "${target.name}.", ".part")
     try {
         logger.lifecycle("Downloading $url")

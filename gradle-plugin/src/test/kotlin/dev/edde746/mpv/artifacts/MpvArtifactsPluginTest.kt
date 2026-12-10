@@ -10,6 +10,7 @@ import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.Collections
+import java.util.concurrent.Executors
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.test.AfterTest
@@ -23,13 +24,19 @@ class MpvArtifactsPluginTest {
     private val dir = Files.createTempDirectory("mpv-artifacts-plugin").toFile()
     private val home = Files.createTempDirectory("mpv-artifacts-home").toFile()
     private val zips = mapOf("a.zip" to zip("lib-a.txt"), "b.zip" to zip("lib-b.txt"))
+
+    /** One file name, other bytes in each of two releases. */
+    private val releases = mapOf("/one/lib.zip" to zip("from-one.txt"), "/two/lib.zip" to zip("from-two.txt"))
     private val requests = Collections.synchronizedList(mutableListOf<String>())
 
-    // Serves every zip under any release path (`/<release>/<name>`, or `/<name>`) and records what was asked for.
+    // Serves every zip under any release path (`/<release>/<name>`, or `/<name>`), and [releases] at their own paths, and
+    // records what was asked for.
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+        executor = Executors.newCachedThreadPool()
         createContext("/") { exchange ->
-            requests += exchange.requestURI.path
-            val body = zips.getValue(exchange.requestURI.path.substringAfterLast('/'))
+            val path = exchange.requestURI.path
+            requests += path
+            val body = releases[path] ?: zips.getValue(path.substringAfterLast('/'))
             exchange.sendResponseHeaders(200, body.size.toLong())
             exchange.responseBody.use { it.write(body) }
         }
@@ -206,6 +213,33 @@ class MpvArtifactsPluginTest {
         )
         assertEquals(listOf("lib-a.txt"), File(dir, "build/mpv/x86_64").list()?.sorted())
         assertEquals(listOf("lib-b.txt"), File(dir, "build/mpv/aarch64").list()?.sorted())
+    }
+
+    /**
+     * Two projects whose locks pin the same file name with different bytes, fetched at once in one Gradle user home
+     * (one download cache): each extracts its own release's bytes.
+     */
+    @Test
+    fun twoLocksPinningOneFileNameDifferentlyEachExtractTheirOwn() {
+        val base = "http://127.0.0.1:${server.address.port}"
+        File(dir, "settings.gradle").writeText("include 'one', 'two'\n")
+        for (project in listOf("one", "two")) {
+            val projectDir = File(dir, project).apply { mkdirs() }
+            File(projectDir, "build.gradle").writeText(
+                "plugins { id 'dev.edde746.mpv-artifacts' }\nmpvArtifacts.group.set('windows')\n" +
+                    "mpvArtifacts.lockFile.set(file('mpv-build.lock.json'))\n",
+            )
+            File(projectDir, "mpv-build.lock.json").writeText(
+                """{"formatVersion": 2, "artifacts": {"windows": {"assetBase": "$base/$project", "assets": {""" +
+                    """"x86_64": {"asset": "lib.zip", "checksum": "${sha256(releases.getValue("/$project/lib.zip"))}"}}}}}""",
+            )
+        }
+
+        gradle(":one:fetchMpvX8664", ":two:fetchMpvX8664", "--parallel")
+
+        assertEquals(listOf("/one/lib.zip", "/two/lib.zip"), requests.sorted())
+        assertEquals(listOf("from-one.txt"), File(dir, "one/build/mpv/x86_64").list()?.sorted())
+        assertEquals(listOf("from-two.txt"), File(dir, "two/build/mpv/x86_64").list()?.sorted())
     }
 
     private companion object {
