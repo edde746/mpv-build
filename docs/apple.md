@@ -41,6 +41,13 @@ what to set, observe and show, and builds on these pieces.
   and `shutdown`) go to `onEvent` until the handle ends; `setLogLevel(_:)`
   changes the log level the start set. `MpvEvent` gains cases as the core
   reports more of libmpv's events: a switch over it keeps a `default`.
+- **Playlist entries.** `loadfile(_:completion:)` runs mpv's `loadfile` and
+  answers with the playlist entry it made, before that file's `startFile`.
+  `startFile(playlistEntryId:)` and `MpvEndFile.playlistEntryId` name the
+  entry each file event is about, so a player tells a replaced file's late
+  events from the next load's (the Kotlin core's `MpvLoadEntries.loadOf`
+  maps an entry to its load). `fileLoaded` and `playbackRestart` carry no
+  entry: they belong to the file of the last `startFile`.
 - **Threading.** The core is confined to its own serial `queue`: every call
   is made there, which every build checks (a call from elsewhere traps), and
   every event and completion runs there. vo_avfoundation `dispatch_sync`s

@@ -7,11 +7,16 @@ public enum MpvEvent: Sendable {
     /// An observed property changed (`MpvConfiguration.observedProperties`).
     case propertyChanged(name: String, value: MpvValue)
     /// A file starts loading (MPV_EVENT_START_FILE): a `loadfile`, or the next entry of mpv's playlist.
-    case startFile
-    /// The file is open and its tracks are known (MPV_EVENT_FILE_LOADED).
+    /// `playlistEntryId`: its playlist entry, the id `MpvCore.loadfile` answered for it, or one above that for a later
+    /// entry of the playlist that load opened.
+    case startFile(playlistEntryId: Int64)
+    /// The file is open and its tracks are known (MPV_EVENT_FILE_LOADED). It belongs to the file of the last
+    /// `.startFile`: mpv reports no entry with it.
     case fileLoaded
-    /// A frame is up after a load or a seek (MPV_EVENT_PLAYBACK_RESTART).
+    /// A frame is up after a load or a seek (MPV_EVENT_PLAYBACK_RESTART). It belongs to the file of the last
+    /// `.startFile`: mpv reports no entry with it.
     case playbackRestart
+    /// A file ended (MPV_EVENT_END_FILE); `MpvEndFile.playlistEntryId` says which.
     case endFile(MpvEndFile)
     /// A line of mpv's log, at or above `MpvConfiguration.logLevel`.
     case logMessage(MpvLogMessage)
@@ -46,18 +51,22 @@ public struct MpvEndFile: Equatable, Sendable {
     public let error: Int32
     /// mpv's text for `error` (`MpvError.message`).
     public let errorMessage: String
+    /// The playlist entry that ended, as `MpvEvent.startFile` named it.
+    public let playlistEntryId: Int64
 
-    public init(reason: Reason, error: Int32, errorMessage: String) {
+    public init(reason: Reason, error: Int32, errorMessage: String, playlistEntryId: Int64) {
         self.reason = reason
         self.error = error
         self.errorMessage = errorMessage
+        self.playlistEntryId = playlistEntryId
     }
 
     init(_ event: mpv_event_end_file) {
         self.init(
             reason: Reason(rawValue: Int32(event.reason.rawValue)),
             error: event.error,
-            errorMessage: MpvError.message(event.error)
+            errorMessage: MpvError.message(event.error),
+            playlistEntryId: event.playlist_entry_id
         )
     }
 }

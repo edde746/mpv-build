@@ -165,6 +165,80 @@ final class MpvCoreTests: XCTestCase {
         wait(for: [drained], timeout: 10)
     }
 
+    // MARK: Playlist entries
+
+    func testALoadsEntryIsItsFilesStartAndEnd() throws {
+        try start()
+        let ended = expectation(description: "end-file")
+        var log: [String] = []
+        onEvent = { event in
+            switch event {
+            case let .startFile(entry): log.append("start \(entry)")
+            case let .endFile(end):
+                log.append("end \(end.playlistEntryId)")
+                ended.fulfill()
+            default: break
+            }
+        }
+        core.queue.async { [core] in
+            core!.loadfile(["/no/such/file.mkv"]) { result in
+                log.append((try? result.get()).map { "loaded \($0)" } ?? "\(result)")
+            }
+        }
+        wait(for: [ended], timeout: 10)
+        flush()
+        guard log.count == 3, let entry = log.first?.split(separator: " ").last else { return XCTFail("\(log)") }
+        // The answer comes before the file's own start.
+        XCTAssertEqual(log, ["loaded \(entry)", "start \(entry)", "end \(entry)"])
+    }
+
+    func testTwoQuickLoadsHaveTheirOwnEntriesInOrder() throws {
+        try start()
+        let lastEnded = expectation(description: "the second load's end-file")
+        var entries: [Int64] = []
+        var starts: [Int64] = []
+        var ends: [Int64] = []
+        onEvent = { event in
+            switch event {
+            case let .startFile(entry): starts.append(entry)
+            case let .endFile(end):
+                ends.append(end.playlistEntryId)
+                if entries.count == 2, end.playlistEntryId == entries[1] { lastEnded.fulfill() }
+            default: break
+            }
+        }
+        core.queue.async { [core] in
+            for file in ["/no/such/first.mkv", "/no/such/second.mkv"] {
+                core!.loadfile([file, "replace"]) { result in
+                    guard case let .success(entry) = result else { return XCTFail("\(result)") }
+                    entries.append(entry)
+                }
+            }
+        }
+        wait(for: [lastEnded], timeout: 10)
+        flush()
+        XCTAssertEqual(entries.count, 2)
+        XCTAssertLessThan(entries[0], entries[1])
+        XCTAssertEqual(starts.last, entries[1])
+        // Each file event names one of the two loads, the replaced one's only before the second's.
+        XCTAssertTrue(Set(starts + ends).isSubset(of: Set(entries)), "starts \(starts), ends \(ends), entries \(entries)")
+        XCTAssertEqual(starts, starts.sorted())
+    }
+
+    func testARefusedLoadfileFailsWithoutItsUrl() throws {
+        try start()
+        let failed = expectation(description: "refused")
+        core.queue.async { [core] in
+            core!.loadfile(["https://media.example/a.mkv?token=s3cr3t", "no-such-flag"]) { result in
+                guard case let .failure(error) = result else { return XCTFail("\(result)") }
+                XCTAssertTrue(error.description.hasPrefix("loadfile failed: "), error.description)
+                XCTAssertFalse(error.description.contains("s3cr3t"))
+                failed.fulfill()
+            }
+        }
+        wait(for: [failed], timeout: 10)
+    }
+
     func testTheLogLevelChangesWhileRunning() throws {
         try start()
         let verbose = expectation(description: "a verbose line")

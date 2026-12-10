@@ -58,10 +58,13 @@ public final class MpvCore: @unchecked Sendable {
         case reply(String, ((MpvError?) -> Void)?)
         /// A property read.
         case read(String, (Result<MpvValue, MpvError>) -> Void)
+        /// A `loadfile`, whose answer is its playlist entry's id.
+        case load((Result<Int64, MpvError>) -> Void)
 
         var description: String {
             switch self {
             case let .reply(description, _), let .read(description, _): description
+            case .load: "loadfile"
             }
         }
 
@@ -77,6 +80,13 @@ public final class MpvCore: @unchecked Sendable {
                 completion(error)
             case let .read(_, completion):
                 completion(result)
+            case let .load(completion):
+                completion(result.flatMap { value in
+                    guard let entry = value.int64 else {
+                        return .failure(MpvError(code: MPV_ERROR_GENERIC.rawValue, description: "loadfile failed: mpv returned no playlist entry"))
+                    }
+                    return .success(entry)
+                })
             }
             return nil
         }
@@ -223,13 +233,24 @@ public final class MpvCore: @unchecked Sendable {
 
     /// Runs mpv's command `args` (`mpv_command_async`).
     public func command(_ args: [String], completion: ((MpvError?) -> Void)? = nil) {
-        send(.reply(args.first ?? "command", completion)) { handle, id in
-            let cStrings = args.map { strdup($0) }
-            defer { cStrings.forEach { free($0) } }
-            var argv: [UnsafePointer<CChar>?] = cStrings.map { UnsafePointer($0) }
-            argv.append(nil)
-            return mpv_command_async(handle, id, &argv)
-        }
+        send(.reply(args.first ?? "command", completion)) { handle, id in Self.commandAsync(handle, id, args) }
+    }
+
+    /// Runs mpv's `loadfile` with `arguments` (its URL, then the flags, index and options it takes), and answers with
+    /// the id of the playlist entry it made (`playlist_entry_id`): the id the file's `MpvEvent.startFile` and
+    /// `MpvEndFile.playlistEntryId` carry, and those of later entries of a playlist it opens are above it. mpv answers
+    /// before the file starts, so the completion runs before that file's `.startFile`. A failure names the command,
+    /// never the URL.
+    public func loadfile(_ arguments: [String], completion: @escaping (Result<Int64, MpvError>) -> Void) {
+        send(.load(completion)) { handle, id in Self.commandAsync(handle, id, ["loadfile"] + arguments) }
+    }
+
+    private static func commandAsync(_ handle: OpaquePointer, _ id: UInt64, _ args: [String]) -> CInt {
+        let cStrings = args.map { strdup($0) }
+        defer { cStrings.forEach { free($0) } }
+        var argv: [UnsafePointer<CChar>?] = cStrings.map { UnsafePointer($0) }
+        argv.append(nil)
+        return mpv_command_async(handle, id, &argv)
     }
 
     /// Sets the property `name` to `value` (`mpv_set_property_async`, as a string). A failure names the property
@@ -304,13 +325,17 @@ public final class MpvCore: @unchecked Sendable {
             guard let data = event.data else { return }
             let property = data.assumingMemoryBound(to: mpv_event_property.self).pointee
             session.onEvent(.propertyChanged(name: String(cString: property.name), value: MpvValue(property)))
-        case MPV_EVENT_COMMAND_REPLY, MPV_EVENT_SET_PROPERTY_REPLY:
+        case MPV_EVENT_COMMAND_REPLY:
+            let entry = event.data.flatMap { Self.playlistEntryId($0.assumingMemoryBound(to: mpv_event_command.self).pointee.result) }
+            complete(event.reply_userdata, event.error, value: entry.map { .int64($0) })
+        case MPV_EVENT_SET_PROPERTY_REPLY:
             complete(event.reply_userdata, event.error, value: nil)
         case MPV_EVENT_GET_PROPERTY_REPLY:
             let value = event.data.map { MpvValue($0.assumingMemoryBound(to: mpv_event_property.self).pointee) }
             complete(event.reply_userdata, event.error, value: value)
         case MPV_EVENT_START_FILE:
-            session.onEvent(.startFile)
+            guard let data = event.data else { return }
+            session.onEvent(.startFile(playlistEntryId: data.assumingMemoryBound(to: mpv_event_start_file.self).pointee.playlist_entry_id))
         case MPV_EVENT_FILE_LOADED:
             session.onEvent(.fileLoaded)
         case MPV_EVENT_PLAYBACK_RESTART:
@@ -328,6 +353,17 @@ public final class MpvCore: @unchecked Sendable {
         default:
             break
         }
+    }
+
+    /// `playlist_entry_id` of a command's result (`loadfile`'s map); nil for any other result.
+    private static func playlistEntryId(_ result: mpv_node) -> Int64? {
+        guard result.format == MPV_FORMAT_NODE_MAP, let list = result.u.list?.pointee else { return nil }
+        for index in 0..<Int(list.num) {
+            guard let key = list.keys?[index], String(cString: key) == "playlist_entry_id" else { continue }
+            let value = list.values[index]
+            return value.format == MPV_FORMAT_INT64 ? value.u.int64 : nil
+        }
+        return nil
     }
 
     // MARK: Checks
