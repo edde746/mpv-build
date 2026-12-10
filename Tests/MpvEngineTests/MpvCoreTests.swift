@@ -313,6 +313,45 @@ final class MpvCoreTests: XCTestCase {
         guard case .shutdown = events.last else { return XCTFail("after shutdown: \(events.suffix(3))") }
     }
 
+    /// A request still in flight at mpv's shutdown is cancelled after the start's `.shutdown`: its completion may start
+    /// the core again, and nothing of the old start reaches it.
+    ///
+    /// mpv answers requests until its clients go, and reports its shutdown only once it has answered every one: each
+    /// completion here asks again, until a request is still in flight when the drain takes the shutdown.
+    func testARestartFromAShutdownsCancellationGetsNoOldEvent() throws {
+        let restartedOnce = expectation(description: "restarted")
+        var restarted = false
+        var oldAfterRestart: [String] = []
+        var oldShutdowns = 0
+        let configuration = try configuration()
+        func ask() {
+            core.getProperty("mpv-version", format: .string) { [self] result in
+                guard case let .failure(error) = result else { return ask() }
+                XCTAssertEqual(error.description, "get mpv-version failed: the core ended before mpv answered")
+                XCTAssertEqual(oldShutdowns, 1, "the old start had its last event first")
+                do {
+                    try core.start(configuration, onEvent: record)
+                } catch {
+                    XCTFail("restart: \(error)")
+                }
+                restarted = true
+                restartedOnce.fulfill()
+            }
+        }
+        try core.queue.sync {
+            try core.start(configuration) { event in
+                if restarted { oldAfterRestart.append("\(event)") }
+                if case .shutdown = event { oldShutdowns += 1 }
+            }
+            core.command(["quit"]) { _ in ask() }
+        }
+        wait(for: [restartedOnce], timeout: 10)
+        flush()
+        XCTAssertEqual(oldAfterRestart, [])
+        XCTAssertTrue(core.queue.sync { core.isRunning })
+        XCTAssertFalse(events.contains { if case .shutdown = $0 { true } else { false } })
+    }
+
     func testACallbackThatDestroysEndsTheBatch() throws {
         try start()
         let destroyed = expectation(description: "destroyed")

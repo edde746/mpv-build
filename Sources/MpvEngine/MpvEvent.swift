@@ -21,7 +21,8 @@ public enum MpvEvent: Sendable {
     /// caller can act on it once (publish its state, apply what the batch decided).
     case drained
     /// mpv shut down by itself (MPV_EVENT_SHUTDOWN, after a `quit` command): the core ended its handle, as `destroy`
-    /// does, and the requests in flight have completed. The last event of the start.
+    /// does. The last event of the start: the requests in flight complete after it, so one whose completion starts the
+    /// core again does so once the old start has had its last event.
     case shutdown
 }
 

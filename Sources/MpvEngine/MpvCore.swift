@@ -162,19 +162,33 @@ public final class MpvCore: @unchecked Sendable {
     /// Ends the handle, then completes the requests in flight with `MPV_ERROR_UNINITIALIZED`. No event follows, and a
     /// completion may start the core again. Nothing happens when it isn't running.
     public func destroy() {
+        end(lastEvent: nil)
+    }
+
+    /// Ends the handle, hands the start `lastEvent`, then completes the requests in flight: a completion that starts
+    /// the core again comes after the old start's last event, and nothing of the old start reaches the new one.
+    private func end(lastEvent: MpvEvent?) {
         onQueue()
         guard let session else { return }
         self.session = nil
         let unanswered = pending
         pending = [:]
-        Self.end(session, cancelling: unanswered, redact: redact)
+        Self.end(session, cancelling: unanswered, redact: redact) {
+            if let lastEvent { session.onEvent(lastEvent) }
+        }
     }
 
-    private static func end(_ session: Session, cancelling requests: [UInt64: Request], redact: (String) -> String) {
+    private static func end(
+        _ session: Session,
+        cancelling requests: [UInt64: Request],
+        redact: (String) -> String,
+        ended: () -> Void = {}
+    ) {
         // After this returns no wakeup callback is running or can start (libmpv takes the same lock).
         mpv_set_wakeup_callback(session.handle, nil, nil)
         mpv_terminate_destroy(session.handle)
         session.wakeup.release()
+        ended()
         for id in requests.keys.sorted() {
             let request = requests[id]!
             // Nobody hears of a failure without a completion: the handle that would report it is gone.
@@ -303,9 +317,8 @@ public final class MpvCore: @unchecked Sendable {
             let message = data.assumingMemoryBound(to: mpv_event_log_message.self).pointee
             session.onEvent(.logMessage(MpvLogMessage(message, redact: redact)))
         case MPV_EVENT_SHUTDOWN:
-            // mpv asks its clients to destroy their handle now; the requests in flight complete first.
-            destroy()
-            session.onEvent(.shutdown)
+            // mpv asks its clients to destroy their handle now.
+            end(lastEvent: .shutdown)
         default:
             break
         }
