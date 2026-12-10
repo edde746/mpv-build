@@ -141,6 +141,39 @@ class MpvUserConfigTest {
         assertEquals(3, warnings.size, "$warnings")
     }
 
+    /**
+     * A reserved name goes in every form mpv takes it: its `no-` flag and each list action, in a profile's section as
+     * in the default one. An option of its own whose name starts with it (`vo-mmcss-profile`) isn't it.
+     */
+    @Test
+    fun aReservedNameGoesInEveryFormMpvTakesIt() {
+        val forms = listOf(
+            "vo=gpu", "no-vo", "--vo-add=gpu", "vo-append=gpu", "vo-pre=gpu", "vo-set=gpu", "vo-clr", "vo-del=0",
+            "vo-remove=gpu", "vo-toggle=gpu", "vo-help",
+        )
+        val text = (forms + listOf("vo-mmcss-profile=Playback", "[big-screen]", "vo=gpu-next")).joinToString("\n")
+        val config = of(text, mapOf("vo" to "the host's"))
+        assertEquals(List(forms.size) { "" }.joinToString("\n") + "\nvo-mmcss-profile=Playback\n[big-screen]\n", config.mpvText())
+        assertEquals(forms.size + 1, warnings.size, "$warnings")
+        assertEquals(setOf("vo-mmcss-profile"), config.keys)
+    }
+
+    /**
+     * While a name is reserved, nothing sets it past its lines: an `include` of another file is left out, and so is a
+     * `profile` line (any of its list forms) naming one of mpv's built-in profiles that sets it, in any section. A
+     * profile that doesn't set it, or the config's own, still applies.
+     */
+    @Test
+    fun anIncludeOrABuiltInProfileThatSetsAReservedNameIsLeftOut() {
+        val text = "include=~~/extra.conf\nprofile=encoding\nprofile-add=fast\nprofile=high-quality\n[mine]\nprofile-append=box,encoding\n" +
+            "[default]\nprofile=mine"
+        val config = of(text, mapOf("vo" to "the host's"))
+        assertEquals("\n\nprofile-add=fast\nprofile=high-quality\n[mine]\n\n[default]\nprofile=mine", config.mpvText())
+        assertEquals(3, warnings.size, "$warnings")
+        assertTrue(warnings[1].endsWith("mpv's built-in profile encoding sets vo: the host's"), "$warnings")
+        assertEquals(text, of(text).mpvText(), "with nothing reserved, every line reaches mpv")
+    }
+
     /** Every repeated list line reaches mpv, which appends each: `glsl-shader`, mpv's command-line form, among them. */
     @Test
     fun repeatedShaderLinesAllReachMpv() {

@@ -9,7 +9,10 @@ package dev.edde746.mpv.engine
  *
  * Some names stay with the engine or the app ([of]'s `reserved`, [reserving]): their lines are left out of what mpv
  * reads, each with a warning naming why (a video host that renders through `vo=libmpv` keeps `vo`, `gpu-context` and
- * `gpu-api`: a windowed vo would open a window of its own).
+ * `gpu-api`: a windowed vo would open a window of its own). A reserved name goes in every form mpv takes it: its `no-`
+ * flag, its list actions (`vo-add`, `vo-pre`, `vo-clr`, …), and in a profile's section as in the default one. While a
+ * name is reserved, so is what would set it past these lines: an `include` of another file, and a `profile` line
+ * naming one of mpv's built-in profiles that sets it (`profile=encoding` sets `vo`).
  */
 public class MpvUserConfig private constructor(
     /**
@@ -83,7 +86,7 @@ public class MpvUserConfig private constructor(
                         raw
                     }
                     is ConfigLine.Option -> {
-                        val reason = reserved[line.name] ?: reserved[line.name.removePrefix(NO)]
+                        val reason = if (reserved.isEmpty()) null else reservation(line, reserved)
                         if (reason != null) {
                             log.w(TAG) { "mpv.conf line ${raw.trim()} skipped: $reason" }
                             // Blank, so mpv's messages keep naming the config's own line numbers.
@@ -106,6 +109,74 @@ public class MpvUserConfig private constructor(
                 )
             }
             return MpvUserConfig(options, values, mpvText)
+        }
+
+        /** Why [line] is left out of what mpv reads under [reserved]; null when it isn't. */
+        private fun reservation(line: ConfigLine.Option, reserved: Map<String, String>): String? {
+            reservedForm(line.name, reserved)?.let { return it }
+            return when (actionBase(line.name)) {
+                "include" -> "an included file could set the reserved options ${reserved.keys}"
+                "profile" -> {
+                    val profiles = line.value?.split(',')?.map { it.trim() }
+                        ?: return "mpv applies profiles this reading can't tell, which could set the reserved options ${reserved.keys}"
+                    profiles.firstNotNullOfOrNull { profile ->
+                        BUILTIN_PROFILES[profile]?.firstNotNullOfOrNull { option ->
+                            reservedForm(option, reserved)?.let { "mpv's built-in profile $profile sets $option: $it" }
+                        }
+                    }
+                }
+                else -> null
+            }
+        }
+
+        /** The reason [reserved] gives for [name], its `no-` flag form or one of its list actions (`vo-add`). */
+        private fun reservedForm(name: String, reserved: Map<String, String>): String? =
+            reserved[name] ?: reserved[name.removePrefix(NO)] ?: reserved[actionBase(name)]
+
+        /**
+         * The option [name] acts on: without its list action (`vo-add` acts on `vo`), as mpv's
+         * `m_config_mogrify_cli_opt` reads a name no option has. A name that is an option of its own and ends like an
+         * action (none of the names engines reserve) would be taken for the action too, which only reserves more.
+         */
+        private fun actionBase(name: String): String =
+            ACTIONS.firstOrNull { name.endsWith("-$it") && name.length > it.length + 1 }?.let { name.dropLast(it.length + 1) } ?: name
+
+        /** The list actions mpv takes as an option name's suffix (`m_option.c`'s option types' `actions`). */
+        private val ACTIONS = listOf("add", "append", "clr", "del", "pre", "set", "toggle", "remove", "help")
+
+        /**
+         * The options mpv's built-in profiles set (`etc/builtin.conf` at the pinned mpv revisions, the Linux one's
+         * additions included), a profile they apply followed: what `profile=<name>` sets.
+         */
+        private val BUILTIN_PROFILES: Map<String, List<String>> = run {
+            val osdBox = listOf("osd-border-style", "osd-outline-size", "osd-shadow-offset", "script-opt")
+            val subBox = listOf("sub-border-style", "sub-outline-size", "sub-shadow-offset")
+            val highQuality = listOf("scale", "scale-antiring", "hdr-peak-percentile", "hdr-contrast-recovery")
+            mapOf(
+                "pseudo-gui" to listOf("player-operation-mode"),
+                "builtin-pseudo-gui" to listOf("terminal", "force-window", "idle", "screenshot-dir"),
+                "libmpv" to listOf(
+                    "config", "idle", "terminal", "input-terminal", "osc", "input-default-bindings", "input-vo-keyboard",
+                    "input-media-keys", "media-controls", "script-opt",
+                ),
+                "encoding" to listOf(
+                    "vo", "ao", "keep-open", "force-window", "gapless-audio", "resume-playback", "load-scripts", "osc", "framedrop",
+                ),
+                "fast" to listOf(
+                    "scale", "dscale", "dither", "correct-downscaling", "linear-downscaling", "sigmoid-upscaling",
+                    "hdr-compute-peak", "allow-delayed-peak-detect",
+                ),
+                "high-quality" to highQuality,
+                "gpu-hq" to highQuality,
+                "low-latency" to listOf(
+                    "audio-buffer", "vd-lavc-threads", "cache-pause", "demuxer-lavf-o-add", "demuxer-lavf-probe-info",
+                    "demuxer-lavf-analyzeduration", "video-sync", "interpolation", "video-latency-hacks", "stream-buffer-size",
+                ),
+                "sw-fast" to listOf("sws-scaler", "sws-fast", "zimg-scaler", "zimg-dither"),
+                "osd-box" to osdBox,
+                "sub-box" to subBox,
+                "box" to osdBox + subBox,
+            )
         }
 
         /** One line of the config as mpv's parser reads it (its `m_config_parse`). */
