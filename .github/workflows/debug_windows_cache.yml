@@ -49,3 +49,20 @@ jobs:
           done
           echo "===== matching non-log files ====="
           find build/windows -path "*${{ inputs.pattern }}*" ! -name '*.log' -maxdepth 6 | head -40
+
+      # What the restored tree built: every git package's recorded remote and
+      # ref (its gitinfo.txt) beside the commit its source sits at, and the
+      # rust toolchain. platforms/windows/packages.json pins come from here.
+      - name: Print the source revisions
+        run: |
+          printf 'REV\tpackage\tcommit\trecorded\n'
+          find build/windows/${{ inputs.arch }} -name '*-gitinfo.txt' -path '*-stamp/*' | sort | while read -r info; do
+            pkg="$(basename "$info" -gitinfo.txt)"
+            src="$(sed -n 's/^source_dir=//p' "$info")"
+            head="$(git -C "$src" rev-parse HEAD 2> /dev/null || echo none)"
+            recorded="$(grep -E '^(repository|remote|tag)=' "$info" | paste -sd ' ')"
+            printf 'REV\t%s\t%s\t%s\n' "$pkg" "$head" "$recorded"
+          done
+          find build/windows/rustup -path '*/toolchains/*/bin/rustc' | while read -r rustc; do
+            printf 'RUST\t%s\t%s\n' "$rustc" "$("$rustc" --version)"
+          done
