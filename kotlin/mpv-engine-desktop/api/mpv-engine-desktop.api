@@ -164,6 +164,7 @@ public final class dev/edde746/mpv/engine/jvm/WaylandWindow : javax/swing/JFrame
 	public fun <init> (ZLdev/edde746/mpv/engine/EngineLog;)V
 	public synthetic fun <init> (ZLdev/edde746/mpv/engine/EngineLog;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun getCompose ()Landroidx/compose/ui/awt/ComposePanel;
+	public fun hide ()V
 	public fun removeNotify ()V
 	public final fun setContent (Lkotlin/jvm/functions/Function2;)V
 	public final fun takePaintStats ()Ljava/util/Map;
