@@ -45,10 +45,11 @@ jobs:
       - name: Test windows package pinning
         run: python3 platforms/windows/test_pin_packages.py
 
-      # The linux driver has no other runner. The harness needs only bash, git
-      # and python3 (every build tool is stubbed and JOBS=1 keeps nproc out of
-      # it), and it is the only gate on the mpv/ffmpeg configure flags whose
-      # loss still compiles, links and plays -- just degraded.
+      # The linux driver has no other runner. The build plan needs only bash,
+      # git and python3 (every build tool is stubbed and JOBS=1 keeps nproc out
+      # of it), and it is the only gate on the mpv/ffmpeg configure flags whose
+      # loss still compiles, links and plays -- just degraded. The runner's cc
+      # and nm also put package.sh's C++ runtime check through a real link.
       - name: Test linux build plan
         run: bash platforms/linux/test.sh
 

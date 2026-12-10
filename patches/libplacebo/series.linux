@@ -15,3 +15,10 @@
 # rendered frame.
 0003-gpu-utils-create-the-buffer-of-pl-tex-upload-pbo-with-its-data.patch
 0004-opengl-fix-leak-of-the-format-of-wrapped-framebuffers.patch
+#
+# libmpv links the static libplacebo with the C driver, which adds no C++
+# runtime, so convert.cc's std::to_chars/std::from_chars stayed undefined in
+# libmpv.so with no DT_NEEDED on libstdc++.so.6: the first glsl-shaders parse
+# ended a process that had not loaded libstdc++ itself (issue #34). This puts
+# -lstdc++ into libplacebo.pc after -lplacebo.
+0005-meson-list-libstdc-among-the-dependencies-of-a-static-build.patch

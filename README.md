@@ -65,7 +65,8 @@ location (below) and check its sha256. The Windows zip has `libmpv-2.dll`,
 `libmpv.dll.a`, `include/mpv/*.h` and `licenses/` at its root
 ([platforms/windows/README.md](platforms/windows/README.md)). The Linux tarball
 holds `lib/`, `include/` and `licenses/`, built in the container
-`toolchain/linux.txt` pins (glibc 2.39).
+`toolchain/linux.txt` pins (glibc 2.39). Its libraries take the C++ runtime
+from the host's `libstdc++.so.6`, that of GCC 13.2 or later (`GLIBCXX_3.4.32`).
 
 **Pinning a commit.** A consumer pins one commit of this repository and reads
 that commit's `artifacts.json` for every non-SwiftPM asset. Assets are

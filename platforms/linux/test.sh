@@ -521,4 +521,31 @@ if SRCDIR="$fixed_srcdir" run_build "$manifest" >"$temporary/srcdir-taken.log" 2
 fi
 [ -f "$fixed_srcdir/keep" ] || fail "a refused SRCDIR lost its contents"
 
+# ─── The C++ runtime check ──────────────────────────────────────────────────
+# package.sh runs check-cxx-runtime.sh on every library it ships. The failure
+# it exists for is a C link of a C++ call: libmpv linked the static
+# libplacebo with the C driver, and std::from_chars stayed undefined with no
+# libstdc++ to bind it to. The same link, once without and once with
+# -lstdc++, must fail and pass the check. It needs a cc that links ELF with
+# binutils' nm, which the CI runner and the build container have.
+if [ "$(uname -s)" = Linux ] && command -v cc >/dev/null && command -v nm >/dev/null; then
+  runtime="$temporary/cxx-runtime"
+  mkdir -p "$runtime"
+  cat >"$runtime/parse.c" <<'C'
+extern void from_chars_float(void) __asm__("_ZSt10from_charsPKcS0_RfSt12chars_format");
+void parse(void) { from_chars_float(); }
+C
+  cc -shared -fPIC -o "$runtime/libunbound.so" "$runtime/parse.c"
+  cc -shared -fPIC -o "$runtime/libbound.so" "$runtime/parse.c" -lstdc++
+  if bash "$SCRIPT_DIR/check-cxx-runtime.sh" "$runtime/libunbound.so" 2>"$runtime/unbound.log"; then
+    fail "check-cxx-runtime.sh passed a std:: call no libstdc++ was linked for"
+  fi
+  grep -Fq _ZSt10from_charsPKcS0_RfSt12chars_format "$runtime/unbound.log" ||
+    fail "check-cxx-runtime.sh did not name the unbound symbol"
+  bash "$SCRIPT_DIR/check-cxx-runtime.sh" "$runtime/libbound.so" ||
+    fail "check-cxx-runtime.sh refused a std:: call bound to libstdc++"
+else
+  echo "C++ runtime check: skipped (no cc and nm linking ELF here)"
+fi
+
 echo "Linux native acquisition and build plan verification passed"

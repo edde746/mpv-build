@@ -5,6 +5,7 @@
     "platforms/linux/build.sh",
     "platforms/linux/package.sh",
     "platforms/linux/container-build.sh",
+    "platforms/linux/check-cxx-runtime.sh",
     "scripts/symbols.py",
     "scripts/licenses.py"
   ],
