@@ -248,6 +248,22 @@ invalidate_stale_pins() {
       fi
     fi
   done
+  # Every winbuild package deletes its build directory after install, so one
+  # restored under packages/ belongs to a build that stopped part-way, and its
+  # objects were compiled against the dependencies of that day. The package
+  # reruns once a dependency moves, but make does not track headers in the
+  # sysroot: 2026-12-11, ffmpeg's build dir from a run that failed on
+  # branch-head sources kept libx265.o and vf_libplacebo.o compiled against
+  # newer x265 and libplacebo headers, and linking them against the pinned
+  # libraries failed, on that run and on every tree saved after it. Rebuild
+  # such packages from scratch.
+  local d name
+  for d in "$BUILD"/packages/*-prefix/src/*-build; do
+    [[ -d "$d" ]] || continue
+    name="$(basename "$d" -build)"
+    echo "==> $name left unfinished by the restored build; purging: $name"
+    purge_component "$name"
+  done
 }
 invalidate_stale_pins
 
