@@ -1203,7 +1203,7 @@ final class dev.edde746.mpv.engine/MpvLifecycle { // dev.edde746.mpv.engine/MpvL
     final fun fileLoadedOf(kotlin/Long?): kotlin/Boolean // dev.edde746.mpv.engine/MpvLifecycle.fileLoadedOf|fileLoadedOf(kotlin.Long?){}[0]
     final fun flag(kotlin/String, kotlin/Boolean) // dev.edde746.mpv.engine/MpvLifecycle.flag|flag(kotlin.String;kotlin.Boolean){}[0]
     final fun hold(kotlin/Boolean) // dev.edde746.mpv.engine/MpvLifecycle.hold|hold(kotlin.Boolean){}[0]
-    final fun keepOutgoing() // dev.edde746.mpv.engine/MpvLifecycle.keepOutgoing|keepOutgoing(){}[0]
+    final fun keepOutgoing(): dev.edde746.mpv.engine/MpvLifecycle.KeptEvents // dev.edde746.mpv.engine/MpvLifecycle.keepOutgoing|keepOutgoing(){}[0]
     final fun load(kotlin/Long) // dev.edde746.mpv.engine/MpvLifecycle.load|load(kotlin.Long){}[0]
     final fun logLine(kotlin/String, kotlin/Boolean, kotlin/String = ..., kotlin/Boolean = ...) // dev.edde746.mpv.engine/MpvLifecycle.logLine|logLine(kotlin.String;kotlin.Boolean;kotlin.String;kotlin.Boolean){}[0]
     final fun nextLoadId(): kotlin/Long // dev.edde746.mpv.engine/MpvLifecycle.nextLoadId|nextLoadId(){}[0]
@@ -1218,6 +1218,17 @@ final class dev.edde746.mpv.engine/MpvLifecycle { // dev.edde746.mpv.engine/MpvL
     final fun stats(dev.edde746.mpv.engine/PlaybackStats?) // dev.edde746.mpv.engine/MpvLifecycle.stats|stats(dev.edde746.mpv.engine.PlaybackStats?){}[0]
     final fun text(kotlin/String, kotlin/String) // dev.edde746.mpv.engine/MpvLifecycle.text|text(kotlin.String;kotlin.String){}[0]
     final fun unavailable(kotlin/String) // dev.edde746.mpv.engine/MpvLifecycle.unavailable|unavailable(kotlin.String){}[0]
+
+    final class KeptEvents { // dev.edde746.mpv.engine/MpvLifecycle.KeptEvents|null[0]
+        final val firstFrame // dev.edde746.mpv.engine/MpvLifecycle.KeptEvents.firstFrame|{}firstFrame[0]
+            final fun <get-firstFrame>(): kotlin/Boolean // dev.edde746.mpv.engine/MpvLifecycle.KeptEvents.firstFrame.<get-firstFrame>|<get-firstFrame>(){}[0]
+        final val loadId // dev.edde746.mpv.engine/MpvLifecycle.KeptEvents.loadId|{}loadId[0]
+            final fun <get-loadId>(): kotlin/Long // dev.edde746.mpv.engine/MpvLifecycle.KeptEvents.loadId.<get-loadId>|<get-loadId>(){}[0]
+        final val opened // dev.edde746.mpv.engine/MpvLifecycle.KeptEvents.opened|{}opened[0]
+            final fun <get-opened>(): kotlin/Boolean // dev.edde746.mpv.engine/MpvLifecycle.KeptEvents.opened.<get-opened>|<get-opened>(){}[0]
+        final val started // dev.edde746.mpv.engine/MpvLifecycle.KeptEvents.started|{}started[0]
+            final fun <get-started>(): kotlin/Boolean // dev.edde746.mpv.engine/MpvLifecycle.KeptEvents.started.<get-started>|<get-started>(){}[0]
+    }
 
     final object Companion { // dev.edde746.mpv.engine/MpvLifecycle.Companion|null[0]
         final const val POSITION_STEP // dev.edde746.mpv.engine/MpvLifecycle.Companion.POSITION_STEP|{}POSITION_STEP[0]

@@ -274,6 +274,133 @@ class MpvLifecycleTest {
         assertEquals(2L, mpv.state.loadId)
     }
 
+    /**
+     * A load's file that mpv starts while a newer load is out is that file's start: once the newer load is refused,
+     * the file has started (the refusal says so, the start having answered false), and its file-loaded and first frame
+     * count.
+     */
+    @Test
+    fun aStartWhileANewerLoadIsOutCountsOnceThatLoadIsRefused() {
+        mpv.load(1)
+        mpv.load(2)
+        assertFalse(mpv.startFileOf(1), "load 2 is current")
+        assertEquals(listOf("1 started"), mpv.keepOutgoing().told())
+        assertEquals(1L, mpv.state.loadId)
+        mpv.text("track-list", TRACKS)
+        assertEquals(2, mpv.state.tracks.size, "load 1's file started")
+        assertTrue(mpv.fileLoadedOf(1))
+        assertTrue(mpv.playbackRestartOf(1), "its first frame")
+        with(mpv.state) {
+            assertTrue(loaded)
+            assertFalse(buffering)
+            assertEquals(1, playbackRestarts)
+        }
+    }
+
+    /**
+     * A load's file that starts and opens while a newer load is out has opened once that load is refused: the refusal
+     * says so once, the file-loaded having answered false.
+     */
+    @Test
+    fun aFileThatOpenedWhileANewerLoadIsOutHasOpenedOnceThatLoadIsRefused() {
+        mpv.load(1)
+        mpv.load(2)
+        assertFalse(mpv.startFileOf(1))
+        mpv.text("track-list", TRACKS)
+        mpv.double("duration", 439.968)
+        assertFalse(mpv.fileLoadedOf(1))
+        assertEquals(listOf("1 started", "1 opened"), mpv.keepOutgoing().told())
+        assertEquals(2, mpv.state.tracks.size)
+        assertEquals(439.968, mpv.state.durationSeconds)
+        assertTrue(mpv.playbackRestartOf(1), "its first frame, the one event left")
+        assertTrue(mpv.state.loaded)
+
+        // The same with its first frame up meanwhile too: it plays once the load is refused, without another event.
+        mpv.load(3)
+        mpv.load(4)
+        assertFalse(mpv.startFileOf(3))
+        assertFalse(mpv.fileLoadedOf(3))
+        assertFalse(mpv.playbackRestartOf(3))
+        assertEquals(listOf("3 started", "3 opened", "3 first frame"), mpv.keepOutgoing().told())
+        with(mpv.state) {
+            assertEquals(3L, loadId)
+            assertTrue(loaded)
+            assertEquals(1, playbackRestarts)
+        }
+    }
+
+    /**
+     * A file already playing when a load goes out that mpv refuses plays on as it was; a seek's frame meanwhile counts
+     * as its seek, and an older load's events count for nothing.
+     */
+    @Test
+    fun aPlayingFileIsAsItWasOnceTheLoadIsRefused() {
+        playing()
+        mpv.load(2)
+        assertEquals(emptyList(), mpv.keepOutgoing().told(), "nothing happened to it")
+        with(mpv.state) {
+            assertEquals(1L, loadId)
+            assertTrue(loaded)
+            assertEquals(1, playbackRestarts)
+            assertEquals(2, tracks.size)
+        }
+
+        mpv.load(3)
+        assertFalse(mpv.playbackRestartOf(1), "a seek's frame of the playing file")
+        assertFalse(mpv.startFileOf(0), "no load of this lifecycle")
+        assertEquals(emptyList(), mpv.keepOutgoing().told(), "a seek's frame is no first frame")
+        with(mpv.state) {
+            assertEquals(1L, loadId)
+            assertTrue(loaded)
+            assertEquals(2, playbackRestarts)
+            assertEquals(2, tracks.size, "no file started")
+        }
+    }
+
+    /**
+     * A playing file that fails while a load is out ends with its error once mpv refuses the load: the end was never
+     * the load's.
+     */
+    @Test
+    fun aPlayingFileThatFailedWhileALoadIsOutHasFailedOnceTheLoadIsRefused() {
+        playing()
+        mpv.load(2)
+        mpv.endFileOf(1, END_ERROR, LOADING_FAILED, "loading failed")
+        assertNull(mpv.state.error, "load 2 never sees it")
+        assertTrue(mpv.state.buffering, "load 2 is still opening")
+        assertEquals(emptyList(), mpv.keepOutgoing().told())
+        with(mpv.state) {
+            assertEquals(1L, loadId)
+            assertEquals(EngineError("loading failed", null, EngineErrorKind.OPEN), error)
+            assertFalse(loaded)
+        }
+    }
+
+    /** The newer load's own start replaces the file: what the older load's file did meanwhile is gone for good. */
+    @Test
+    fun aStartedLoadDropsTheReplacedLoadsFileEvents() {
+        mpv.load(1)
+        mpv.load(2)
+        assertFalse(mpv.startFileOf(1))
+        assertFalse(mpv.fileLoadedOf(1))
+        assertFalse(mpv.playbackRestartOf(1))
+        assertTrue(mpv.startFileOf(2))
+        with(mpv.state) {
+            assertEquals(2L, loadId)
+            assertFalse(loaded)
+            assertTrue(buffering)
+        }
+        // A later load mpv refuses goes back to load 2's file, without load 1's events.
+        mpv.load(3)
+        assertEquals(emptyList(), mpv.keepOutgoing().told(), "load 2's file opens yet")
+        assertEquals(2L, mpv.state.loadId)
+        assertFalse(mpv.state.loaded)
+        assertFalse(mpv.fileLoadedOf(1))
+        assertTrue(mpv.fileLoadedOf(2))
+        assertTrue(mpv.playbackRestartOf(2))
+        assertEquals(1, mpv.state.playbackRestarts)
+    }
+
     @Test
     fun aNewFileKeepsWhatTheOutputsReportAndThePlayersSettings() {
         playing()
@@ -642,6 +769,13 @@ class MpvLifecycleTest {
         assertTrue(lines.isNotEmpty())
         assertTrue(lines.none { "s3cr3t" in it || "0123456789abcdef" in it }, lines.toString())
     }
+
+    /** What a refusal says the file current again did meanwhile: `1 started`, `1 opened`, `1 first frame`. */
+    private fun MpvLifecycle.KeptEvents.told() = listOfNotNull(
+        "$loadId started".takeIf { started },
+        "$loadId opened".takeIf { opened },
+        "$loadId first frame".takeIf { firstFrame },
+    )
 
     /** A file loaded and playing: its first frame is up. */
     private fun playing() {

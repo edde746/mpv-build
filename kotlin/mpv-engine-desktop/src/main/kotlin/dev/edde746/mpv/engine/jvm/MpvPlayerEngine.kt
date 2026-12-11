@@ -727,11 +727,21 @@ public class MpvPlayerEngine internal constructor(
 
     /**
      * mpv refused [what] of the load with [rc]: the load fails with mpv's reason, then the file mpv plays on is current
-     * again ([MpvLifecycle.keepOutgoing]).
+     * again ([MpvLifecycle.keepOutgoing]), with what mpv reported of it meanwhile: a file-loaded that answered nothing
+     * then adds the subtitles waiting for it now.
      */
     private fun refuse(what: String, rc: Int) {
         update { fail(EngineError("$what: ${MpvCore.errorString(rc)}", kind = MpvState.errorKind(rc))) }
-        update { keepOutgoing() }
+        var opened = false
+        update { opened = keepOutgoing().opened }
+        if (opened) addPendingSubtitles()
+    }
+
+    /** The subtitles added before the load's file opened ([addSubtitle]), now that it did. */
+    private fun addPendingSubtitles() {
+        val c = core ?: return
+        for (args in pendingSubtitles) logIfFailed("sub-add", c.command(*args.toTypedArray()))
+        pendingSubtitles.clear()
     }
 
     private fun applyTrack(c: MpvCore, kind: TrackKind, id: Long?) {
@@ -755,11 +765,7 @@ public class MpvPlayerEngine internal constructor(
                 update { opened = fileLoadedOf(loadEntries.loadOf(startedEntry)) }
                 audioRecovery?.setFileLoaded(true, nowMillis())
                 // The load's subtitles go to its own file: a replaced file's late file-loaded keeps them.
-                val c = core
-                if (opened && c != null) {
-                    for (args in pendingSubtitles) logIfFailed("sub-add", c.command(*args.toTypedArray()))
-                    pendingSubtitles.clear()
-                }
+                if (opened) addPendingSubtitles()
             }
             MpvFfi.MPV_EVENT_PLAYBACK_RESTART() -> {
                 host.playbackRestarted()

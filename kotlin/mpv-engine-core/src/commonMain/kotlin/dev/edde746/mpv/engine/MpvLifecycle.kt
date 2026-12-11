@@ -57,11 +57,13 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
     private var startFilePending = false
 
     /**
-     * The file properties mpv reported while [startFilePending], the last value of each in the order they came: the
-     * playing file's, which is current again if the load is refused ([keepOutgoing] applies them), and gone once the
-     * load's file starts.
+     * What mpv reported of the playing file while [startFilePending] for a load that replaces it ([load]), in the
+     * order it came: its file properties ([FILE_PROPERTIES], the last value of each between two of its file events)
+     * and its own load's start-file, file-loaded, playback-restart and end-file. They are that file's, which is
+     * current again if the load is refused ([keepOutgoing] applies them in order), and gone once the load's file
+     * starts or another load goes out.
      */
-    private val heldFileProperties = LinkedHashMap<String, Pair<Format, Any?>>()
+    private val outgoingReports = ArrayList<Held>()
 
     /** The current file's first `playback-restart` came: [EngineState.loaded]. */
     private var frameShown = false
@@ -118,6 +120,7 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
      */
     public fun load(id: Long) {
         outgoing = Outgoing(state, open, startFilePending, frameShown, isFileLoaded, httpStatus, earlierHttpStatus, errorLine, videoTracks, cacheState)
+        outgoingReports.clear()
         open = true
         startFilePending = true
         newFile(state.copy(loadId = id))
@@ -127,13 +130,18 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
      * mpv refused the last load ([load]) before it replaced the file: a value of the file or its `loadfile`, which the
      * engine reported as the load's error ([fail]) first. mpv plays on the file it had, so that file is current again
      * as the load found it: its load id, position and length, read-ahead, tracks and chapters, its first frame and
-     * end, and its track lists count again. Of the file properties mpv reports ([FILE_PROPERTIES]: position, length,
-     * end, read-ahead, chapters, tracks, format, size), each takes the last value mpv reported while the load was out,
-     * so a seek or an end meanwhile shows. Everything else of the file is as the load found it: its seekability, the
-     * HTTP status and error lines its log gave, its stats. The player's settings and what the outputs report stay as
-     * mpv last said.
+     * end, and its track lists count again. What mpv reported of that file while the load was out then applies, in
+     * the order it came: the last value of each of its file properties ([FILE_PROPERTIES]: position, length, end,
+     * read-ahead, chapters, tracks, format, size), so a seek or an end meanwhile shows, and its own load's start-file,
+     * file-loaded, playback-restart and end-file ([startFileOf] and the others), so a file that started, opened,
+     * showed its first frame or ended meanwhile has, with its end's error. Everything else of the file is as the load
+     * found it: its seekability, the HTTP status and error lines its log gave, its stats. The player's settings and what
+     * the outputs report stay as mpv last said.
+     *
+     * The file events applied here answered false when mpv reported them; what they answer now is returned
+     * ([KeptEvents]), for the engine to do what it does on a true answer, once.
      */
-    public fun keepOutgoing() {
+    public fun keepOutgoing(): KeptEvents {
         val before = checkNotNull(outgoing) { "no load to take back" }
         outgoing = null
         open = before.open
@@ -166,17 +174,49 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
                 fileFormat = file.fileFormat,
             ),
         )
-        // What mpv said of the playing file while the load was out.
-        val held = heldFileProperties.map { (name, reading) -> name to reading }
-        heldFileProperties.clear()
-        for ((name, reading) in held) change(name, reading.first, reading.second)
+        // What mpv said of the playing file while the load was out, in order.
+        val meanwhile = outgoingReports.toList()
+        outgoingReports.clear()
+        var started = false
+        var opened = false
+        var firstFrame = false
+        for (event in meanwhile) {
+            when (event) {
+                is Held.Property -> change(event.name, event.format, event.value)
+                Held.Start -> {
+                    startFile()
+                    started = true
+                }
+                Held.Loaded -> if (fileLoaded()) opened = true
+                Held.Restart -> if (playbackRestart()) firstFrame = true
+                is Held.End -> endFile(event.reason, event.error, event.message)
+            }
+        }
+        return KeptEvents(state.loadId, started, opened, firstFrame)
     }
+
+    /**
+     * What [keepOutgoing] applied of the events mpv reported of the file current again while the load was out: each
+     * true when one of them answered true there, as [startFileOf], [fileLoadedOf] or [playbackRestartOf] would have
+     * had the file been current. They answered false when mpv reported them, so the engine does now, once, what it
+     * does on a true answer: an app's file-opened ([opened]) and first-frame ([firstFrame]) events.
+     */
+    public class KeptEvents internal constructor(
+        /** The load current again ([EngineState.loadId]). */
+        public val loadId: Long,
+        /** Its file started ([startFileOf]). */
+        public val started: Boolean,
+        /** Its file opened ([fileLoadedOf]). */
+        public val opened: Boolean,
+        /** Its file's first frame came ([playbackRestartOf]). */
+        public val firstFrame: Boolean,
+    )
 
     /** mpv's `start-file`: the load's file starts, or a file its playlist names after a redirect. */
     public fun startFile() {
         open = true
         startFilePending = false
-        heldFileProperties.clear()
+        outgoingReports.clear()
         newFile(state)
     }
 
@@ -236,25 +276,33 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
     /*
      * mpv's file events of a file of `load`, the load its playlist entry belongs to ([MpvLoadEntries.loadOf]): they
      * count only while that load is current, so a replaced file's event the engine reads after the next load went out
-     * neither starts, opens nor ends that load's file.
+     * neither starts, opens nor ends that load's file. One of the load that load replaces, while it waits for its
+     * file, is held for a refusal ([keepOutgoing]), which makes that load current again.
      */
 
     /** mpv's `start-file` of a file of [load]: the file starts ([startFile]) only when [load] is the current load. */
     public fun startFileOf(load: Long?): Boolean {
-        if (load != state.loadId) return false
+        if (load != state.loadId) return holdOutgoing(load, Held.Start)
         startFile()
         return true
     }
 
     /** mpv's `file-loaded` of a file of [load]: true when it is the current load's file ([fileLoaded]). */
-    public fun fileLoadedOf(load: Long?): Boolean = load == state.loadId && fileLoaded()
+    public fun fileLoadedOf(load: Long?): Boolean = if (load == state.loadId) fileLoaded() else holdOutgoing(load, Held.Loaded)
 
     /** mpv's `playback-restart` of a file of [load]: true for the current load's file's first ([playbackRestart]). */
-    public fun playbackRestartOf(load: Long?): Boolean = load == state.loadId && playbackRestart()
+    public fun playbackRestartOf(load: Long?): Boolean =
+        if (load == state.loadId) playbackRestart() else holdOutgoing(load, Held.Restart)
 
     /** mpv's `end-file` of a file of [load]: ends the current load's file only ([endFile]). */
     public fun endFileOf(load: Long?, reason: Int, error: Int, message: String) {
-        if (load == state.loadId) endFile(reason, error, message)
+        if (load == state.loadId) endFile(reason, error, message) else holdOutgoing(load, Held.End(reason, error, message))
+    }
+
+    /** Holds [event] of a file of [load] when that is the load the pending one replaces ([outgoingReports]); false. */
+    private fun holdOutgoing(load: Long?, event: Held): Boolean {
+        if (startFilePending && load != null && load == outgoing?.state?.loadId) outgoingReports += event
+        return false
     }
 
     /**
@@ -386,8 +434,12 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
         // Until the load's file starts, mpv's file properties are still the replaced file's: the load's own come after
         // its start-file, which [load] waits for. They are held for a refusal, which makes that file current again.
         if (startFilePending && name in FILE_PROPERTIES) {
-            heldFileProperties.remove(name)
-            heldFileProperties[name] = format to value
+            // Within what came since the last held file event, only its last value counts.
+            val since = outgoingReports.indexOfLast { it !is Held.Property } + 1
+            for (i in outgoingReports.lastIndex downTo since) {
+                if ((outgoingReports[i] as Held.Property).name == name) outgoingReports.removeAt(i)
+            }
+            outgoingReports += Held.Property(name, format, value)
             return
         }
         val s = state
@@ -602,6 +654,15 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
 
         private val FORMATS: Map<String, Format> = DOUBLES.associateWith { Format.DOUBLE } + FLAGS.associateWith { Format.FLAG } +
             (TEXTS + AUDIO_DEVICE_TEXTS).associateWith { Format.TEXT }
+
+        /** What mpv reported of the playing file while a load that replaces it waits ([outgoingReports]). */
+        private sealed interface Held {
+            class Property(val name: String, val format: Format, val value: Any?) : Held
+            object Start : Held
+            object Loaded : Held
+            object Restart : Held
+            class End(val reason: Int, val error: Int, val message: String) : Held
+        }
 
         /**
          * The properties of the file mpv plays, which a new file starts afresh ([newFile]): while a load waits for its

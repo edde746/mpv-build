@@ -818,7 +818,7 @@ public final class dev/edde746/mpv/engine/MpvLifecycle {
 	public final fun getVideoTracks ()Ljava/util/List;
 	public final fun hold (Z)V
 	public final fun isFileLoaded ()Z
-	public final fun keepOutgoing ()V
+	public final fun keepOutgoing ()Ldev/edde746/mpv/engine/MpvLifecycle$KeptEvents;
 	public final fun load (J)V
 	public final fun logLine (Ljava/lang/String;ZLjava/lang/String;Z)V
 	public static synthetic fun logLine$default (Ldev/edde746/mpv/engine/MpvLifecycle;Ljava/lang/String;ZLjava/lang/String;ZILjava/lang/Object;)V
@@ -841,6 +841,13 @@ public final class dev/edde746/mpv/engine/MpvLifecycle$Companion {
 	public final fun getDOUBLES ()Ljava/util/List;
 	public final fun getFLAGS ()Ljava/util/List;
 	public final fun getTEXTS ()Ljava/util/List;
+}
+
+public final class dev/edde746/mpv/engine/MpvLifecycle$KeptEvents {
+	public final fun getFirstFrame ()Z
+	public final fun getLoadId ()J
+	public final fun getOpened ()Z
+	public final fun getStarted ()Z
 }
 
 public final class dev/edde746/mpv/engine/MpvLoad {
