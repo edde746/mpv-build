@@ -87,6 +87,13 @@ what to set, observe and show, and builds on these pieces.
   start in. The core never changes it: in another, `start` fails with an
   error naming it, and an app that calls `setlocale(LC_ALL, "")` sets
   `LC_NUMERIC` back to `"C"` itself before starting a core.
+- **Options.** `MpvCore` sets no mpv defaults: a configuration's options are
+  all it sets, besides TLS and the config directory. Without `ytdl=no`, mpv on
+  macOS (whose libmpv has Lua and its ytdl hook) hands a stream URL to any
+  `yt-dlp` on the PATH. A client that doesn't want mpv to run `yt-dlp` passes
+  `MpvOption("ytdl", "no", ifAvailable: true)` (iOS's and tvOS's libmpv has
+  no Lua, and no such option), or the Kotlin core's `COMMON_MPV_OPTIONS`, as
+  the Kotlin engines and the apps' Swift engines apply them.
 - `MpvAppleOutput`: vo_avfoundation's and the audio outputs' options for each
   platform, the `ao` list, and the formats passthrough names in `audio-spdif`.
 - `MpvConfiguration.fallbackFontDirectory(font:in:)`: a config directory whose
