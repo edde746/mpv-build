@@ -1,5 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The device tests' own APK: it plays from a media server, which mpv reaches only with the INTERNET permission. -->
+<!--
+    The device tests' own APK: it plays from a media server, which mpv reaches only with the INTERNET permission, and
+    from documents that take a while to open (SlowDocumentProvider).
+-->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <application>
+        <provider
+            android:name="dev.edde746.mpv.engine.android.SlowDocumentProvider"
+            android:authorities="dev.edde746.mpv.engine.android.test.slowdocuments"
+            android:exported="false" />
+    </application>
 </manifest>

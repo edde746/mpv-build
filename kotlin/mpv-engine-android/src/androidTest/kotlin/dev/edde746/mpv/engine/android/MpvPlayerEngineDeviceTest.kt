@@ -85,8 +85,9 @@ class MpvPlayerEngineDeviceTest {
     /** Where the engine's reports also go, set by a test. */
     private val reports = AtomicReference<MutableList<EngineState>?>()
 
-    /** The load ids the engine's file-opened events named, and the audio states it reported applied. */
+    /** The load ids the engine's file-opened events named, its first-frame events, and the audio states it applied. */
     private val opened = CopyOnWriteArrayList<Long>()
+    private val playing = AtomicInteger()
     private val audioStates = CopyOnWriteArrayList<AudioState>()
 
     @Before
@@ -104,6 +105,10 @@ class MpvPlayerEngineDeviceTest {
 
                     override fun onFileOpened(loadId: Long) {
                         opened += loadId
+                    }
+
+                    override fun onPlaying() {
+                        playing.incrementAndGet()
                     }
 
                     override fun onAudioState(state: AudioState) {
@@ -456,6 +461,45 @@ class MpvPlayerEngineDeviceTest {
         } finally {
             resolver.delete(document, null, null)
         }
+    }
+
+    /**
+     * A file that opens while the next load waits on its document (a provider that takes a while) is told opened once,
+     * and plays: once the provider fails the document, the file mpv went on playing is current again and has opened;
+     * once the document opens, only its load is told opened.
+     */
+    @Test
+    fun aFileThatOpensWhileTheNextLoadWaitsOnItsDocumentIsToldOnce() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val document = File(context.cacheDir, "slow-${System.nanoTime()}.mkv")
+        try {
+            URL(url).openStream().use { input -> document.outputStream().use { input.copyTo(it) } }
+            opened.clear()
+            playing.set(0)
+            val file = engine.load(LoadRequest(url = url, options = OPTIONS))
+            engine.load(LoadRequest(url = SlowDocumentProvider.uri("missing"), options = OPTIONS))
+            awaitError(firstError)
+            await("the file to play on", failOnError = false) { it.loadId == file && it.loaded && it.positionSeconds > 0.5 }
+            settleEvents { file in opened && playing.get() > 0 }
+            assertEquals(listOf(file), opened, "the file mpv played on, once")
+            assertEquals(1, playing.get(), "its first frame, once")
+
+            opened.clear()
+            val replaced = engine.load(LoadRequest(url = url, options = OPTIONS))
+            val next = engine.load(LoadRequest(url = SlowDocumentProvider.uri(document.name), options = OPTIONS))
+            await("the document to play", failOnError = false) { it.loadId == next && it.loaded && it.positionSeconds > 0.5 }
+            settleEvents { next in opened }
+            assertEquals(listOf(next), opened, "the document's load only, not $replaced")
+        } finally {
+            document.delete()
+        }
+    }
+
+    /** Waits up to 5 s for the event lane to have told what [told] looks for, then a second more for anything extra. */
+    private fun settleEvents(told: () -> Boolean) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (!told() && System.nanoTime() < deadline) Thread.sleep(10)
+        Thread.sleep(1_000)
     }
 
     /**

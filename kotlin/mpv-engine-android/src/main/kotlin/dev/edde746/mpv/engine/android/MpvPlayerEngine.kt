@@ -433,6 +433,13 @@ public class MpvPlayerEngine(
     /** `video-params` reported an HDR transfer since the current file started ([GpuVoPolicy.hardwareDroppedHdr]). */
     private var hdrTransferSeen = false
 
+    /**
+     * File events a refusal applied for the load current again ([MpvLifecycle.keepOutgoing]), not told to the app yet:
+     * the event lane tells them ([tellKept]) before any file event it handles after the refusal, so each of mpv's
+     * events is told once and in mpv's order.
+     */
+    private val untoldKept = ArrayList<MpvLifecycle.KeptEvents>()
+
     /** A load waiting for the bound host's first video Surface, with its id; executor-confined. */
     private var pendingLoad: Pair<Long, LoadRequest>? = null
 
@@ -552,7 +559,7 @@ public class MpvPlayerEngine(
             } catch (e: Exception) {
                 log.w(TAG, e) { "Opening ${request.url} failed" }
                 publish { fail(EngineError(log.redact("The file can't be opened: ${e.message}"), kind = EngineErrorKind.OPEN)) }
-                publish { keepOutgoing() }
+                keepPlayingFile()
                 return false
             }
         } else {
@@ -563,7 +570,7 @@ public class MpvPlayerEngine(
             fd?.let(contentFds::close)
             // mpv-build's MpvException carries no error code to tell the kind by.
             publish { fail(EngineError(log.redact(e.message ?: "loadfile failed"))) }
-            publish { keepOutgoing() }
+            keepPlayingFile()
             return false
         }
         try {
@@ -593,6 +600,30 @@ public class MpvPlayerEngine(
                 },
                 onFailure = ::refuse,
             )
+        }
+    }
+
+    /**
+     * After a refused load, the file mpv plays on is current again ([MpvLifecycle.keepOutgoing]), with the file events
+     * mpv reported of it meanwhile, which answered nothing then: the event lane tells the app of them ([tellKept]).
+     */
+    private fun keepPlayingFile() {
+        publish {
+            val kept = keepOutgoing()
+            if (kept.started) hdrTransferSeen = false
+            if (kept.opened || kept.firstFrame) untoldKept += kept
+        }
+        loadEntries.deliverInOrder { tellKept(synchronized(stateLock) { takeKept() }) }
+    }
+
+    /** What [untoldKept] holds, now emptied; under stateLock. */
+    private fun takeKept(): List<MpvLifecycle.KeptEvents> = untoldKept.toList().also { untoldKept.clear() }
+
+    /** Tells the app of [kept]'s file events, on the event lane. */
+    private fun tellKept(kept: List<MpvLifecycle.KeptEvents>) {
+        for (k in kept) {
+            if (k.opened) event("file opened") { it.onFileOpened(k.loadId) }
+            if (k.firstFrame) event("playing") { it.onPlaying() }
         }
     }
 
@@ -2121,14 +2152,24 @@ public class MpvPlayerEngine(
 
         private fun onFileLoaded(load: Long?) {
             var opened: Long? = null
-            publish { if (fileLoadedOf(load)) opened = load }
+            var kept = emptyList<MpvLifecycle.KeptEvents>()
+            publish {
+                kept = takeKept()
+                if (fileLoadedOf(load)) opened = load
+            }
+            tellKept(kept)
             opened?.let { id -> event("file opened") { it.onFileOpened(id) } }
             submit("decode stall watch") { watchDecodeStall() }
         }
 
         private fun onPlaybackRestart(load: Long?) {
             var first = false
-            publish { first = playbackRestartOf(load) }
+            var kept = emptyList<MpvLifecycle.KeptEvents>()
+            publish {
+                kept = takeKept()
+                first = playbackRestartOf(load)
+            }
+            tellKept(kept)
             if (first) event("playing") { it.onPlaying() }
         }
 
