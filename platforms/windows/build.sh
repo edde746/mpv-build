@@ -248,19 +248,22 @@ invalidate_stale_pins() {
       fi
     fi
   done
-  # Every winbuild package deletes its build directory after install, so one
-  # restored under packages/ belongs to a build that stopped part-way, and its
-  # objects were compiled against the dependencies of that day. The package
-  # reruns once a dependency moves, but make does not track headers in the
-  # sysroot: 2026-12-11, ffmpeg's build dir from a run that failed on
-  # branch-head sources kept libx265.o and vf_libplacebo.o compiled against
-  # newer x265 and libplacebo headers, and linking them against the pinned
-  # libraries failed, on that run and on every tree saved after it. Rebuild
-  # such packages from scratch.
+  # A package restored with files in its build directory but no done stamp
+  # stopped part-way, and its objects were compiled against the dependencies
+  # of that day. The package reruns once a dependency moves, but make does
+  # not track headers in the sysroot: 2026-12-11, ffmpeg's build dir from a
+  # run that failed on branch-head sources kept libx265.o and
+  # vf_libplacebo.o compiled against newer x265 and libplacebo headers, and
+  # linking them against the pinned libraries failed, on that run and on
+  # every tree saved after it. Rebuild such packages from scratch. Neither
+  # half of the test is enough alone: configure creates every package's
+  # build directory, and winbuild's cleanup empties only git packages' (a
+  # finished libiconv, lzo or x265-10bit keeps its build tree).
   local d name
   for d in "$BUILD"/packages/*-prefix/src/*-build; do
-    [[ -d "$d" ]] || continue
     name="$(basename "$d" -build)"
+    [[ -e "${d%/*}/$name-stamp/$name-done" ]] && continue
+    [[ -n "$(find "$d" -mindepth 1 -print -quit 2> /dev/null)" ]] || continue
     echo "==> $name left unfinished by the restored build; purging: $name"
     purge_component "$name"
   done
