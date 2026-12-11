@@ -46,10 +46,12 @@ public struct MpvConfiguration: Equatable, Sendable {
     /// The least severe log level the core reports (`mpv_request_log_messages`: `no`, `fatal`, `error`, `warn`,
     /// `info`, `v`, `debug`, `trace`).
     public var logLevel: String
-    /// The caller's options, in order. The core sets no mpv defaults of its own: without `ytdl=no` mpv hands a stream
-    /// URL to any `yt-dlp` it finds on the PATH (macOS, whose libmpv has Lua and its ytdl hook). A client that doesn't
-    /// want that passes `MpvOption("ytdl", "no", ifAvailable: true)` (iOS's and tvOS's libmpv has no Lua, and no such
-    /// option), or the Kotlin core's `COMMON_MPV_OPTIONS`, as the Kotlin engines apply them.
+    /// The caller's options, in order. The core sets no mpv defaults of its own. Without `ytdl=no`, mpv's ytdl hook
+    /// (macOS, whose libmpv has Lua) can hand a URL to the first of `yt-dlp`, `yt-dlp_x86` and `youtube-dl` it finds
+    /// on the PATH: a `ytdl://` URL, and an HTTP(S) URL on YouTube or Twitch, before mpv opens it; any other HTTP(S) URL
+    /// once mpv has failed to open it. A client that doesn't want that passes `MpvOption("ytdl", "no", ifAvailable:
+    /// true)` (iOS's and tvOS's libmpv has no Lua, and no such option), or the Kotlin core's `COMMON_MPV_OPTIONS`, as
+    /// the Kotlin engines apply them.
     public var options: [MpvOption]
     /// mpv's config directory (`config=yes`, `config-dir`); nil reads no config. `fallbackFontDirectory` makes one that
     /// holds only libass's last-resort font.

@@ -88,9 +88,12 @@ what to set, observe and show, and builds on these pieces.
   error naming it, and an app that calls `setlocale(LC_ALL, "")` sets
   `LC_NUMERIC` back to `"C"` itself before starting a core.
 - **Options.** `MpvCore` sets no mpv defaults: a configuration's options are
-  all it sets, besides TLS and the config directory. Without `ytdl=no`, mpv on
-  macOS (whose libmpv has Lua and its ytdl hook) hands a stream URL to any
-  `yt-dlp` on the PATH. A client that doesn't want mpv to run `yt-dlp` passes
+  all it sets, besides TLS and the config directory. Without `ytdl=no`, mpv's
+  ytdl hook (macOS, whose libmpv has Lua) can hand a URL to the first of
+  `yt-dlp`, `yt-dlp_x86` and `youtube-dl` it finds on the PATH: a `ytdl://`
+  URL, and an HTTP(S) URL on YouTube or Twitch (its `include` list), before
+  mpv opens it; any other HTTP(S) URL once mpv has failed to open it. A
+  client that doesn't want mpv to run `yt-dlp` passes
   `MpvOption("ytdl", "no", ifAvailable: true)` (iOS's and tvOS's libmpv has
   no Lua, and no such option), or the Kotlin core's `COMMON_MPV_OPTIONS`, as
   the Kotlin engines and the apps' Swift engines apply them.
