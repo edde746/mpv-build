@@ -138,8 +138,8 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
      * found it: its seekability, the HTTP status and error lines its log gave, its stats. The player's settings and what
      * the outputs report stay as mpv last said.
      *
-     * The file events applied here answered false when mpv reported them; what they answer now is returned
-     * ([KeptEvents]), for the engine to do what it does on a true answer, once.
+     * The file events applied here answered false when mpv reported them; each that answers true now is returned, in
+     * mpv's order ([KeptEvents]), for the engine to do what it does on a true answer, once per event.
      */
     public fun keepOutgoing(): KeptEvents {
         val before = checkNotNull(outgoing) { "no load to take back" }
@@ -177,40 +177,48 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
         // What mpv said of the playing file while the load was out, in order.
         val meanwhile = outgoingReports.toList()
         outgoingReports.clear()
-        var started = false
-        var opened = false
-        var firstFrame = false
+        val kept = ArrayList<KeptEvent>()
         for (event in meanwhile) {
             when (event) {
                 is Held.Property -> change(event.name, event.format, event.value)
                 Held.Start -> {
                     startFile()
-                    started = true
+                    kept += KeptEvent.STARTED
                 }
-                Held.Loaded -> if (fileLoaded()) opened = true
-                Held.Restart -> if (playbackRestart()) firstFrame = true
+                Held.Loaded -> if (fileLoaded()) kept += KeptEvent.OPENED
+                Held.Restart -> if (playbackRestart()) kept += KeptEvent.FIRST_FRAME
                 is Held.End -> endFile(event.reason, event.error, event.message)
             }
         }
-        return KeptEvents(state.loadId, started, opened, firstFrame)
+        return KeptEvents(state.loadId, kept)
     }
 
     /**
-     * What [keepOutgoing] applied of the events mpv reported of the file current again while the load was out: each
-     * true when one of them answered true there, as [startFileOf], [fileLoadedOf] or [playbackRestartOf] would have
-     * had the file been current. They answered false when mpv reported them, so the engine does now, once, what it
-     * does on a true answer: an app's file-opened ([opened]) and first-frame ([firstFrame]) events.
+     * What [keepOutgoing] applied of the events mpv reported of the file current again while the load was out: [events]
+     * holds one entry per event that answered true there, as [startFileOf], [fileLoadedOf] or [playbackRestartOf] would
+     * have had the file been current, in mpv's order. A load whose playlist went on meanwhile has one per file: started,
+     * opened, first frame, then the next file's. They answered false when mpv reported them, so the engine does now,
+     * once per entry, what it does on a true answer: an app's file-opened ([KeptEvent.OPENED]) and first-frame
+     * ([KeptEvent.FIRST_FRAME]) events.
      */
     public class KeptEvents internal constructor(
-        /** The load current again ([EngineState.loadId]). */
+        /** The load current again ([EngineState.loadId]), which every one of [events] is of. */
         public val loadId: Long,
-        /** Its file started ([startFileOf]). */
-        public val started: Boolean,
-        /** Its file opened ([fileLoadedOf]). */
-        public val opened: Boolean,
-        /** Its file's first frame came ([playbackRestartOf]). */
-        public val firstFrame: Boolean,
+        /** The events, in mpv's order; empty when nothing of the file answered true. */
+        public val events: List<KeptEvent>,
     )
+
+    /** One of [KeptEvents.events]: what a held file event of the load current again answered true as. */
+    public enum class KeptEvent {
+        /** A file of the load started ([startFileOf]). */
+        STARTED,
+
+        /** A file of the load opened ([fileLoadedOf]): an app's file-opened event. */
+        OPENED,
+
+        /** A file of the load showed its first frame ([playbackRestartOf]): an app's first-frame event. */
+        FIRST_FRAME,
+    }
 
     /** mpv's `start-file`: the load's file starts, or a file its playlist names after a redirect. */
     public fun startFile() {

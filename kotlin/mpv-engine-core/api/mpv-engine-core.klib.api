@@ -1219,15 +1219,23 @@ final class dev.edde746.mpv.engine/MpvLifecycle { // dev.edde746.mpv.engine/MpvL
     final fun text(kotlin/String, kotlin/String) // dev.edde746.mpv.engine/MpvLifecycle.text|text(kotlin.String;kotlin.String){}[0]
     final fun unavailable(kotlin/String) // dev.edde746.mpv.engine/MpvLifecycle.unavailable|unavailable(kotlin.String){}[0]
 
+    final enum class KeptEvent : kotlin/Enum<dev.edde746.mpv.engine/MpvLifecycle.KeptEvent> { // dev.edde746.mpv.engine/MpvLifecycle.KeptEvent|null[0]
+        enum entry FIRST_FRAME // dev.edde746.mpv.engine/MpvLifecycle.KeptEvent.FIRST_FRAME|null[0]
+        enum entry OPENED // dev.edde746.mpv.engine/MpvLifecycle.KeptEvent.OPENED|null[0]
+        enum entry STARTED // dev.edde746.mpv.engine/MpvLifecycle.KeptEvent.STARTED|null[0]
+
+        final val entries // dev.edde746.mpv.engine/MpvLifecycle.KeptEvent.entries|#static{}entries[0]
+            final fun <get-entries>(): kotlin.enums/EnumEntries<dev.edde746.mpv.engine/MpvLifecycle.KeptEvent> // dev.edde746.mpv.engine/MpvLifecycle.KeptEvent.entries.<get-entries>|<get-entries>#static(){}[0]
+
+        final fun valueOf(kotlin/String): dev.edde746.mpv.engine/MpvLifecycle.KeptEvent // dev.edde746.mpv.engine/MpvLifecycle.KeptEvent.valueOf|valueOf#static(kotlin.String){}[0]
+        final fun values(): kotlin/Array<dev.edde746.mpv.engine/MpvLifecycle.KeptEvent> // dev.edde746.mpv.engine/MpvLifecycle.KeptEvent.values|values#static(){}[0]
+    }
+
     final class KeptEvents { // dev.edde746.mpv.engine/MpvLifecycle.KeptEvents|null[0]
-        final val firstFrame // dev.edde746.mpv.engine/MpvLifecycle.KeptEvents.firstFrame|{}firstFrame[0]
-            final fun <get-firstFrame>(): kotlin/Boolean // dev.edde746.mpv.engine/MpvLifecycle.KeptEvents.firstFrame.<get-firstFrame>|<get-firstFrame>(){}[0]
+        final val events // dev.edde746.mpv.engine/MpvLifecycle.KeptEvents.events|{}events[0]
+            final fun <get-events>(): kotlin.collections/List<dev.edde746.mpv.engine/MpvLifecycle.KeptEvent> // dev.edde746.mpv.engine/MpvLifecycle.KeptEvents.events.<get-events>|<get-events>(){}[0]
         final val loadId // dev.edde746.mpv.engine/MpvLifecycle.KeptEvents.loadId|{}loadId[0]
             final fun <get-loadId>(): kotlin/Long // dev.edde746.mpv.engine/MpvLifecycle.KeptEvents.loadId.<get-loadId>|<get-loadId>(){}[0]
-        final val opened // dev.edde746.mpv.engine/MpvLifecycle.KeptEvents.opened|{}opened[0]
-            final fun <get-opened>(): kotlin/Boolean // dev.edde746.mpv.engine/MpvLifecycle.KeptEvents.opened.<get-opened>|<get-opened>(){}[0]
-        final val started // dev.edde746.mpv.engine/MpvLifecycle.KeptEvents.started|{}started[0]
-            final fun <get-started>(): kotlin/Boolean // dev.edde746.mpv.engine/MpvLifecycle.KeptEvents.started.<get-started>|<get-started>(){}[0]
     }
 
     final object Companion { // dev.edde746.mpv.engine/MpvLifecycle.Companion|null[0]

@@ -727,13 +727,13 @@ public class MpvPlayerEngine internal constructor(
 
     /**
      * mpv refused [what] of the load with [rc]: the load fails with mpv's reason, then the file mpv plays on is current
-     * again ([MpvLifecycle.keepOutgoing]), with what mpv reported of it meanwhile: a file-loaded that answered nothing
-     * then adds the subtitles waiting for it now.
+     * again ([MpvLifecycle.keepOutgoing]), with what mpv reported of it meanwhile: its first file-loaded that answered
+     * nothing then adds the subtitles waiting for it now, as that file-loaded would have.
      */
     private fun refuse(what: String, rc: Int) {
         update { fail(EngineError("$what: ${MpvCore.errorString(rc)}", kind = MpvState.errorKind(rc))) }
         var opened = false
-        update { opened = keepOutgoing().opened }
+        update { opened = MpvLifecycle.KeptEvent.OPENED in keepOutgoing().events }
         if (opened) addPendingSubtitles()
     }
 

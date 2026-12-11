@@ -1,6 +1,7 @@
 package dev.edde746.mpv.engine.android
 
 import dev.edde746.mpv.engine.AudioState
+import dev.edde746.mpv.engine.MpvLifecycle
 
 /**
  * Moments of an [MpvPlayerEngine]'s life an app may mark: performance marks, diagnostics, device tests. Every method
@@ -51,4 +52,19 @@ public interface MpvEngineEvents {
 
     /** A released engine starts terminating mpv, its host's Surfaces already let go; the engine's executor. */
     public fun onTerminate() {}
+}
+
+/**
+ * Hands [tell] the app's events for what a refusal applied of the load current again ([MpvLifecycle.keepOutgoing]):
+ * one [MpvEngineEvents.onFileOpened] per file that opened and one [MpvEngineEvents.onPlaying] per first frame, in mpv's
+ * order. [tell] makes each call with its name (the engine logs one that throws).
+ */
+internal fun MpvLifecycle.KeptEvents.tellTo(tell: (name: String, call: (MpvEngineEvents) -> Unit) -> Unit) {
+    for (event in events) {
+        when (event) {
+            MpvLifecycle.KeptEvent.STARTED -> {}
+            MpvLifecycle.KeptEvent.OPENED -> tell("file opened") { it.onFileOpened(loadId) }
+            MpvLifecycle.KeptEvent.FIRST_FRAME -> tell("playing") { it.onPlaying() }
+        }
+    }
 }

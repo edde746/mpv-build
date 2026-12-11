@@ -610,8 +610,8 @@ public class MpvPlayerEngine(
     private fun keepPlayingFile() {
         publish {
             val kept = keepOutgoing()
-            if (kept.started) hdrTransferSeen = false
-            if (kept.opened || kept.firstFrame) untoldKept += kept
+            if (MpvLifecycle.KeptEvent.STARTED in kept.events) hdrTransferSeen = false
+            untoldKept += kept
         }
         loadEntries.deliverInOrder { tellKept(synchronized(stateLock) { takeKept() }) }
     }
@@ -619,12 +619,9 @@ public class MpvPlayerEngine(
     /** What [untoldKept] holds, now emptied; under stateLock. */
     private fun takeKept(): List<MpvLifecycle.KeptEvents> = untoldKept.toList().also { untoldKept.clear() }
 
-    /** Tells the app of [kept]'s file events, on the event lane. */
+    /** Tells the app of [kept]'s file events, each once and in order ([tellTo]), on the event lane. */
     private fun tellKept(kept: List<MpvLifecycle.KeptEvents>) {
-        for (k in kept) {
-            if (k.opened) event("file opened") { it.onFileOpened(k.loadId) }
-            if (k.firstFrame) event("playing") { it.onPlaying() }
-        }
+        for (k in kept) k.tellTo { name, call -> event(name, call) }
     }
 
     /**

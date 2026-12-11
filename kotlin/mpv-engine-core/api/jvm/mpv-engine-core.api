@@ -843,11 +843,18 @@ public final class dev/edde746/mpv/engine/MpvLifecycle$Companion {
 	public final fun getTEXTS ()Ljava/util/List;
 }
 
+public final class dev/edde746/mpv/engine/MpvLifecycle$KeptEvent : java/lang/Enum {
+	public static final field FIRST_FRAME Ldev/edde746/mpv/engine/MpvLifecycle$KeptEvent;
+	public static final field OPENED Ldev/edde746/mpv/engine/MpvLifecycle$KeptEvent;
+	public static final field STARTED Ldev/edde746/mpv/engine/MpvLifecycle$KeptEvent;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Ldev/edde746/mpv/engine/MpvLifecycle$KeptEvent;
+	public static fun values ()[Ldev/edde746/mpv/engine/MpvLifecycle$KeptEvent;
+}
+
 public final class dev/edde746/mpv/engine/MpvLifecycle$KeptEvents {
-	public final fun getFirstFrame ()Z
+	public final fun getEvents ()Ljava/util/List;
 	public final fun getLoadId ()J
-	public final fun getOpened ()Z
-	public final fun getStarted ()Z
 }
 
 public final class dev/edde746/mpv/engine/MpvLoad {

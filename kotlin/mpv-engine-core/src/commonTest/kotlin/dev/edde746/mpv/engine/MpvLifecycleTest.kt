@@ -376,6 +376,36 @@ class MpvLifecycleTest {
         }
     }
 
+    /**
+     * A playing load whose playlist goes on to its next files while a load is out: once mpv refuses the load, the
+     * refusal says each file's start, open and first frame, in mpv's order, none folded into another.
+     */
+    @Test
+    fun aPlaylistThatWentOnWhileALoadIsOutIsToldFileByFileOnceTheLoadIsRefused() {
+        playing()
+        mpv.load(2)
+        repeat(2) {
+            assertFalse(mpv.startFileOf(1))
+            assertFalse(mpv.fileLoadedOf(1))
+            assertFalse(mpv.playbackRestartOf(1))
+        }
+        assertEquals(
+            listOf("1 started", "1 opened", "1 first frame", "1 started", "1 opened", "1 first frame"),
+            mpv.keepOutgoing().told(),
+        )
+        assertEquals(1L, mpv.state.loadId)
+        assertTrue(mpv.state.loaded)
+
+        // Two files that open without a frame yet: two opens.
+        mpv.load(3)
+        repeat(2) {
+            assertFalse(mpv.startFileOf(1))
+            assertFalse(mpv.fileLoadedOf(1))
+        }
+        assertEquals(listOf("1 started", "1 opened", "1 started", "1 opened"), mpv.keepOutgoing().told())
+        assertFalse(mpv.state.loaded, "the last file's frame isn't up")
+    }
+
     /** The newer load's own start replaces the file: what the older load's file did meanwhile is gone for good. */
     @Test
     fun aStartedLoadDropsTheReplacedLoadsFileEvents() {
@@ -770,12 +800,14 @@ class MpvLifecycleTest {
         assertTrue(lines.none { "s3cr3t" in it || "0123456789abcdef" in it }, lines.toString())
     }
 
-    /** What a refusal says the file current again did meanwhile: `1 started`, `1 opened`, `1 first frame`. */
-    private fun MpvLifecycle.KeptEvents.told() = listOfNotNull(
-        "$loadId started".takeIf { started },
-        "$loadId opened".takeIf { opened },
-        "$loadId first frame".takeIf { firstFrame },
-    )
+    /** What a refusal says the file current again did meanwhile, in order: `1 started`, `1 opened`, `1 first frame`. */
+    private fun MpvLifecycle.KeptEvents.told() = events.map {
+        when (it) {
+            MpvLifecycle.KeptEvent.STARTED -> "$loadId started"
+            MpvLifecycle.KeptEvent.OPENED -> "$loadId opened"
+            MpvLifecycle.KeptEvent.FIRST_FRAME -> "$loadId first frame"
+        }
+    }
 
     /** A file loaded and playing: its first frame is up. */
     private fun playing() {
