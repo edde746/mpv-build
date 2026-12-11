@@ -399,6 +399,35 @@ class MpvPlayerEngineTest {
     }
 
     /**
+     * A load waiting for the video output, replaced by a next one mpv refuses, comes back: it goes to mpv once the
+     * output is ready and plays, with the subtitle added while it waited.
+     */
+    @Test
+    fun aWaitingLoadComesBackWithItsSubtitleWhenTheNextLoadIsRefused() {
+        val file = silentAc3()
+        val subtitle = Files.createTempFile("mpv-engine-", ".srt")
+        try {
+            Files.writeString(subtitle, "1\n00:00:00,000 --> 00:00:04,000\nHello\n")
+            val playing = CountDownLatch(1)
+            engine.setListener(object : PlayerEngineListener {
+                override fun onState(state: EngineState) {
+                    if (state.loaded && state.tracks.any { it.kind == TrackKind.SUBTITLE && it.external }) playing.countDown()
+                }
+            })
+            // No core yet: both wait for the video output, the second replacing the first.
+            val first = engine.load(LoadRequest(url = file.toString(), options = OPTIONS))
+            engine.addSubtitle(subtitle.toString(), "Hello", "en")
+            engine.load(LoadRequest(url = "$file.next", options = OPTIONS.copy(demuxerMaxBytes = -1)))
+            engine.startWithoutWindow()
+            assertTrue(playing.await(20, TimeUnit.SECONDS), "never played with its subtitle: ${engine.currentState}")
+            assertEquals(first, engine.currentState.loadId)
+        } finally {
+            Files.deleteIfExists(file)
+            Files.deleteIfExists(subtitle)
+        }
+    }
+
+    /**
      * The Passthrough setting in mpv's options: on, `audio-spdif` names every format mpv wraps for a receiver, from the
      * core's start when set before it, and goes back to mpv's default while the audio must be decoded (normalized,
      * mixed down to stereo, played at another speed than 1) and returns after; a 5.1 mix only shapes decoded audio and

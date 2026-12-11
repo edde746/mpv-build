@@ -108,7 +108,11 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
     /** The state the engine's listener got last ([publishable]). */
     private var published: EngineState? = null
 
-    /** The file the last load replaces, as it was then ([load]): what [keepOutgoing] makes current again. */
+    /**
+     * The file the last load replaces, as it was then ([load]): what [keepOutgoing] makes current again. A load whose
+     * file hasn't started keeps the one it replaced ([Outgoing.previous]), so a refusal that gives it back leaves it
+     * refusable in turn; a file that starts ends the chain.
+     */
     private var outgoing: Outgoing? = null
 
     /** A new load's id, from any thread: [PlayerEngine.load] returns it, [load] starts it. */
@@ -119,7 +123,7 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
      * its file ([startFile]) the track lists mpv reports are the replaced file's, and the load's tracks stay empty.
      */
     public fun load(id: Long) {
-        outgoing = Outgoing(state, open, startFilePending, frameShown, isFileLoaded, httpStatus, earlierHttpStatus, errorLine, videoTracks, cacheState)
+        outgoing = Outgoing(state, open, startFilePending, frameShown, isFileLoaded, httpStatus, earlierHttpStatus, errorLine, videoTracks, cacheState, outgoing)
         outgoingReports.clear()
         open = true
         startFilePending = true
@@ -143,7 +147,7 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
      */
     public fun keepOutgoing(): KeptEvents {
         val before = checkNotNull(outgoing) { "no load to take back" }
-        outgoing = null
+        outgoing = before.previous
         open = before.open
         startFilePending = before.startFilePending
         frameShown = before.frameShown
@@ -224,6 +228,7 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
     public fun startFile() {
         open = true
         startFilePending = false
+        outgoing = null
         outgoingReports.clear()
         newFile(state)
     }
@@ -609,6 +614,8 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
         val errorLine: String?,
         val videoTracks: List<MpvState.VideoTrack>,
         val cacheState: JsonObject?,
+        /** What this file's load replaced, while that load's file hasn't started ([outgoing]). */
+        val previous: Outgoing?,
     )
 
     public companion object {

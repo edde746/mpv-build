@@ -440,8 +440,14 @@ public class MpvPlayerEngine(
      */
     private val untoldKept = ArrayList<MpvLifecycle.KeptEvents>()
 
-    /** A load waiting for the bound host's first video Surface, with its id; executor-confined. */
-    private var pendingLoad: Pair<Long, LoadRequest>? = null
+    /**
+     * A load mpv hasn't been sent ([id] and [request]), with the one it replaced that mpv hasn't been sent either
+     * ([replaced]): a refusal of this load gives that one back, to be sent in turn ([keepPlayingFile]).
+     */
+    private class UnsentLoad(val id: Long, val request: LoadRequest, val replaced: UnsentLoad?)
+
+    /** A load waiting for the bound host's first video Surface; executor-confined. */
+    private var pendingLoad: UnsentLoad? = null
 
     /**
      * The current file decodes on a Dolby Vision decoder ([applyDvRouting]), which hands the video plane a Dolby
@@ -523,23 +529,25 @@ public class MpvPlayerEngine(
                 load(id)
                 initFailure?.let { fail(it) }
             }
+            // A load still waiting is replaced, but a refusal of this one gives it back.
+            val unsent = UnsentLoad(id, request, replaced = pendingLoad)
             if (host != null && !onRealSurface()) {
-                pendingLoad = id to request
+                pendingLoad = unsent
                 return@submit
             }
             pendingLoad = null
-            loadFile(id, request)
+            loadFile(unsent)
         }
         return id
     }
 
-    /** Opens load [id]'s file ([openFile]); a decoder hold armed for it is answered when mpv never took the file. */
-    private fun loadFile(id: Long, request: LoadRequest) {
+    /** Opens [load]'s file ([openFile]); a decoder hold armed for it is answered when mpv never took the file. */
+    private fun loadFile(load: UnsentLoad) {
         var opened = false
         try {
-            opened = openFile(id, request)
+            opened = openFile(load)
         } finally {
-            if (!opened) decoderHolds.onLoadRefused(id)
+            if (!opened) decoderHolds.onLoadRefused(load.id)
         }
     }
 
@@ -548,10 +556,13 @@ public class MpvPlayerEngine(
      * [DemuxerBudget.streamRingCapBytes]), then a plain loadfile: the files mpv opens from this one's playlist keep
      * them. A `content://` document opens as a descriptor mpv takes over (`fdclose://`): mpv can't open the URI. A value
      * ([MpvLoad.refusalFailsLoad]), header list or loadfile mpv refuses, or a document that doesn't open, refuses the
-     * load: it fails with the reason, then the file mpv plays on is current again ([MpvLifecycle.keepOutgoing]). A
-     * refused playback default is only logged. True once mpv took the file.
+     * load: it fails with the reason, then the file mpv plays on is current again ([MpvLifecycle.keepOutgoing]), or the
+     * load it replaced that mpv was never sent goes to mpv in turn ([keepPlayingFile]). A refused playback default is
+     * only logged. True once mpv took the file.
      */
-    private fun openFile(id: Long, request: LoadRequest): Boolean {
+    private fun openFile(load: UnsentLoad): Boolean {
+        val id = load.id
+        val request = load.request
         val p = player ?: return false
         val fd = if (request.url.startsWith(CONTENT_SCHEME)) {
             try {
@@ -559,7 +570,7 @@ public class MpvPlayerEngine(
             } catch (e: Exception) {
                 log.w(TAG, e) { "Opening ${request.url} failed" }
                 publish { fail(EngineError(log.redact("The file can't be opened: ${e.message}"), kind = EngineErrorKind.OPEN)) }
-                keepPlayingFile()
+                keepPlayingFile(load)
                 return false
             }
         } else {
@@ -570,7 +581,7 @@ public class MpvPlayerEngine(
             fd?.let(contentFds::close)
             // mpv-build's MpvException carries no error code to tell the kind by.
             publish { fail(EngineError(log.redact(e.message ?: "loadfile failed"))) }
-            keepPlayingFile()
+            keepPlayingFile(load)
             return false
         }
         try {
@@ -604,16 +615,23 @@ public class MpvPlayerEngine(
     }
 
     /**
-     * After a refused load, the file mpv plays on is current again ([MpvLifecycle.keepOutgoing]), with the file events
-     * mpv reported of it meanwhile, which answered nothing then: the event lane tells the app of them ([tellKept]).
+     * After [refused], the file mpv plays on is current again ([MpvLifecycle.keepOutgoing]), with the file events mpv
+     * reported of it meanwhile, which answered nothing then: the event lane tells the app of them ([tellKept]). When
+     * the load current again is one mpv was never sent ([UnsentLoad.replaced]), it goes to mpv now, or once the host's
+     * Surface comes.
      */
-    private fun keepPlayingFile() {
+    private fun keepPlayingFile(refused: UnsentLoad) {
         publish {
             val kept = keepOutgoing()
             if (MpvLifecycle.KeptEvent.STARTED in kept.events) hdrTransferSeen = false
             untoldKept += kept
         }
         loadEntries.deliverInOrder { tellKept(synchronized(stateLock) { takeKept() }) }
+        refused.replaced?.let { givenBack ->
+            pendingLoad = givenBack
+            // After this load's own refusal has run its course; a newer load meanwhile replaces it again.
+            submit("given-back load") { if (host == null || onRealSurface()) runPendingLoad() }
+        }
     }
 
     /** What [untoldKept] holds, now emptied; under stateLock. */
@@ -1301,9 +1319,9 @@ public class MpvPlayerEngine(
     }
 
     private fun runPendingLoad() {
-        val (id, request) = pendingLoad ?: return
+        val load = pendingLoad ?: return
         pendingLoad = null
-        loadFile(id, request)
+        loadFile(load)
     }
 
     private fun handOff(reason: String) {

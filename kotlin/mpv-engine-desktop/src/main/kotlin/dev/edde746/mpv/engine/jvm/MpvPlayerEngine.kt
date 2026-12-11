@@ -106,7 +106,8 @@ public class MpvPlayerEngine internal constructor(
     private var videoReady = false
     /** Why mpv or its video output can't work (no core, no canvas, a host that failed): each [load] fails with it. */
     private var videoFailure: EngineError? = null
-    private var pendingLoad: LoadRequest? = null
+    /** A load waiting for the video output ([onVideoReady]). */
+    private var pendingLoad: Load? = null
     /** The viewer's pause: mpv's, but while the lifecycle holds for a display switch ([holdForDisplay]). */
     private var desiredPause = false
     private val pendingTracks = linkedMapOf<TrackKind, Long?>()
@@ -212,6 +213,8 @@ public class MpvPlayerEngine internal constructor(
     override fun load(request: LoadRequest): Long {
         val id = lifecycle.nextLoadId()
         post {
+            // What this load replaces, for a refusal to give back ([refuse]).
+            val next = Load(request, replaced = pendingLoad, outgoingSubtitles = pendingSubtitles.toList())
             pendingSubtitles.clear()
             update {
                 load(id)
@@ -219,8 +222,8 @@ public class MpvPlayerEngine internal constructor(
             }
             when {
                 videoFailure != null -> {}
-                videoReady -> startLoad(request)
-                else -> pendingLoad = request
+                videoReady -> startLoad(next)
+                else -> pendingLoad = next
             }
         }
         return id
@@ -262,7 +265,7 @@ public class MpvPlayerEngine internal constructor(
             val c = core
             val pending = pendingLoad
             when {
-                pending != null -> pendingLoad = pending.copy(startSeconds = seconds)
+                pending != null -> pendingLoad = pending.copy(request = pending.request.copy(startSeconds = seconds))
                 c != null -> logIfFailed("seek", c.command("seek", num(seconds), if (exact) "absolute+exact" else "absolute+keyframes"))
             }
         }
@@ -693,17 +696,26 @@ public class MpvPlayerEngine internal constructor(
             return
         }
         videoReady = true
-        pendingLoad?.let(::startLoad)
+        val load = pendingLoad
         pendingLoad = null
+        load?.let(::startLoad)
     }
+
+    /**
+     * A load as this thread sends it ([startLoad]), with what a refusal of it gives back ([refuse]): the load it
+     * replaced when mpv was never sent that one ([replaced]), and the subtitles that waited for the replaced load's file
+     * ([outgoingSubtitles]).
+     */
+    private data class Load(val request: LoadRequest, val replaced: Load?, val outgoingSubtitles: List<List<String>>)
 
     /**
      * The file's values as properties ([MpvLoad]), then a plain loadfile: the files mpv opens from this one's playlist
      * keep them. A value ([MpvLoad.refusalFailsLoad]) or loadfile mpv refuses refuses the load ([refuse]): nothing
      * replaces the file playing. A refused playback default is only logged.
      */
-    private fun startLoad(request: LoadRequest) {
+    private fun startLoad(load: Load) {
         val c = core ?: return
+        val request = load.request
         // The decoding and cache options are written only when they change: a `hwdec` write re-creates the playing
         // file's decoder. An extra option or a line of the user's mpv.conf of the same name wins.
         val decoding = MpvLoad.decodingOptions(request.options, request.live).filter { (name, value) -> name !in options.extraOptions && c.getString(name) != value }
@@ -711,11 +723,11 @@ public class MpvPlayerEngine internal constructor(
         val values = userConfig.yielding(decoding + fileValues) + ("http-header-fields" to MpvLoad.headerFields(request.headers))
         for ((name, value) in values) {
             val rc = c.setString(name, value)
-            if (rc < 0 && MpvLoad.refusalFailsLoad(name)) return refuse(name, rc)
+            if (rc < 0 && MpvLoad.refusalFailsLoad(name)) return refuse(load, name, rc)
             logIfFailed(name, rc)
         }
         val (rc, entry) = c.loadfile(request.url, "replace")
-        if (rc < 0) return refuse("loadfile", rc)
+        if (rc < 0) return refuse(load, "loadfile", rc)
         // The load sent is the latest ([load]); its file's events are told apart by the entry ([loadEntries]).
         val id = lifecycle.state.loadId
         if (entry != null) {
@@ -726,15 +738,20 @@ public class MpvPlayerEngine internal constructor(
     }
 
     /**
-     * mpv refused [what] of the load with [rc]: the load fails with mpv's reason, then the file mpv plays on is current
-     * again ([MpvLifecycle.keepOutgoing]), with what mpv reported of it meanwhile: its first file-loaded that answered
-     * nothing then adds the subtitles waiting for it now, as that file-loaded would have.
+     * mpv refused [what] of [load] with [rc]: the load fails with mpv's reason, then the load it replaced is current
+     * again ([MpvLifecycle.keepOutgoing]) with the subtitles that waited for its file, and what mpv reported of it
+     * meanwhile: its first file-loaded that answered nothing then adds those subtitles now, as that file-loaded would
+     * have. A load current again that mpv was never sent goes to mpv now: the video output is ready, as this load's
+     * send shows.
      */
-    private fun refuse(what: String, rc: Int) {
+    private fun refuse(load: Load, what: String, rc: Int) {
         update { fail(EngineError("$what: ${MpvCore.errorString(rc)}", kind = MpvState.errorKind(rc))) }
+        pendingSubtitles.clear()
+        pendingSubtitles += load.outgoingSubtitles
         var opened = false
         update { opened = MpvLifecycle.KeptEvent.OPENED in keepOutgoing().events }
         if (opened) addPendingSubtitles()
+        load.replaced?.let(::startLoad)
     }
 
     /** The subtitles added before the load's file opened ([addSubtitle]), now that it did. */

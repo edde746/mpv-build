@@ -503,6 +503,43 @@ class MpvPlayerEngineDeviceTest {
     }
 
     /**
+     * A load waiting for its host's Surface, replaced by a next load that a failing document refuses once the Surface
+     * comes, comes back and goes to mpv then: it plays.
+     */
+    @Test
+    fun aLoadWaitingForItsSurfaceComesBackWhenTheNextLoadIsRefused() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val own = MpvPlayerEngine(instrumentation.targetContext, AndroidEngineOptions { extraOptions = mapOf("ao" to "null") })
+        val states = AtomicReference(EngineState())
+        own.setListener(object : PlayerEngineListener {
+            override fun onState(state: EngineState) {
+                states.set(state)
+                synchronized(lock) { lock.notifyAll() }
+            }
+        })
+        val consumer = HandlerThread("test-surface").apply { start() }
+        val reader = ImageReader.newInstance(1920, 1080, ImageFormat.PRIVATE, 3)
+        reader.setOnImageAvailableListener({ it.acquireLatestImage()?.close() }, Handler(consumer.looper))
+        var view: MpvVideoView? = null
+        try {
+            // A bound host that has no Surface yet: both loads wait for it, the second replacing the first.
+            instrumentation.runOnMainSync { view = MpvVideoView(instrumentation.targetContext).apply { setEngine(own) } }
+            val first = own.load(LoadRequest(url = url, options = OPTIONS))
+            own.load(LoadRequest(url = SlowDocumentProvider.uri("missing"), options = OPTIONS))
+            // The executor runs calls in order: once this read returns, mpv has started and both loads wait.
+            own.properties(emptyList(), timeoutMs = 10_000)
+            assertFalse(states.get().loaded, "nothing opens before the Surface: ${states.get()}")
+            own.attachSurface(reader.surface)
+            await("the first load to play", states, failOnError = false) { it.loadId == first && it.loaded && it.positionSeconds > 0.5 }
+        } finally {
+            instrumentation.runOnMainSync { view?.setEngine(null) }
+            own.release()
+            reader.close()
+            consumer.quitSafely()
+        }
+    }
+
+    /**
      * While the app leaves the demuxer cache to the engine it is the device memory's ([DemuxerBudget.forDeviceMemory],
      * the file's own on a device with the memory for it); critical memory pressure gives the back cache up and holds
      * read-ahead to its floor, at once on the playing file.

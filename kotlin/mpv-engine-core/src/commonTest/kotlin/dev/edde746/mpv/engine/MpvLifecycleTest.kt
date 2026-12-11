@@ -406,6 +406,34 @@ class MpvLifecycleTest {
         assertFalse(mpv.state.loaded, "the last file's frame isn't up")
     }
 
+    /**
+     * A load given back by a refusal before its file started (one never sent, waiting for the video output) can be
+     * refused in turn: that gives back the file it replaced. Once a file starts, there is nothing left to give back.
+     */
+    @Test
+    fun aLoadGivenBackBeforeItsFileStartedCanBeRefusedInTurn() {
+        playing()
+        mpv.double("time-pos", 42.0)
+        mpv.load(2)
+        mpv.load(3)
+        mpv.keepOutgoing()
+        assertEquals(2L, mpv.state.loadId)
+        assertTrue(mpv.state.buffering, "load 2 still to open")
+        mpv.keepOutgoing()
+        with(mpv.state) {
+            assertEquals(1L, loadId)
+            assertTrue(loaded)
+            assertEquals(42.0, positionSeconds)
+        }
+
+        mpv.load(4)
+        assertTrue(mpv.startFileOf(4))
+        mpv.load(5)
+        mpv.keepOutgoing()
+        assertEquals(4L, mpv.state.loadId)
+        assertFailsWith<IllegalStateException>("load 4's file started: nothing before it comes back") { mpv.keepOutgoing() }
+    }
+
     /** The newer load's own start replaces the file: what the older load's file did meanwhile is gone for good. */
     @Test
     fun aStartedLoadDropsTheReplacedLoadsFileEvents() {
