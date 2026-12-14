@@ -13,7 +13,8 @@ import kotlin.math.roundToInt
  *   which also keeps Amlogic video from juddering.
  * - `vo-mediacodec-letterbox-fill=no` on Amlogic devices but Amazon's: their display pipeline raises opaque black on a
  *   graphics layer in Dolby Vision output and scans a transparent area out black, so the plane's black letterbox fill
- *   came out gray; MediaTek boxes, and the Amlogic Fire TV Cube, need the opaque fill.
+ *   came out gray; MediaTek boxes, and the Amlogic Fire TV Cube, need the opaque fill. Sony TVs raise the opaque black
+ *   in HDR10 too and show the transparent area black, whatever their chip (a MediaTek MT5891).
  *
  * Before API 31 (the Fire TV Stick 4K's 30) the hardware names the chip: MediaTek's is its part number (`mt8696`),
  * Amlogic's is `amlogic` (as on an S905X4 box) or a `meson` board.
@@ -26,7 +27,9 @@ internal fun osdPlaneOptions(socManufacturer: String?, hardware: String, manufac
     }
     return buildMap {
         if (tv && (vendor == "amlogic" || vendor == "mediatek")) put("vo-mediacodec-osd-vsync-delay", "1")
-        if (vendor == "amlogic" && !manufacturer.equals("Amazon", ignoreCase = true)) put("vo-mediacodec-letterbox-fill", "no")
+        if (vendor == "amlogic" && !manufacturer.equals("Amazon", ignoreCase = true) ||
+            tv && manufacturer.equals("Sony", ignoreCase = true)
+        ) put("vo-mediacodec-letterbox-fill", "no")
     }
 }
 

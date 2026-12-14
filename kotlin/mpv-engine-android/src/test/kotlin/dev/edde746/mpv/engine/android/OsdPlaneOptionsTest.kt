@@ -47,6 +47,14 @@ class OsdPlaneOptionsTest {
     }
 
     @Test
+    fun sonyTvsLeaveTheLetterboxTransparent() {
+        // A BRAVIA (MT5891), before API 31.
+        assertEquals(mapOf(delay, noFill), osdPlaneOptions(null, "mt5891", "Sony", tv = true))
+        assertEquals(mapOf(delay, noFill), osdPlaneOptions("Mediatek", "mt5895", "Sony", tv = true))
+        assertEquals(emptyMap(), osdPlaneOptions("Qualcomm", "qcom", "Sony", tv = false))
+    }
+
+    @Test
     fun fullResolutionLeavesThePlaneFollowingItsView() {
         assertNull(osdPlaneFixedSize(1920, 1080, 1.0))
     }
