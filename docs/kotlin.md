@@ -12,9 +12,10 @@ repository's libmpv, and of the Android library they run on:
 
 The package is `dev.edde746.mpv.engine` (`.jvm`, `.android` for the platform
 modules). Every module's version is `mpvEngine.version` in
-`kotlin/gradle.properties`. They are published on Maven Central, under the
-GPL-3.0 like the rest of this repository: an app that ships them is bound by its
-terms.
+`kotlin/gradle.properties`. They are published to the Maven repository
+https://edde746.github.io/maven/ ([edde746/maven](https://github.com/edde746/maven)),
+under the GPL-3.0 like the rest of this repository: an app that ships them is
+bound by its terms.
 
 ## Using it
 
@@ -29,8 +30,12 @@ libmpv handle.
 // settings.gradle.kts
 dependencyResolutionManagement {
     repositories {
+        exclusiveContent {
+            forRepository { maven("https://edde746.github.io/maven/") }
+            filter { includeGroup("dev.edde746") }
+        }
         google()       // Android and Compose dependencies
-        mavenCentral() // dev.edde746 and the rest
+        mavenCentral() // the rest
     }
 }
 
@@ -263,8 +268,8 @@ release ended (`ReleaseOutcome`):
 
 `mpv-engine-android` depends on `dev.edde746:mpv-android` at its own version:
 the AAR `artifacts.json` pins at the commit the `kotlin/v<version>` tag names,
-which the release checks against its sha256 and publishes unchanged to Maven
-Central. Nothing beyond `mavenCentral()` and `google()` is needed. It is the
+which the release checks against its sha256 and publishes unchanged beside the
+engine. Nothing beyond the repositories above is needed. It is the
 engine's native runtime and has no public API: the engine depends on it as an
 implementation detail (so an app doesn't compile against it), and its classes
 in `com.edde746.mpv` may change in any release. Apps use `mpv-engine-android`.
@@ -358,7 +363,8 @@ device tests run only by hand, as above.
 ## Publishing
 
 A tag `kotlin/v<version>` publishes every module, `mpv-android` included, to
-Maven Central (`.github/workflows/publish-kotlin.yml`):
+[edde746/maven](https://github.com/edde746/maven), which GitHub Pages serves at
+https://edde746.github.io/maven/ (`.github/workflows/publish-kotlin.yml`):
 
 1. `verify` checks that the tag's version is `mpvEngine.version`, that `main`
    holds the tagged commit and that the Libraries workflow
@@ -367,10 +373,11 @@ Maven Central (`.github/workflows/publish-kotlin.yml`):
    (`scripts/keys.py verify --platform-group android`), builds and tests,
    stages the publication and runs the consumer check.
 2. `publish` runs in the `release` environment once a maintainer approves it:
-   `./gradlew publishToMavenCentral` signs and uploads one deployment and waits
-   until Central has validated it.
-3. A maintainer publishes the deployment from the Central Portal
-   (Deployments, Publish). A version on Central can't be replaced or removed.
+   `./gradlew publishAllPublicationsToPagesRepository` signs every module and
+   publishes it into a checkout of edde746/maven, which the job pushes as the
+   commit `dev.edde746 mpv-build kotlin <version>`; it fails rather than
+   replace a file a published version holds. Pages serves it a minute or two
+   later. No javadoc jars are published: only Maven Central asks for them.
 
 So: merge to `main`, wait for the Libraries workflow to pass, then push the tag
 on that commit. A dispatch of the workflow runs `verify` alone.
@@ -387,11 +394,11 @@ today:
 
 - **Environment `release`** (Settings, Environments): a required reviewer,
   deployment branches and tags limited to the tag patterns `kotlin/v*` and
-  `gradle-plugin/v*`, and the secrets `MAVEN_CENTRAL_USERNAME`,
-  `MAVEN_CENTRAL_PASSWORD` (a Central Portal user token), `SIGNING_KEY` (the
+  `gradle-plugin/v*`, and the secrets `MAVEN_REPO_DEPLOY_KEY` (the private
+  half of edde746/maven's write deploy key), `SIGNING_KEY` (the
   ASCII-armoured private key) and `SIGNING_KEY_PASSWORD`, which no other
   workflow can read. With a single maintainer, the reviewer approves their own
-  deployment: the approval is a pause before the upload, not a second person's
+  deployment: the approval is a pause before the publish, not a second person's
   check.
 - **Tag ruleset** on `kotlin/v*` and `gradle-plugin/v*`: only maintainers may
   create them, and nobody else may update or delete them. The repository
@@ -421,7 +428,13 @@ against its sha256 and extracts it into `build/mpv/<variant>/`, for
 // settings.gradle.kts
 pluginManagement {
     repositories {
-        mavenCentral()
+        exclusiveContent {
+            forRepository { maven("https://edde746.github.io/maven/") }
+            filter {
+                includeGroup("dev.edde746")
+                includeGroup("dev.edde746.mpv-artifacts")
+            }
+        }
         gradlePluginPortal()
     }
 }
@@ -494,6 +507,7 @@ change). `./gradlew publishAllPublicationsToStagingRepository` then
 `consumer-check/run.sh` applies the staged plugin in a build with a lock from
 this commit's `artifacts.json` and fetches `windows/x86_64` through it. A tag
 `gradle-plugin/v<version>` publishes it as the Kotlin engine is published
-(`.github/workflows/publish-gradle-plugin.yml`, the same `verify`, `release`
-environment and Portal step), its version being
+(`.github/workflows/publish-gradle-plugin.yml`, the same `verify` and `release`
+environment, committing `dev.edde746 mpv-build gradle-plugin <version>`), its
+version being
 `gradle-plugin/build.gradle.kts`'s.

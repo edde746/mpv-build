@@ -1,12 +1,10 @@
-import com.vanniktech.maven.publish.DeploymentValidation
+import com.vanniktech.maven.publish.JavadocJar
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.abi.ExperimentalAbiValidation
 
 plugins {
     `kotlin-dsl`
     id("com.vanniktech.maven.publish") version "0.37.0"
-    // The -javadoc.jar: the KDoc as javadoc (the publishing plugin picks Dokka up).
-    id("org.jetbrains.dokka-javadoc") version "2.3.1"
 }
 
 group = "dev.edde746"
@@ -43,30 +41,37 @@ kotlin {
 @OptIn(ExperimentalAbiValidation::class)
 tasks.named("check") { dependsOn(kotlin.abiValidation.checkTaskProvider) }
 
-// Every archive (the plugin's jar, its sources and javadoc jars) carries the GPL's text and the notice.
+// Every archive (the plugin's jar and its sources jar) carries the GPL's text and the notice.
 tasks.withType<AbstractArchiveTask>().configureEach {
     from(files("../LICENSE", "NOTICE")) { into("META-INF/licenses/${project.name}") }
 }
 
-// `./gradlew publishAllPublicationsToStagingRepository`: the publication as Central would get it, in
+// `./gradlew publishAllPublicationsToStagingRepository`: the publication as a release publishes it, in
 // build/staging-repo, for the consumer check (consumer-check/) before a release.
+// `./gradlew publishAllPublicationsToPagesRepository -PpagesRepo=<folder>` publishes the plugin and its marker
+// (dev.edde746.mpv-artifacts:dev.edde746.mpv-artifacts.gradle.plugin) into the Maven repository at <folder>, a checkout
+// of edde746/maven (served at https://edde746.github.io/maven/), adding the version to their maven-metadata.xml there.
+// The publish-gradle-plugin workflow does that for a release, signed with the key ORG_GRADLE_PROJECT_signingInMemoryKey
+// and ..._signingInMemoryKeyPassword hold (from the `release` environment).
 publishing {
     repositories {
         maven {
             name = "staging"
             url = uri(layout.buildDirectory.dir("staging-repo"))
         }
+        providers.gradleProperty("pagesRepo").orNull?.let { pagesRepo ->
+            maven {
+                name = "pages"
+                url = uri(pagesRepo)
+            }
+        }
     }
 }
 
-// Maven Central: `./gradlew publishToMavenCentral` uploads and signs the plugin and its marker
-// (dev.edde746.mpv-artifacts:dev.edde746.mpv-artifacts.gradle.plugin) as one deployment and waits until Central has
-// validated it; it is released from the Central Portal (Deployments, Publish). The credentials and the signing key are
-// ORG_GRADLE_PROJECT_mavenCentralUsername, ..._mavenCentralPassword, ..._signingInMemoryKey and
-// ..._signingInMemoryKeyPassword (the publish-gradle-plugin workflow sets them from the `release` environment).
 mavenPublishing {
-    publishToMavenCentral(automaticRelease = false, validateDeployment = DeploymentValidation.VALIDATED)
-    // Central needs every file signed; without a key (publishToMavenLocal, a local build) nothing is.
+    // No javadoc jar: only Maven Central asks for one.
+    configureBasedOnAppliedPlugins(javadocJar = JavadocJar.None())
+    // A release signs every file; without a key (publishToMavenLocal, a local build) nothing is.
     if (providers.gradleProperty("signingInMemoryKey").isPresent) {
         signAllPublications()
     }

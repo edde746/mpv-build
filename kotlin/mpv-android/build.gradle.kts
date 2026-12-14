@@ -1,6 +1,7 @@
 // dev.edde746:mpv-android: the mpv-android AAR artifacts.json pins (platforms/android/lib, built by the publish
 // workflow: the JNI glue and its Kotlin API, libmpv, FFmpeg and libc++_shared.so for every ABI, the licence texts of
-// each under assets/licenses/), republished unchanged so mpv-engine-android's consumers resolve it from Maven Central.
+// each under assets/licenses/), republished unchanged so mpv-engine-android's consumers resolve it from the same Maven
+// repository.
 // The bytes are the ones the settings' Ivy repository resolves from the pinned GitHub release, checked against
 // artifacts.json's sha256 before anything publishes them. Its sources jar is platforms/android/lib/src/main, which the
 // release workflow proves is what the pinned AAR was built from (`scripts/keys.py verify --platform-group android`).
@@ -73,7 +74,6 @@ val sourcesJar = tasks.register<Jar>("sourcesJar") {
     archiveClassifier.set("sources")
     from(rootProject.file("../platforms/android/lib/src/main"))
 }
-val javadocJar = tasks.register<Jar>("javadocJar") { archiveClassifier.set("javadoc") }
 
 publishing {
     publications.register<MavenPublication>("maven") {
@@ -81,7 +81,6 @@ publishing {
         artifactId = "mpv-android"
         artifact(verifyAar.flatMap { it.output }) { extension = "aar" }
         artifact(sourcesJar)
-        artifact(javadocJar)
         pom {
             packaging = "aar"
             // Its Kotlin API needs the standard library; the AAR names nothing else.

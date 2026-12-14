@@ -53,14 +53,16 @@ Consumer notes (pkg-config, AVPlayer passthrough, spatial audio, MpvEngine):
 **Android AAR.** Resolve `edde746:mpv-android:<key>@aar` through an Ivy
 repository on the AAR's release URL; the key, sha256 and release come from
 `artifacts.json`. Each Kotlin engine release also publishes the AAR its commit
-pins, unchanged, as `dev.edde746:mpv-android:<version>` on Maven Central.
+pins, unchanged, as `dev.edde746:mpv-android:<version>` to
+https://edde746.github.io/maven/.
 Setup, API and helpers: [docs/android.md](docs/android.md).
 
 **Kotlin engine.** `dev.edde746:mpv-engine-desktop` (Windows, Linux) and
-`dev.edde746:mpv-engine-android` on Maven Central play media with these
-binaries; both bring the multiplatform `dev.edde746:mpv-engine-core`, and the
-Android engine brings `dev.edde746:mpv-android`. Consumers compile with Kotlin
-2.4 and resolve from `mavenCentral()` and `google()`. Setup, requirements and
+`dev.edde746:mpv-engine-android` play media with these binaries; both bring
+the multiplatform `dev.edde746:mpv-engine-core`, and the Android engine brings
+`dev.edde746:mpv-android`. Consumers compile with Kotlin 2.4 and resolve
+`dev.edde746` from https://edde746.github.io/maven/, the rest from
+`mavenCentral()` and `google()`. Setup, requirements and
 tests: [docs/kotlin.md](docs/kotlin.md).
 
 **Linux and Windows.** Download the asset named in `artifacts.json`
@@ -346,8 +348,8 @@ source>`, copied unchanged from the source the build compiled.
 comments cut out as `<file>.txt`, the licence files of every Rust crate
 linked).
 
-The Maven Central artifacts of the Kotlin engine and the Gradle plugin (every
-jar, AAR and klib, and their sources and javadoc jars) carry this repository's
+The Maven artifacts of the Kotlin engine and the Gradle plugin (every jar, AAR
+and klib, and their sources jars) carry this repository's
 `LICENSE` and a `NOTICE` under `META-INF/licenses/<module>/`; the Kotlin
 engine's `NOTICE` adds the ISC notice of mpv's client API headers its desktop
 bindings are generated from. `dev.edde746:mpv-android` is the

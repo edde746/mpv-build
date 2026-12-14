@@ -1,7 +1,7 @@
 import com.android.build.api.artifact.ScopedArtifact
 import com.android.build.api.variant.LibraryAndroidComponentsExtension
 import com.android.build.api.variant.ScopedArtifacts
-import com.vanniktech.maven.publish.DeploymentValidation
+import com.vanniktech.maven.publish.JavadocJar
 import com.vanniktech.maven.publish.MavenPublishBaseExtension
 import java.util.jar.JarFile
 import kotlinx.validation.api.dump
@@ -29,7 +29,6 @@ plugins {
     alias(libs.plugins.android.library) apply false
     alias(libs.plugins.android.kmp.library) apply false
     alias(libs.plugins.maven.publish) apply false
-    alias(libs.plugins.dokka) apply false
 }
 
 /**
@@ -81,16 +80,17 @@ abstract class CheckAndroidAbi : DefaultTask() {
     }
 }
 
-// Every module publishes as dev.edde746:<module> at gradle.properties' mpvEngine.version. Maven Central:
-// `./gradlew publishToMavenCentral` uploads and signs every module as one deployment and waits until Central has
-// validated it; it is released from the Central Portal (Deployments, Publish). The credentials and the signing key are
-// ORG_GRADLE_PROJECT_mavenCentralUsername, ..._mavenCentralPassword, ..._signingInMemoryKey and
-// ..._signingInMemoryKeyPassword (the publish-kotlin workflow sets them from the `release` environment).
+// Every module publishes as dev.edde746:<module> at gradle.properties' mpvEngine.version.
+// `./gradlew publishAllPublicationsToPagesRepository -PpagesRepo=<folder>` publishes every module into the Maven
+// repository at <folder>, a checkout of edde746/maven (served at https://edde746.github.io/maven/), adding the version
+// to each module's maven-metadata.xml there. The publish-kotlin workflow does that for a release, signed with the key
+// ORG_GRADLE_PROJECT_signingInMemoryKey and ..._signingInMemoryKeyPassword hold (from the `release` environment).
+// No javadoc jars: only Maven Central asks for them.
 subprojects {
     group = "dev.edde746"
     version = providers.gradleProperty("mpvEngine.version").get()
 
-    // Every archive a module publishes (jars, sources and javadoc jars, AARs, klibs) carries the GPL's text and the
+    // Every archive a module publishes (jars, sources jars, AARs, klibs) carries the GPL's text and the
     // notice, under a folder of the module's own so a fat jar or an APK keeps every module's.
     val licenses = files(rootProject.file("../LICENSE"), rootProject.file("NOTICE"))
     val licenseDir = "META-INF/licenses/${project.name}"
@@ -109,9 +109,6 @@ subprojects {
                 else -> throw GradleException("${project.path}: no ABI validation for ${kotlin::class}")
             }
             tasks.named("check") { dependsOn(check) }
-            // The -javadoc.jar: the KDoc rendered by Dokka, which the publishing plugin picks up. (AGP renders an
-            // Android library's itself.)
-            pluginManager.apply("org.jetbrains.dokka")
         }
     }
     // An Android library: the same tasks and dump over its release classes.
@@ -141,8 +138,15 @@ subprojects {
         tasks.named("check") { dependsOn(check) }
     }
 
+    // The modules on the full plugin (mpv-android publishes its AAR by hand on the base plugin): a module's own plugins
+    // are applied before this one, so the plugin picks its platform from them now.
+    plugins.withId("com.vanniktech.maven.publish") {
+        extensions.configure<MavenPublishBaseExtension> {
+            configureBasedOnAppliedPlugins(javadocJar = JavadocJar.None())
+        }
+    }
     plugins.withId("com.vanniktech.maven.publish.base") {
-        // `./gradlew publishAllPublicationsToStagingRepository`: the publication as Central would get it, in
+        // `./gradlew publishAllPublicationsToStagingRepository`: the publication as a release publishes it, in
         // build/staging-repo, for the consumer check (consumer-check/) before a release.
         extensions.configure<PublishingExtension> {
             repositories {
@@ -150,11 +154,16 @@ subprojects {
                     name = "staging"
                     url = uri(rootProject.layout.buildDirectory.dir("staging-repo"))
                 }
+                providers.gradleProperty("pagesRepo").orNull?.let { pagesRepo ->
+                    maven {
+                        name = "pages"
+                        url = uri(pagesRepo)
+                    }
+                }
             }
         }
         extensions.configure<MavenPublishBaseExtension> {
-            publishToMavenCentral(automaticRelease = false, validateDeployment = DeploymentValidation.VALIDATED)
-            // Central needs every file signed; without a key (publishToMavenLocal, a local build) nothing is.
+            // A release signs every file; without a key (publishToMavenLocal, a local build) nothing is.
             if (providers.gradleProperty("signingInMemoryKey").isPresent) {
                 signAllPublications()
             }

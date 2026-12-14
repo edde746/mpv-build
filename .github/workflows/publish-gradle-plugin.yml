@@ -1,15 +1,16 @@
 name: Publish Gradle plugin
 
-# Uploads gradle-plugin/ to Maven Central (dev.edde746:mpv-artifacts-gradle-plugin and the marker of the plugin
-# dev.edde746.mpv-artifacts) when a tag gradle-plugin/v<version> is pushed, as one deployment that Central validates.
-# Nothing is public until the deployment is published from the Central Portal (Deployments, Publish); a version on
-# Central can't be replaced or removed.
+# Publishes gradle-plugin/ (dev.edde746:mpv-artifacts-gradle-plugin and the marker of the plugin
+# dev.edde746.mpv-artifacts) into edde746/maven, the Maven repository GitHub Pages serves at
+# https://edde746.github.io/maven/, when a tag gradle-plugin/v<version> is pushed: one signed commit
+# `dev.edde746 mpv-build gradle-plugin <version>`. Gradle publishes into a checkout of it, so the maven-metadata.xml
+# there gains the version beside the earlier ones; a published version is never replaced.
 #
 # The tag must be gradle-plugin/build.gradle.kts's version on a commit of main whose push the Libraries workflow passed.
-# Before anything is uploaded, `verify` builds and tests that commit, stages the publication and applies it in a consumer
-# build that fetches through it (gradle-plugin/consumer-check). `publish` then runs in the `release` environment, which
-# alone holds the Central credentials and the signing key and which a maintainer approves (docs/kotlin.md, Publishing).
-# A dispatch runs `verify` only.
+# Before anything is published, `verify` builds and tests that commit, stages the publication and applies it in a
+# consumer build that fetches through it (gradle-plugin/consumer-check). `publish` then runs in the `release`
+# environment, which alone holds edde746/maven's deploy key and the signing key and which a maintainer approves
+# (docs/kotlin.md, Publishing). A dispatch runs `verify` only.
 on:
   push:
     tags:
@@ -75,6 +76,13 @@ jobs:
         working-directory: gradle-plugin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # After the checkout above, which would clean it away. The deploy key is the one credential that can push there.
+      - name: Check out edde746/maven
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: edde746/maven
+          ssh-key: ${{ secrets.MAVEN_REPO_DEPLOY_KEY }}
+          path: maven-repo
       - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
         with:
           distribution: temurin
@@ -82,9 +90,20 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-read-only: true
-      - run: ./gradlew publishToMavenCentral --no-configuration-cache
+      - name: Publish into edde746/maven
+        run: ./gradlew publishAllPublicationsToPagesRepository "-PpagesRepo=$GITHUB_WORKSPACE/maven-repo"
         env:
-          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
-          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
           ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_KEY }}
           ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_KEY_PASSWORD }}
+      # A consumer that resolved a version must keep getting the same bytes, so a release only adds files: the one
+      # kind of file it may change is maven-metadata.xml (and its checksums). The added files go to the run's summary.
+      - name: Commit and push the release
+        working-directory: maven-repo
+        run: |
+          replaced=$(git diff --name-only | grep -v '/maven-metadata\.xml' || true)
+          [[ -z "$replaced" ]] || { echo "::error::$GITHUB_REF_NAME would replace published files:"; echo "$replaced"; exit 1; }
+          git add -A
+          { echo "$GITHUB_REF_NAME"; echo '```'; git diff --cached --name-only --diff-filter=A; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit --quiet -m "dev.edde746 mpv-build gradle-plugin ${GITHUB_REF_NAME#gradle-plugin/v}"
+          git push
