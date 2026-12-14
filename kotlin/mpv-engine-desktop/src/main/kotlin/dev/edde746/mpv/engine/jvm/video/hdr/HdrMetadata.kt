@@ -270,10 +270,9 @@ internal fun usableTargetPeak(nits: Long, volumeMax: Long): Long {
 
 /**
  * The single gate. The setting, the compositor's capabilities, the output's state and the file must all allow it
- * before the plane is described as HDR; any one failing leaves mpv on its own defaults for every output colour
- * property, so an undescribed surface gets what plain mpv gives, and plain SDR playback is untouched. Described in
- * player mode, mpv maps to the display's peak clamped to the curve's volume, so the peak handed to mpv and the one
- * declared are the same number.
+ * before the plane is described as HDR; any one failing leaves the plane undescribed, mpv mapping an HDR source to SDR
+ * ([OutputColour.apply]), and plain SDR playback untouched. Described in player mode, mpv maps to the display's peak
+ * clamped to the curve's volume, so the peak handed to mpv and the one declared are the same number.
  */
 internal fun decideHdr(inputs: HdrInputs, source: HdrMetadata): HdrDecision {
     val describe = inputs.allowed && inputs.clientCanDescribe && inputs.outputIsHdr && inputs.sourceDescribable &&

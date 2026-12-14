@@ -311,9 +311,9 @@ class HdrMetadataTest {
         assertEquals(600L, decision.targetPeakNits)
     }
 
-    /** Undescribed, every veto leaves mpv on its own defaults, as plain mpv plays the file, in either mode. */
+    /** Every veto leaves the plane undescribed with no peak for mpv, in either mode. */
     @Test
-    fun anUndescribedSourceLeavesMpvOnItsDefaults() {
+    fun everyVetoLeavesThePlaneUndescribed() {
         val vetoes = listOf(
             allGatesPass.copy(allowed = false),
             allGatesPass.copy(clientCanDescribe = false),

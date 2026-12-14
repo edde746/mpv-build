@@ -36,7 +36,7 @@ class OutputColourTest {
 
     /** A real HDR state first, so rollbacks restore values mpv held rather than the all-"auto" defaults. */
     private fun applyPqBaseline() {
-        assertEquals(Result.APPLIED, output.apply(SourceTransfer.PQ, 0))
+        assertEquals(Result.APPLIED, output.apply(SourceTransfer.PQ, 0, hdrSource = true))
         assertEquals(listOf("pq", "bt.2020", "auto", "auto"), output.applied)
         core.forget()
     }
@@ -45,12 +45,12 @@ class OutputColourTest {
     private fun makeTheStateUnknown() {
         applyPqBaseline()
         core.refusals += listOf(3, 4, 5)
-        assertEquals(Result.UNKNOWN, output.apply(SourceTransfer.HLG, 1000))
+        assertEquals(Result.UNKNOWN, output.apply(SourceTransfer.HLG, 1000, hdrSource = true))
     }
 
     @Test
     fun anHdrRequestWritesTheFourPropertiesPeakLast() {
-        assertEquals(Result.APPLIED, output.apply(SourceTransfer.PQ, 0))
+        assertEquals(Result.APPLIED, output.apply(SourceTransfer.PQ, 0, hdrSource = true))
         assertEquals(
             listOf("target-trc" to "pq", "target-prim" to "bt.2020", "tone-mapping" to "auto", "target-peak" to "auto"),
             core.writes,
@@ -61,7 +61,7 @@ class OutputColourTest {
     /** A peak inside mpv's 10..10000 is named; the operator stays mpv's own while the target is HDR. */
     @Test
     fun anHdrRequestWithADisplayPeakNamesThatPeak() {
-        assertEquals(Result.APPLIED, output.apply(SourceTransfer.HLG, 1000))
+        assertEquals(Result.APPLIED, output.apply(SourceTransfer.HLG, 1000, hdrSource = true))
         assertEquals(
             listOf(
                 "target-trc" to "hlg",
@@ -78,7 +78,7 @@ class OutputColourTest {
     @Test
     fun anSdrRequestWithdrawsEveryHdrProperty() {
         applyPqBaseline()
-        assertEquals(Result.APPLIED, output.apply(SourceTransfer.SDR, 0))
+        assertEquals(Result.APPLIED, output.apply(SourceTransfer.SDR, 0, hdrSource = false))
         assertEquals(
             listOf("target-trc" to "auto", "target-prim" to "auto", "tone-mapping" to "auto", "target-peak" to "auto"),
             core.writes,
@@ -90,7 +90,40 @@ class OutputColourTest {
     @Test
     fun anSdrRequestIgnoresAnyPeak() {
         applyPqBaseline()
-        assertEquals(Result.APPLIED, output.apply(SourceTransfer.SDR, 203))
+        assertEquals(Result.APPLIED, output.apply(SourceTransfer.SDR, 203, hdrSource = false))
+        assertEquals(
+            listOf("target-trc" to "auto", "target-prim" to "auto", "tone-mapping" to "auto", "target-peak" to "auto"),
+            core.writes,
+        )
+        assertEquals(listOf("auto", "auto", "auto", "auto"), output.applied)
+    }
+
+    /**
+     * An HDR source on the undescribed surface is tone-mapped for gamma 2.2, the curve compositors show an undescribed
+     * surface with; mpv's own default there would be BT.1886. Nothing else leaves auto.
+     */
+    @Test
+    fun anSdrRequestForAnHdrSourceEncodesForGamma22() {
+        applyPqBaseline()
+        assertEquals(Result.APPLIED, output.apply(SourceTransfer.SDR, 600, hdrSource = true))
+        assertEquals(
+            listOf(
+                "target-trc" to "gamma2.2",
+                "target-prim" to "auto",
+                "tone-mapping" to "auto",
+                "target-peak" to "auto",
+            ),
+            core.writes,
+        )
+        assertEquals(listOf("gamma2.2", "auto", "auto", "auto"), output.applied)
+    }
+
+    /** The same undescribed surface goes back to mpv's defaults once the source is SDR again. */
+    @Test
+    fun anSdrSourceAfterAnHdrOneReturnsTheCurveToAuto() {
+        assertEquals(Result.APPLIED, output.apply(SourceTransfer.SDR, 0, hdrSource = true))
+        core.forget()
+        assertEquals(Result.APPLIED, output.apply(SourceTransfer.SDR, 0, hdrSource = false))
         assertEquals(
             listOf("target-trc" to "auto", "target-prim" to "auto", "tone-mapping" to "auto", "target-peak" to "auto"),
             core.writes,
@@ -102,10 +135,10 @@ class OutputColourTest {
     @Test
     fun anIdenticalRequestIsSkippedButANarrowlyDifferentOneIsNot() {
         applyPqBaseline()
-        assertEquals(Result.APPLIED, output.apply(SourceTransfer.PQ, 0))
+        assertEquals(Result.APPLIED, output.apply(SourceTransfer.PQ, 0, hdrSource = true))
         assertTrue(core.writes.isEmpty())
 
-        assertEquals(Result.APPLIED, output.apply(SourceTransfer.PQ, 1000))
+        assertEquals(Result.APPLIED, output.apply(SourceTransfer.PQ, 1000, hdrSource = true))
         assertEquals(
             listOf("target-trc" to "pq", "target-prim" to "bt.2020", "tone-mapping" to "auto", "target-peak" to "1000"),
             core.writes,
@@ -113,7 +146,7 @@ class OutputColourTest {
         assertEquals(listOf("pq", "bt.2020", "auto", "1000"), output.applied)
 
         core.forget()
-        assertEquals(Result.APPLIED, output.apply(SourceTransfer.HLG, 1000))
+        assertEquals(Result.APPLIED, output.apply(SourceTransfer.HLG, 1000, hdrSource = true))
         assertEquals(
             listOf(
                 "target-trc" to "hlg",
@@ -131,7 +164,7 @@ class OutputColourTest {
     fun aRefusedStepUnwindsNewestFirstAndReportsRestored() {
         applyPqBaseline()
         core.refusals += 3
-        assertEquals(Result.RESTORED, output.apply(SourceTransfer.HLG, 1000))
+        assertEquals(Result.RESTORED, output.apply(SourceTransfer.HLG, 1000, hdrSource = true))
         assertEquals(
             listOf(
                 "target-trc" to "hlg",
@@ -152,7 +185,7 @@ class OutputColourTest {
     fun aRefusedRollbackForcesSdr() {
         applyPqBaseline()
         core.refusals += listOf(3, 4)
-        assertEquals(Result.FORCED_SDR, output.apply(SourceTransfer.HLG, 1000))
+        assertEquals(Result.FORCED_SDR, output.apply(SourceTransfer.HLG, 1000, hdrSource = true))
         assertEquals(
             listOf(
                 "target-trc" to "hlg",
@@ -175,7 +208,7 @@ class OutputColourTest {
     fun aRefusedForcedSdrReportsUnknown() {
         applyPqBaseline()
         core.refusals += listOf(3, 4, 6)
-        assertEquals(Result.UNKNOWN, output.apply(SourceTransfer.HLG, 1000))
+        assertEquals(Result.UNKNOWN, output.apply(SourceTransfer.HLG, 1000, hdrSource = true))
         assertEquals(
             listOf(
                 "target-trc" to "hlg",
@@ -201,13 +234,13 @@ class OutputColourTest {
         assertEquals(listOf("pq", "bt.2020", "auto", "auto"), output.applied)
 
         val before = core.writes.size
-        assertEquals(Result.APPLIED, output.apply(SourceTransfer.PQ, 0))
+        assertEquals(Result.APPLIED, output.apply(SourceTransfer.PQ, 0, hdrSource = true))
         assertTrue(core.writes.size > before)
         assertEquals(listOf("pq", "bt.2020", "auto", "auto"), output.applied)
 
         // The clean apply made the state known again, so the same request is skipped once more.
         val after = core.writes.size
-        assertEquals(Result.APPLIED, output.apply(SourceTransfer.PQ, 0))
+        assertEquals(Result.APPLIED, output.apply(SourceTransfer.PQ, 0, hdrSource = true))
         assertEquals(after, core.writes.size)
     }
 
@@ -216,7 +249,7 @@ class OutputColourTest {
     fun aRefusalAfterAnUnknownStateIsNotReportedAsRestored() {
         makeTheStateUnknown()
         core.refusals += 6
-        val result = output.apply(SourceTransfer.PQ, 0)
+        val result = output.apply(SourceTransfer.PQ, 0, hdrSource = true)
         assertNotEquals(Result.RESTORED, result)
         assertEquals(Result.UNKNOWN, result)
     }
@@ -227,7 +260,7 @@ class OutputColourTest {
         makeTheStateUnknown()
         core.commandable = false
         val before = core.writes.size
-        assertEquals(Result.UNKNOWN, output.apply(SourceTransfer.PQ, 0))
+        assertEquals(Result.UNKNOWN, output.apply(SourceTransfer.PQ, 0, hdrSource = true))
         assertEquals(before, core.writes.size)
     }
 
@@ -236,7 +269,7 @@ class OutputColourTest {
     fun anUncommandableCoreReportsAKnownStateRestored() {
         applyPqBaseline()
         core.commandable = false
-        assertEquals(Result.RESTORED, output.apply(SourceTransfer.SDR, 203))
+        assertEquals(Result.RESTORED, output.apply(SourceTransfer.SDR, 203, hdrSource = false))
         assertTrue(core.writes.isEmpty())
         assertEquals(listOf("pq", "bt.2020", "auto", "auto"), output.applied)
     }

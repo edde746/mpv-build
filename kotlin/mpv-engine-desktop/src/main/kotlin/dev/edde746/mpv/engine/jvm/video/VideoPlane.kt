@@ -801,7 +801,7 @@ internal class VideoPlane private constructor(
         } else {
             null
         }
-        when (val result = colour.apply(transfer, decision.targetPeakNits)) {
+        when (val result = colour.apply(transfer, decision.targetPeakNits, source.isHdr)) {
             OutputColour.Result.APPLIED -> {
                 surfaceLock.withLock {
                     if (description != null) {
