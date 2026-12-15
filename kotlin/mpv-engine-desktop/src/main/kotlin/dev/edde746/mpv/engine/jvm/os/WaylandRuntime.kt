@@ -24,10 +24,10 @@ import org.jetbrains.skiko.swing.SkiaSwingLayer
  */
 internal object WaylandRuntime {
     /** The Compose Multiplatform release the engine is built against: the module depends on it strictly. */
-    const val COMPOSE = "1.12.1"
+    const val COMPOSE = "1.13.0"
 
     /** The Skiko release [COMPOSE] brings. */
-    const val SKIKO = "0.150.1"
+    const val SKIKO = "0.156.1"
 
     /** The JetBrains Runtime the Wayland internals were verified on. */
     const val JBR = "25.0.4.1 (b623.69)"

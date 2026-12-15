@@ -61,7 +61,7 @@ dependencies {
   }
   ```
 - **Desktop.** See [Desktop engine](#desktop-engine) below: JDK 25,
-  Compose Multiplatform 1.12.1 exactly, and an mpv-build libmpv.
+  Compose Multiplatform 1.13.0 exactly, and an mpv-build libmpv.
 - **Without Gradle** (Maven, Bazel, a plain classpath): Gradle's module
   metadata is what leads a consumer of `dev.edde746:mpv-engine-core` to its JVM
   or Android artifact, and nothing else reads it. Name the platform artifact
@@ -118,7 +118,7 @@ The app passes in what is its own:
   name on the module path). Without it, `MpvPlayerEngine(...)` and
   `desktopAudioPlayer(...)` throw at construction, naming the flag. On Windows
   the engine needs no `--add-exports`; on Linux see below.
-- **Compose Multiplatform 1.12.1 exactly** (Skiko 0.150.1). The video hosts
+- **Compose Multiplatform 1.13.0 exactly** (Skiko 0.156.1). The video hosts
   read Compose's Skiko canvas, whose internals change between releases, so the
   module declares Compose `strictly`: a build that resolves another version
   fails at dependency resolution instead of at playback. Its
@@ -147,8 +147,8 @@ color-management-v1).
   `--add-exports=java.desktop/sun.awt.wl=ALL-UNNAMED`. No
   `-Dawt.toolkit.name` (the engine picks the toolkit), and never
   `-Dsun.java2d.uiScale` (the window would shrink at fractional scales).
-- **Compose and Skiko:** exactly Compose Multiplatform 1.12.1 (the module
-  depends on it `strictly`) with its Skiko 0.150.1: the window draws through
+- **Compose and Skiko:** exactly Compose Multiplatform 1.13.0 (the module
+  depends on it `strictly`) with its Skiko 0.156.1: the window draws through
   Compose's experimental `RenderSettings.SwingGraphics` and a Skiko internal.
 - **Start:** call `WaylandSession.useNativeToolkit()` first thing in `main`,
   before anything touches AWT. In a Wayland session it checks everything above
