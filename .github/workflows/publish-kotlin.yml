@@ -112,4 +112,8 @@ jobs:
           { echo "$GITHUB_REF_NAME"; echo '```'; git diff --cached --name-only --diff-filter=A; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit --quiet -m "dev.edde746 mpv-build kotlin ${GITHUB_REF_NAME#kotlin/v}"
-          git push
+          # Other libraries publish to the same repository; their commits touch other artifacts' files.
+          for _ in 1 2 3 4 5; do
+            git pull --rebase --quiet && git push && exit 0
+          done
+          exit 1
