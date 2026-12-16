@@ -152,6 +152,28 @@ class MpvPlayerEngineDeviceTest {
         assertEquals(AndroidSubtitleFonts.BUNDLED_FAMILY, read["sub-fallback-font"])
     }
 
+    /** The fonts directory and font a mpv.conf sets stay when the app's style picks another font. */
+    @Test
+    fun theFontsTheUsersMpvConfSetsOutlastTheStylesFont() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val fonts = File(context.cacheDir, "conf fonts").apply { mkdirs() }.path
+        val configured = MpvPlayerEngine(
+            context,
+            AndroidEngineOptions {
+                extraOptions = mapOf("ao" to "null")
+                userConfig = MpvUserConfig.of("sub-fonts-dir=\"$fonts\"\nsub-font=\"Conf Sans\"")
+            },
+        )
+        try {
+            configured.setSubtitleStyle(SubtitleStyle.DEFAULT.copy(font = "Roboto"))
+            val read = configured.properties(listOf("sub-fonts-dir", "sub-font"), timeoutMs = 10_000)
+            assertEquals(fonts, read["sub-fonts-dir"], "$read")
+            assertEquals("Conf Sans", read["sub-font"], "$read")
+        } finally {
+            configured.release()
+        }
+    }
+
     /** The events name the file mpv opened by its load, and report the audio state the engine applied. */
     @Test
     fun theEventsTellTheFileOpenedAndTheAudioStateApplied() {

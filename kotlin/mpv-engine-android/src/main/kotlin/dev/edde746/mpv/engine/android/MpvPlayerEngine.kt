@@ -893,15 +893,16 @@ public class MpvPlayerEngine(
 
     /**
      * The style's properties, its margins ([applyVideoLayout]) and position; a property mpv refuses is logged and
-     * skipped. Another font gets a fonts directory with its files (`sub-fonts-dir`): libass reads the directory as a
-     * subtitle track starts, so a system font picked while one plays shows from the next track or video on.
+     * skipped. Another font gets a fonts directory with its files (`sub-fonts-dir`) unless mpv.conf sets one: libass
+     * reads the directory as a subtitle track starts, so a system font picked while one plays shows from the next track
+     * or video on.
      */
     override fun setSubtitleStyle(style: SubtitleStyle) {
         submit("subtitle style") {
             val fontChanged = style.font != subtitleStyle.font
             subtitleStyle = style
             val p = player ?: return@submit
-            if (fontChanged) {
+            if (fontChanged && userConfig.appWrites("sub-fonts-dir")) {
                 try {
                     p.setProperty("sub-fonts-dir", subtitleFonts.directory(style.font ?: AndroidSubtitleFonts.BUNDLED_FAMILY).absolutePath)
                 } catch (e: Exception) {
