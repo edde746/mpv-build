@@ -1,0 +1,110 @@
+From: Shaun Parkison
+Date: Thu, 17 Dec 2026 12:00:00 +0000
+Subject: [PATCH] avformat/http: end a Content-Range without a last byte at
+ its Content-Length
+
+Patch 0080's Content-Range parser (upstream ca2c5ff412, unchanged on
+release/9.1 and master) reads the last byte of the range with strtoull()
+whatever follows the '-', and adds one to it. A server that leaves the
+last byte out, or sends something that is not one, breaks it:
+
+  Content-Range: bytes 1048576-/734003200
+  Content-Range: bytes 1048576-*/734003200
+  Content-Range: bytes 1048576-18446744073709551615/*
+
+For the first two strtoull() returns 0, so range_end becomes 1 and every
+reply that does not start at byte 0 is refused as "end before start":
+each seek fails with AVERROR_INVALIDDATA, with or without
+multiple_requests, because the parser runs for every reply. Where a
+request is bounded (initial_request_size), wrong bytes are returned after
+some of those seeks as well. For the third, UINT64_MAX + 1 wraps to 0 and
+even the first reply is refused, so the file does not open. n8.0.1 read
+only the start and the total of a Content-Range: it read the first two
+correctly, and nothing of the third (EOF at once).
+
+A last byte is now taken only when digits follow the '-', end at the '/'
+or the end of the value, and fit below UINT64_MAX. Otherwise the range
+ends where the reply's Content-Length says, which keeps bounded requests,
+their continuation and soft seeks working as against any other server; a
+chunked reply without a last byte leaves the end of its range unknown, as
+a reply without a Content-Range does. A Content-Range that ends before it
+starts is still refused.
+
+test_http_persistent.sh covers the three forms: the walk against "bytes
+N-/SIZE" and "bytes N-*/SIZE" takes the same connections and requests as
+against /plain in every profile, and the third reads like "bytes A-B/*".
+Against the build without this patch the new cases report 84 failures.
+This should go upstream with 0080's parser; drop it once the pin has it.
+
+diff --git a/libavformat/http.c b/libavformat/http.c
+--- a/libavformat/http.c
++++ b/libavformat/http.c
+@@ -166,6 +166,8 @@
+     int end_of_resource; /* The end of an unknown-size resource was reached */
+     /* Reply is a partial response with unknown total ("bytes A-B/" + '*'). */
+     int content_range_unknown_size;
++    int content_range_open_end; /* this reply's Content-Range gave no usable last byte */
++    uint64_t content_length; /* this reply's Content-Length, UINT64_MAX without one */
+ } HTTPContext;
+ 
+ #define OFFSET(x) offsetof(HTTPContext, x)
+@@ -952,9 +954,20 @@
+         p     += 6;
+         s->off = strtoull(p, NULL, 10);
+         s->range_end = 0;
+-        if ((end = strchr(p, '-')) && strlen(end) > 0) {
+-            s->range_end = strtoull(end + 1, NULL, 10) + 1;
+-            if (s->range_end <= s->off) {
++        /* Some servers leave the last byte out ("bytes N-/SIZE"), give '*'
++         * for it, or one that does not fit: the range then ends where the
++         * reply's Content-Length says, see http_read_header(). */
++        s->content_range_open_end = 1;
++        if ((end = strchr(p, '-')) && av_isdigit(end[1])) {
++            char *stop;
++            uint64_t last;
++            errno = 0;
++            last = strtoull(end + 1, &stop, 10);
++            if (!errno && last != UINT64_MAX && (!*stop || *stop == '/')) {
++                s->range_end = last + 1;
++                s->content_range_open_end = 0;
++            }
++            if (s->range_end && s->range_end <= s->off) {
+                 av_log(h, AV_LOG_ERROR, "Invalid Content-Range: end %"PRIu64" before start %"PRIu64"\n",
+                        s->range_end - 1, s->off);
+                 return AVERROR_INVALIDDATA;
+@@ -1310,9 +1323,10 @@
+         if (!av_strcasecmp(tag, "Location")) {
+             if ((ret = parse_location(s, p)) < 0)
+                 return ret;
+-        } else if (!av_strcasecmp(tag, "Content-Length") &&
+-                   s->filesize == UINT64_MAX) {
+-            s->filesize = strtoull(p, NULL, 10);
++        } else if (!av_strcasecmp(tag, "Content-Length")) {
++            s->content_length = strtoull(p, NULL, 10);
++            if (s->filesize == UINT64_MAX)
++                s->filesize = s->content_length;
+         } else if (!av_strcasecmp(tag, "Content-Range")) {
+             if ((ret = parse_content_range(h, p)) < 0)
+                 return ret;
+@@ -1485,6 +1499,8 @@
+     s->chunksize = UINT64_MAX;
+     s->filesize_from_content_range = UINT64_MAX;
+     s->content_range_unknown_size = 0;
++    s->content_range_open_end = 0;
++    s->content_length = UINT64_MAX;
+ 
+     for (;;) {
+         int parsed_http_code = 0;
+@@ -1515,6 +1531,12 @@
+     }
+     if (http_err)
+         return http_err;
++
++    /* A Content-Range without a usable last byte: a body of known length
++     * ends the range, a chunked one leaves its end unknown. */
++    if (s->content_range_open_end && s->chunksize == UINT64_MAX &&
++        s->content_length != UINT64_MAX && s->content_length <= UINT64_MAX - s->off)
++        s->range_end = s->off + s->content_length;
+ 
+     // filesize from Content-Range can always be used, even if using chunked Transfer-Encoding
+     if (s->filesize_from_content_range != UINT64_MAX)
