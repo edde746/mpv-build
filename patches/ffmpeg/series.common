@@ -50,7 +50,8 @@
 # 0080's Content-Range parser took whatever followed the '-' for the last
 # byte, so "bytes N-/SIZE", "bytes N-*/SIZE" and a last byte of UINT64_MAX
 # failed every seek (or the open). The range now ends at the reply's
-# Content-Length there. Not upstream yet.
+# Content-Length or last chunk there, and an empty one is refused. Not
+# upstream yet.
 0082-http-content-range-without-a-last-byte.patch
 # ff_configure_buffers_for_index(), which sizes the AVIO buffer of a MOV/MP4
 # not opened from a file, pipe or cache URL, compares the indexes of each

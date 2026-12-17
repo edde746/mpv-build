@@ -25,30 +25,41 @@ correctly, and nothing of the third (EOF at once).
 A last byte is now taken only when digits follow the '-', end at the '/'
 or the end of the value, and fit below UINT64_MAX. Otherwise the range
 ends where the reply's Content-Length says, which keeps bounded requests,
-their continuation and soft seeks working as against any other server; a
-chunked reply without a last byte leaves the end of its range unknown, as
-a reply without a Content-Range does. A Content-Range that ends before it
-starts is still refused.
+their continuation and soft seeks working as against any other server. A
+chunked reply ends its range at its last chunk, so a bounded one is
+continued past it instead of ending the file there.
+
+A reply whose range would be empty that way (Content-Length: 0, or no
+data before the last chunk) is refused like one that ends before it
+starts: its range would end where it starts, and the request continuing
+it would get the same reply again without end, tens of thousands of
+requests a second.
 
 test_http_persistent.sh covers the three forms: the walk against "bytes
-N-/SIZE" and "bytes N-*/SIZE" takes the same connections and requests as
-against /plain in every profile, and the third reads like "bytes A-B/*".
-Against the build without this patch the new cases report 84 failures.
-This should go upstream with 0080's parser; drop it once the pin has it.
+N-/SIZE" and "bytes N-*/SIZE", chunked or not, takes the same connections
+and requests as against /plain and /chunked in every profile, a bounded
+reply of either kind is continued, the third reads like "bytes A-B/*",
+and an empty range of either kind is an error after a bounded number of
+requests. This should go upstream with 0080's parser; drop it once the
+pin has it.
 
 diff --git a/libavformat/http.c b/libavformat/http.c
 --- a/libavformat/http.c
 +++ b/libavformat/http.c
-@@ -166,6 +166,8 @@
+@@ -166,6 +166,12 @@
      int end_of_resource; /* The end of an unknown-size resource was reached */
      /* Reply is a partial response with unknown total ("bytes A-B/" + '*'). */
      int content_range_unknown_size;
 +    int content_range_open_end; /* this reply's Content-Range gave no usable last byte */
 +    uint64_t content_length; /* this reply's Content-Length, UINT64_MAX without one */
++    /* Where this reply's range starts if it is chunked and its Content-Range
++     * gave no usable last byte, the range then ending at its last chunk;
++     * UINT64_MAX otherwise. */
++    uint64_t chunked_open_start;
  } HTTPContext;
  
  #define OFFSET(x) offsetof(HTTPContext, x)
-@@ -952,9 +954,20 @@
+@@ -952,9 +958,19 @@
          p     += 6;
          s->off = strtoull(p, NULL, 10);
          s->range_end = 0;
@@ -61,10 +72,9 @@ diff --git a/libavformat/http.c b/libavformat/http.c
 +        s->content_range_open_end = 1;
 +        if ((end = strchr(p, '-')) && av_isdigit(end[1])) {
 +            char *stop;
-+            uint64_t last;
-+            errno = 0;
-+            last = strtoull(end + 1, &stop, 10);
-+            if (!errno && last != UINT64_MAX && (!*stop || *stop == '/')) {
++            /* UINT64_MAX is also what strtoull() gives for one that overflows */
++            uint64_t last = strtoull(end + 1, &stop, 10);
++            if (last != UINT64_MAX && (!*stop || *stop == '/')) {
 +                s->range_end = last + 1;
 +                s->content_range_open_end = 0;
 +            }
@@ -72,7 +82,7 @@ diff --git a/libavformat/http.c b/libavformat/http.c
                  av_log(h, AV_LOG_ERROR, "Invalid Content-Range: end %"PRIu64" before start %"PRIu64"\n",
                         s->range_end - 1, s->off);
                  return AVERROR_INVALIDDATA;
-@@ -1310,9 +1323,10 @@
+@@ -1310,9 +1326,10 @@
          if (!av_strcasecmp(tag, "Location")) {
              if ((ret = parse_location(s, p)) < 0)
                  return ret;
@@ -86,25 +96,69 @@ diff --git a/libavformat/http.c b/libavformat/http.c
          } else if (!av_strcasecmp(tag, "Content-Range")) {
              if ((ret = parse_content_range(h, p)) < 0)
                  return ret;
-@@ -1485,6 +1499,8 @@
+@@ -1485,6 +1502,9 @@
      s->chunksize = UINT64_MAX;
      s->filesize_from_content_range = UINT64_MAX;
      s->content_range_unknown_size = 0;
 +    s->content_range_open_end = 0;
 +    s->content_length = UINT64_MAX;
++    s->chunked_open_start = UINT64_MAX;
  
      for (;;) {
          int parsed_http_code = 0;
-@@ -1515,6 +1531,12 @@
-     }
+@@ -1516,6 +1536,22 @@
      if (http_err)
          return http_err;
-+
-+    /* A Content-Range without a usable last byte: a body of known length
-+     * ends the range, a chunked one leaves its end unknown. */
-+    if (s->content_range_open_end && s->chunksize == UINT64_MAX &&
-+        s->content_length != UINT64_MAX && s->content_length <= UINT64_MAX - s->off)
-+        s->range_end = s->off + s->content_length;
  
++    /* A Content-Range without a usable last byte: a body of known length
++     * ends the range, a chunked one ends it at its last chunk (see
++     * http_buf_read()). An empty body is no range at all: the range would
++     * end where it starts, and the request continuing it would get the same
++     * reply forever. */
++    if (s->content_range_open_end && s->chunksize != UINT64_MAX) {
++        s->chunked_open_start = s->off;
++    } else if (s->content_range_open_end && s->content_length != UINT64_MAX) {
++        if (!s->content_length) {
++            av_log(h, AV_LOG_ERROR, "Invalid Content-Range: empty range at %"PRIu64"\n", s->off);
++            return AVERROR_INVALIDDATA;
++        }
++        if (s->content_length <= UINT64_MAX - s->off)
++            s->range_end = s->off + s->content_length;
++    }
++
      // filesize from Content-Range can always be used, even if using chunked Transfer-Encoding
      if (s->filesize_from_content_range != UINT64_MAX)
+         s->filesize = s->filesize_from_content_range;
+@@ -1812,6 +1848,16 @@
+                     s->chunksize);
+ 
+             if (!s->chunksize) {
++                /* a chunked reply without a last byte ends its range here */
++                if (s->chunked_open_start != UINT64_MAX) {
++                    if (s->off == s->chunked_open_start) {
++                        av_log(h, AV_LOG_ERROR, "Invalid Content-Range: empty range at %"PRIu64"\n",
++                               s->off);
++                        return AVERROR_INVALIDDATA;
++                    }
++                    s->range_end = s->off;
++                    s->chunked_open_start = UINT64_MAX;
++                }
+                 /* a partial reply that ends at its range end is continued */
+                 int more = s->range_end && s->off == s->range_end &&
+                            s->range_end < requested_end(s);
+@@ -2253,6 +2299,7 @@
+     URLContext *old_hd = NULL;
+     uint64_t old_off = s->off;
+     uint64_t old_range_end = s->range_end;
++    uint64_t old_chunked_open_start = s->chunked_open_start;
+     uint64_t old_chunksize = s->chunksize;
+     int old_chunkend = s->chunkend;
+     int old_willclose = s->willclose;
+@@ -2357,6 +2404,7 @@
+             s->buf_end = s->buffer + old_buf_size;
+             s->hd      = old_hd;
+             s->range_end = old_range_end;
++            s->chunked_open_start = old_chunked_open_start;
+             s->chunksize = old_chunksize;
+             s->chunkend  = old_chunkend;
+             s->willclose = old_willclose;
