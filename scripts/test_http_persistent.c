@@ -23,6 +23,11 @@
 //     stalls, caps the size of a range or does not know the total size is read
 //     correctly, and a reply whose Content-Range ends before it starts is an
 //     error instead of an endless loop;
+//   - a Content-Range without a usable last byte ("bytes N-/SIZE",
+//     "bytes N-*/SIZE", or one of UINT64_MAX) is read by its Content-Length,
+//     or to its last chunk (0082), with the same connections and requests as
+//     one that has it, and an empty one is an error instead of an endless
+//     loop;
 //   - a connection is not given another request (0081) while a chunked reply
 //     is unfinished on it, when it belongs to the target of a redirect that
 //     is not remembered, after it sat idle for 4 seconds, or when the rest of
@@ -243,7 +248,7 @@ static void *serve(void *arg)
             close_after = announce_close = 1;
         } else if (!strcmp(path, "/silentclose")) {
             close_after = 1;
-        } else if (!strcmp(path, "/chunked")) {
+        } else if (!strcmp(path, "/chunked") || !strcmp(path, "/chunkednoend")) {
             chunked = 1;
         } else if (!strcmp(path, "/clamp")) {
             if (last - start + 1 > 65536)
@@ -252,6 +257,17 @@ static void *serve(void *arg)
         if (ranged && start >= SIZE) {
             if (send_str(fd, "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */%" PRIu64
                          "\r\nContent-Length: 0\r\n\r\n", (uint64_t)SIZE) < 0)
+                goto done;
+            continue;
+        }
+        // /emptyend, /emptychunkedend: "bytes N-/SIZE" over an empty body,
+        // of length 0 or chunked, for any range past the first byte.
+        int empty_chunked = !strcmp(path, "/emptychunkedend");
+        if (ranged && start && (empty_chunked || !strcmp(path, "/emptyend"))) {
+            if (send_str(fd, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes %" PRIu64 "-/%" PRIu64
+                         "\r\n%s\r\n%s", start, (uint64_t)SIZE,
+                         empty_chunked ? "Transfer-Encoding: chunked\r\n" : "Content-Length: 0\r\n",
+                         empty_chunked ? "0\r\n\r\n" : "") < 0)
                 goto done;
             continue;
         }
@@ -272,6 +288,19 @@ static void *serve(void *arg)
         if (ranged && !strcmp(path, "/badrange"))
             n += snprintf(hdr + n, sizeof(hdr) - n, "Content-Range: bytes %" PRIu64 "-%" PRIu64 "/%s\r\n",
                           start + 10, start, total);
+        // Content-Range forms some IPTV and CDN servers send: no last byte
+        // ("bytes N-/SIZE"), a '*' for it ("bytes N-*/SIZE"), or UINT64_MAX
+        // for it with an unknown total. The body is still the range asked for.
+        else if (ranged && (!strcmp(path, "/noend") || !strcmp(path, "/chunkednoend") ||
+                            !strcmp(path, "/emptyend") || !strcmp(path, "/emptychunkedend")))
+            n += snprintf(hdr + n, sizeof(hdr) - n, "Content-Range: bytes %" PRIu64 "-/%s\r\n",
+                          start, total);
+        else if (ranged && !strcmp(path, "/starend"))
+            n += snprintf(hdr + n, sizeof(hdr) - n, "Content-Range: bytes %" PRIu64 "-*/%s\r\n",
+                          start, total);
+        else if (ranged && !strcmp(path, "/maxend"))
+            n += snprintf(hdr + n, sizeof(hdr) - n, "Content-Range: bytes %" PRIu64 "-%" PRIu64 "/*\r\n",
+                          start, UINT64_MAX);
         else if (ranged)
             n += snprintf(hdr + n, sizeof(hdr) - n, "Content-Range: bytes %" PRIu64 "-%" PRIu64 "/%s\r\n",
                           start, last, total);
@@ -620,6 +649,80 @@ int main(void)
         seek_to("star", io, SIZE - 5000);
         read_check("star", io, SIZE - 5000, 5000);
         expect_eof("star", io, "end of a resource of unknown size");
+        avio_closep(&io);
+    }
+
+    // A Content-Range without a usable last byte ("bytes N-/SIZE",
+    // "bytes N-*/SIZE"): the reply's Content-Length says where the range
+    // ends, and the walk goes exactly as against /plain.
+    run_walk("noend legacy", "/noend", LEGACY, 6, 6);
+    run_walk("noend keepalive", "/noend", KEEPALIVE, 4, 6);
+    run_walk("noend bounded", "/noend", BOUNDED, 1, 6);
+    run_walk("starend legacy", "/starend", LEGACY, 6, 6);
+    run_walk("starend keepalive", "/starend", KEEPALIVE, 4, 6);
+    run_walk("starend bounded", "/starend", BOUNDED, 1, 6);
+    reset_counters();
+    io = open_path("noend continue", "/noend", BOUNDED, 0);
+    if (io) {
+        read_check("noend continue", io, 0, 3 * MiB);
+        avio_closep(&io);
+        expect_counts("noend continue", 1, 2);
+    }
+
+    // Chunked, a reply without a last byte reads to its last chunk, with the
+    // same connections and requests as /chunked.
+    run_walk("chunkednoend legacy", "/chunkednoend", LEGACY, 6, 6);
+    run_walk("chunkednoend keepalive", "/chunkednoend", KEEPALIVE, 4, 6);
+    run_walk("chunkednoend bounded", "/chunkednoend", BOUNDED, 4, 6);
+    reset_counters();
+    io = open_path("chunkednoend continue", "/chunkednoend", BOUNDED, 0);
+    if (io) {
+        read_check("chunkednoend continue", io, 0, 3 * MiB);
+        avio_closep(&io);
+        expect_counts("chunkednoend continue", 1, 2);
+    }
+
+    // Without a last byte, an empty body is refused: its range would end
+    // where it starts, and the request continuing it would get the same
+    // reply again, without end. A chunked one is found empty only as it is
+    // read, so the read gives up after the reconnects (kept short here).
+    for (int i = 0; i < 4; i++) {
+        static const char *const names[] = {
+            "emptyend keepalive", "emptyend bounded",
+            "emptychunkedend keepalive", "emptychunkedend bounded",
+        };
+        static const int conns[] = { 2, 2, 4, 3 }, reqs[] = { 2, 3, 4, 4 };
+        reset_counters();
+        io = open_path(names[i], i < 2 ? "/emptyend" : "/emptychunkedend",
+                       i & 1 ? BOUNDED ":reconnect_delay_max=1" : KEEPALIVE ":reconnect_delay_max=1", 0);
+        if (!io)
+            continue;
+        read_check(names[i], io, 0, 300000);
+        int64_t r = avio_seek(io, 20 * MiB, SEEK_SET);
+        if (r >= 0) {
+            uint8_t b;
+            r = avio_read(io, &b, 1);
+        }
+        if (r >= 0)
+            fail("%s: an empty range read as data", names[i]);
+        avio_closep(&io);
+        expect_counts(names[i], conns[i], reqs[i]);
+    }
+
+    // "bytes N-18446744073709551615/*": a last byte that does not fit and an
+    // unknown total, read as "bytes A-B/*" is.
+    for (int i = 0; i < 2; i++) {
+        const char *name = i ? "maxend bounded" : "maxend legacy";
+        reset_counters();
+        io = open_path(name, "/maxend", i ? BOUNDED : LEGACY, 0);
+        if (!io)
+            continue;
+        read_check(name, io, 0, 2 * MiB);
+        seek_to(name, io, 20 * MiB + 7);
+        read_check(name, io, 20 * MiB + 7, 400000);
+        seek_to(name, io, SIZE - 5000);
+        read_check(name, io, SIZE - 5000, 5000);
+        expect_eof(name, io, "end of a resource of unknown size");
         avio_closep(&io);
     }
 
