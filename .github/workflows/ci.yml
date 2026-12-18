@@ -128,10 +128,14 @@ jobs:
               # series that were actually acquired and applied here.
               fetch(component, group, dest)
               checked += 1
-              if component == 'mpv':
+              if component == 'mpv' and group != 'linux':
+                # The release's series: linux pins mpv master (versions.json's
+                # override), whose series has neither 0210 nor 0242, and whose
+                # 0234 (0.43-dev) has no marked "ass pixel ids" region.
                 subprocess.run(['bash', 'scripts/test_player_video_restart.sh', str(dest)], check=True)
                 subprocess.run(['bash', 'scripts/test_ass_pixel_ids.sh', str(dest)], check=True)
                 subprocess.run(['bash', 'scripts/test_sd_ass_seen_packets.sh', str(dest)], check=True)
+              if component == 'mpv':
                 subprocess.run(['bash', 'scripts/test_demux_raw_input_bytes.sh', str(dest)], check=True)
               if component == 'mpv' and group == 'apple':
                 # The player's half of the passthrough fallback: plain C, no
