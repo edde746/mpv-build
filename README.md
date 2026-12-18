@@ -68,8 +68,9 @@ tests: [docs/kotlin.md](docs/kotlin.md).
 **Linux and Windows.** Download the asset named in `artifacts.json`
 (`platforms.<group>.libraries.libmpv-<group>.prebuilt.<arch>`) from its
 location (below) and check its sha256. The Windows zip has `libmpv-2.dll`,
-`libmpv.dll.a`, `include/mpv/*.h` and `licenses/` at its root
-([platforms/windows/README.md](platforms/windows/README.md)). The Linux tarball
+`libmpv.dll.a`, `include/mpv/*.h`, `vulkan-1.dll` (the Vulkan loader
+`libmpv-2.dll` imports, which an app ships beside it and loads first) and
+`licenses/` at its root ([platforms/windows/README.md](platforms/windows/README.md)). The Linux tarball
 holds `lib/`, `include/` and `licenses/`, built in the container
 `toolchain/linux.txt` pins (glibc 2.39). Its libraries take the C++ runtime
 from the host's `libstdc++.so.6`, that of GCC 13.2 or later (`GLIBCXX_3.4.32`).
@@ -360,7 +361,7 @@ bindings are generated from. `dev.edde746:mpv-android` is the
 | `libmpv-linux-<key>-<arch>.tar.zst` | `licenses/` | the `components` of `platforms/linux/group.json` |
 | `libmpv-android-<key>-<abi>.tar.gz` | `licenses/` | the `components` of `platforms/android/group.json`, `libc++` (the NDK's) and `rust-std` (in libdovi) |
 | `mpv-android-<key>.aar` | `assets/licenses/`, so they reach the app's APK | the tarballs' texts (identical for every ABI), and `mpv-android/`: the glue's `NOTICE` and this repository's `LICENSE` |
-| `libmpv-windows-<key>-<arch>.zip` | `licenses/` | every package linked into `libmpv-2.dll`, named as in `versions.json` where it pins one, else by its mpv-winbuild-cmake package name |
+| `libmpv-windows-<key>-<arch>.zip` | `licenses/` | every package linked into `libmpv-2.dll` or `vulkan-1.dll`, named as in `versions.json` where it pins one, else by its mpv-winbuild-cmake package name |
 | MPVKit (SwiftPM) | `MPVKit__MPVKit.bundle/licenses/` in every app (the `_MPVKit` target's resources) | every `versions.json` component whose `platforms` include `apple`, and `rust-std` |
 
 - Linux, Android and Windows collect the texts while building, and packaging

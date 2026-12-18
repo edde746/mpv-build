@@ -21,6 +21,11 @@ import kotlin.io.path.name
  * A libmpv that doesn't load fails [load] with the system loader's reason ([UnsatisfiedLinkError]: a missing dependency,
  * the C library's version, another architecture), every time: nothing is kept from a failed load.
  *
+ * Windows only: mpv-build's `libmpv-2.dll` imports the Vulkan loader (`vulkan-1.dll`), which only a GPU driver installs
+ * in the system, so the artifact ships Khronos's loader beside it. That copy loads first, and Windows then gives libmpv
+ * the loaded module, as mpv's own Windows builds use the loader beside `mpv.exe`; it finds the drivers' Vulkan
+ * implementations where the system's would. Windows doesn't look in libmpv's own folder for its imports.
+ *
  * Linux only: mpv-build's libmpv links `liblua5.2.so.0`, `libmujs.so.3` and `libdisplay-info.so.1` under Ubuntu
  * sonames other distributions lack. A preload directory ([select]'s `preload`, else the [PRELOAD_PROPERTY] system
  * property) has every shared object in it loaded first; the dynamic linker then satisfies libmpv's `DT_NEEDED` entries
@@ -45,6 +50,7 @@ public object MpvNatives {
 
     private val os = System.getProperty("os.name")
     private val isWindows = os.startsWith("Windows")
+    private const val VULKAN_LOADER = "vulkan-1.dll"
     private val libraryName = when {
         isWindows -> "libmpv-2.dll"
         // A developer's libmpv (Homebrew's) for the windowless libmpv tests: no engine plays video on macOS.
@@ -90,13 +96,17 @@ public object MpvNatives {
     }
 
     /**
-     * libmpv's symbols, loaded with the [library] at the first call: the preload directory first, then libmpv; on
-     * POSIX the numeric locale is set to `C` then (see the object's documentation). [System.load] rather than
-     * [SymbolLookup.libraryLookup], whose error drops the system's reason.
+     * libmpv's symbols, loaded with the [library] at the first call: the preload directory first (Linux) or the Vulkan
+     * loader beside libmpv (Windows), then libmpv; on POSIX the numeric locale is set to `C` then (see the object's
+     * documentation). [System.load] rather than [SymbolLookup.libraryLookup], whose error drops the system's reason.
      */
     private val symbols: SymbolLookup by lazy {
         val chosen = chosen()
-        if (!isWindows) chosen.preload?.let(::preload)
+        if (isWindows) {
+            chosen.library.resolveSibling(VULKAN_LOADER).takeIf { it.isRegularFile() }?.let { System.load(it.toString()) }
+        } else {
+            chosen.preload?.let(::preload)
+        }
         System.load(chosen.library.toString())
         if (!isWindows) Posix.useCNumericLocale()
         SymbolLookup.loaderLookup()
