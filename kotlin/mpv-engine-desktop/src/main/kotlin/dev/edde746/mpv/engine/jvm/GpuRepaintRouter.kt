@@ -52,7 +52,8 @@ internal class GpuRepaintRouter private constructor(private val previous: Repain
     override fun getVolatileOffscreenBuffer(c: Component, proposedWidth: Int, proposedHeight: Int): Image? =
         previous.getVolatileOffscreenBuffer(c, proposedWidth, proposedHeight)
 
-    override fun setDoubleBufferMaximumSize(d: Dimension) = previous.setDoubleBufferMaximumSize(d)
+    /** Null resets the size to the screens' (Swing's own call when a display changes). */
+    override fun setDoubleBufferMaximumSize(d: Dimension?) = previous.setDoubleBufferMaximumSize(d)
 
     override fun getDoubleBufferMaximumSize(): Dimension = previous.doubleBufferMaximumSize
 

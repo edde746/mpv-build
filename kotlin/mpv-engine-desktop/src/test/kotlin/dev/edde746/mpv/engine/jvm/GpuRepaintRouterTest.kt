@@ -1,5 +1,6 @@
 package dev.edde746.mpv.engine.jvm
 
+import java.awt.Dimension
 import java.awt.EventQueue
 import java.util.Collections
 import javax.swing.JComponent
@@ -12,12 +13,18 @@ import kotlin.test.assertEquals
 import kotlin.test.assertSame
 
 class GpuRepaintRouterTest {
-    /** The app's own manager before any GPU window: records the repaints it gets. */
+    /** The app's own manager before any GPU window: records the repaints and buffer sizes it gets. */
     private class Recording : RepaintManager() {
         val dirty: MutableList<JComponent> = Collections.synchronizedList(mutableListOf())
+        val bufferSizes: MutableList<Dimension?> = Collections.synchronizedList(mutableListOf())
 
         override fun addDirtyRegion(c: JComponent, x: Int, y: Int, w: Int, h: Int) {
             dirty += c
+        }
+
+        override fun setDoubleBufferMaximumSize(d: Dimension?) {
+            bufferSizes += d
+            super.setDoubleBufferMaximumSize(d)
         }
     }
 
@@ -66,6 +73,18 @@ class GpuRepaintRouterTest {
             GpuRepaintRouter.unregister(a.panel)
             GpuRepaintRouter.unregister(b.panel)
         }
+    }
+
+    /**
+     * A display change while a GPU window is open: Swing's manager resets its buffer size with null
+     * (RepaintManager.displayChanged), which the router hands to the app's manager.
+     */
+    @Test
+    fun aDisplayChangeResetsTheAppsManagersBufferSize() {
+        onEdt { GpuRepaintRouter.register(a.panel) { frames += "a" } }
+        onEdt { RepaintManager.currentManager(elsewhere).setDoubleBufferMaximumSize(null) }
+        assertEquals(listOf<Dimension?>(null), original.bufferSizes)
+        onEdt { GpuRepaintRouter.unregister(a.panel) }
     }
 
     /** Closing A then B: B keeps its frames after A goes, and the app's manager is back after B. */
