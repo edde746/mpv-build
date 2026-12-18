@@ -647,11 +647,12 @@ class PinPackagesTest(unittest.TestCase):
         for name, inputs in (("1.11", NINJA_1_11_INPUTS), ("1.13", NINJA_1_13_INPUTS)):
             with self.subTest(ninja=name):
                 self.assertEqual(pin_packages.linked_packages(inputs.splitlines()), NINJA_LINKED)
-        # Every x265 bit-depth build folds into x265, and a not-linked package
-        # is dropped wherever the graph names it.
+        # Every x265 bit-depth build folds into x265, a not-linked package is
+        # dropped wherever the graph names it, and the Vulkan loader, which
+        # ships beside libmpv-2.dll, stays.
         lines = [f"packages/{p}-prefix/src/{p}-stamp/{p}-done"
                  for p in ("mpv", "x265-10bit", "x265-10bit-lib", "vulkan", "subrandr", "nghttp3")]
-        self.assertEqual(pin_packages.linked_packages(lines), ["mpv", "x265"])
+        self.assertEqual(pin_packages.linked_packages(lines), ["mpv", "vulkan", "x265"])
 
     def test_linked_packages_fails_without_mpv(self):
         # A query that names no mpv step read the wrong target or a graph

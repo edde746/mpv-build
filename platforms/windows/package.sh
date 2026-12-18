@@ -10,9 +10,10 @@
 # consumes: libmpv-2.dll, libmpv.dll.a and include/mpv/*.h at the archive ROOT
 # (no wrapping directory), so the plezy windows/CMakeLists.txt swap is a
 # URL + hash change only -- FetchContent and the raw-extraction ARM64 path
-# both keep working unchanged. Beside them, licenses/<component>/ holds the
-# licence texts of every component linked into libmpv-2.dll, copied from the
-# source trees the build compiled. The name's content key comes from
+# both keep working unchanged. Beside them sit vulkan-1.dll, the Vulkan loader
+# libmpv-2.dll imports, and licenses/<component>/ with the licence texts of
+# every component the zip's DLLs carry, copied from the source trees the build
+# compiled. The name's content key comes from
 # `scripts/keys.py keys --platform-group windows`.
 set -euo pipefail
 
@@ -57,6 +58,20 @@ if [[ ! -f "$PDB" ]]; then
   echo "error: $PDB is missing; the libmpv-2.pdb capture in pin_packages.py did not run" >&2
   exit 1
 fi
+
+# libmpv-2.dll imports vulkan-1.dll, which Windows has only where a GPU driver
+# installed it; without one, Windows refuses libmpv-2.dll whatever renderer it
+# would use. So the zip ships the loader winbuild built for mpv to link
+# against (Khronos's Vulkan-Loader, packages/vulkan.cmake), as mpv's own
+# Windows builds ship it beside mpv.exe. Consumers load it first
+# (mpv-engine-desktop's MpvNatives): Windows doesn't look beside a DLL for
+# that DLL's imports.
+LOADER="$BUILD/install/$ARCH-w64-mingw32/bin/vulkan-1.dll"
+if [[ ! -f "$LOADER" ]]; then
+  echo "error: $LOADER is missing; winbuild's vulkan package did not install the loader libmpv-2.dll imports" >&2
+  exit 1
+fi
+cp "$LOADER" "$DEV_DIR/vulkan-1.dll"
 
 KEY="$(python3 "$ROOT/scripts/keys.py" keys --platform-group windows |
   python3 -c 'import json,sys; print(json.load(sys.stdin)["libmpv-windows"])')"

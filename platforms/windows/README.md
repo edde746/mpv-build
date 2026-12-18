@@ -26,8 +26,18 @@ apt set plus pip meson >= 1.3.0; only `--configure-only` runs elsewhere.
 
 The zip preserves the sourceforge mpv-dev package shape (`libmpv-2.dll`,
 `libmpv.dll.a`, `include/mpv/*.h` at the archive root), so consumers currently
-fetching the sourceforge 7z only swap URL + hash. Beside them sits
-`licenses/` (see "Licence texts").
+fetching the sourceforge 7z only swap URL + hash. Beside them sit
+`vulkan-1.dll` and `licenses/` (see "Licence texts").
+
+`vulkan-1.dll` is Khronos's Vulkan loader, which winbuild builds for mpv to
+link against (`packages/vulkan.cmake`). `libmpv-2.dll` imports it, and
+Windows has one only where a GPU driver installed it: without it, Windows
+refuses `libmpv-2.dll` whatever renderer it would use (a machine on
+Microsoft's basic display driver, an older GPU, Windows on Arm without a
+Vulkan driver). mpv's own Windows builds ship the loader beside `mpv.exe`.
+Windows looks for a DLL's imports beside the executable, not beside the DLL,
+so a consumer loads `vulkan-1.dll` first and Windows then gives libmpv that
+module (mpv-engine-desktop's `MpvNatives` does).
 
 aarch64 builds are Vulkan/d3d11 only: winbuild's `cmake/packages_check.cmake`
 sets `-Dgl=disabled -Degl-angle=disabled` for that target.
@@ -35,7 +45,7 @@ sets `-Dgl=disabled -Degl-angle=disabled` for that target.
 ## Licence texts
 
 `licenses/<component>/` holds the licence texts of every component linked
-into `libmpv-2.dll`, copied unchanged from the source tree the build compiled,
+into `libmpv-2.dll` or `vulkan-1.dll`, copied unchanged from the source tree the build compiled,
 at their path in that tree. `package.sh` collects them with
 `scripts/licenses.py` before zipping, and fails when a component yields no
 text or a keyed component has no folder.
@@ -44,8 +54,9 @@ text or a keyed component has no folder.
 from the configured build tree. `ninja -t inputs mpv` names every package whose
 steps the mpv target waits for (85 on aarch64, 87 on x86_64 at the pinned
 winbuild commit). Of those, the packages that put no code into the DLL are
-dropped: curl and the libraries only it links, subrandr, and the Vulkan loader,
-which is a DLL of its own. x265's bit-depth builds fold into x265, and
+dropped: curl and the libraries only it links, and subrandr. The Vulkan
+loader, a DLL of its own, ships beside libmpv and keeps its folder (`vulkan`).
+x265's bit-depth builds fold into x265, and
 opus-dnn's models into opus. The toolchain runtime clang links in statically
 is added: llvm (compiler-rt's builtins, libunwind, libc++, libc++abi) and
 mingw-w64 (the CRT and winpthreads). Each package's source dir is the one
@@ -61,7 +72,8 @@ licence file. That covers vendored code the build compiles in (FAST in aom and
 SVT-AV1, x86inc, openal-soft's {fmt} and GSL, SDL's HIDAPI and YUV converters,
 libopenmpt's mpt, x265's HDR10+ library) and licences that exist only as source
 comments (avisynth-headers, nv-codec-headers, PFFFT and Ooura's FFT in libsoxr,
-the Speex resampler in libmysofa). It also adds the llvm and mingw-w64 runtime
+the Speex resampler in libmysofa, cJSON and the dirent code in the Vulkan
+loader). It also adds the llvm and mingw-w64 runtime
 subtrees. Sparse checkouts that leave the root licence out (angle-headers,
 amf-headers, vapoursynth) have it read from git. The not-linked list and the
 rules describe the pinned graph; re-audit both when the winbuild or mpv pin

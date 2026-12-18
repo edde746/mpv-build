@@ -669,12 +669,13 @@ def pin_davs2_build_time(text):
 # packages/<pkg>-prefix/src/<pkg>-stamp/. Ninja 1.11 (ubuntu-24.04, where CI
 # builds) and 1.13 print different phony nodes, but both print the stamps.
 STAMP_DIR = re.compile(r"(?:^|/)packages/([^/]+)-prefix/src/\1-stamp/")
-# Built for mpv, yet no code of theirs is in libmpv-2.dll: curl and the
-# libraries only it links (the pinned mpv has no libcurl option, see
-# MPV_MASTER_ONLY_OPTIONS, and ffmpeg's libcurl is off), subrandr (its mpv
-# option is master-only too) and the Vulkan loader (a DLL of its own, which
-# libmpv-2.dll imports). Re-audit when the winbuild or mpv pin moves.
-NOT_LINKED = frozenset({"c-ares", "curl", "libpsl", "nghttp2", "nghttp3", "ngtcp2", "subrandr", "vulkan"})
+# Built for mpv, yet no code of theirs ships: curl and the libraries only it
+# links (the pinned mpv has no libcurl option, see MPV_MASTER_ONLY_OPTIONS,
+# and ffmpeg's libcurl is off) and subrandr (its mpv option is master-only
+# too). The Vulkan loader is a DLL of its own, which libmpv-2.dll imports and
+# package.sh ships beside it, so its texts ship too. Re-audit when the
+# winbuild or mpv pin moves.
+NOT_LINKED = frozenset({"c-ares", "curl", "libpsl", "nghttp2", "nghttp3", "ngtcp2", "subrandr"})
 # The toolchain packages whose runtime clang links into the DLL statically:
 # llvm (compiler-rt's builtins, libunwind, libc++ and libc++abi) and
 # mingw-w64 (the CRT and winpthreads). build.sh builds them as targets of

@@ -195,6 +195,14 @@ GROUP_RULES: dict[str, dict[str, Rule]] = {
         "libmysofa": Rule(
             excerpts=(("src/resampler/speex_resampler.c", "Copyright (C) 2007-2008 Jean-Marc Valin", "SUCH DAMAGE."),),
         ),
+        # Khronos's Vulkan loader (vulkan-1.dll beside libmpv-2.dll): its Apache licence at the root, and the notices
+        # of the cJSON parser and the Windows dirent code it compiles in.
+        "vulkan": Rule(
+            excerpts=(
+                ("loader/cJSON.c", "Copyright (c) 2009-2017 Dave Gamble", MIT_END),
+                ("loader/dirent_on_windows.c", "Copyright Kevlin Henney", "please get in touch."),
+            ),
+        ),
         # The runtime clang links into the DLL statically: compiler-rt's builtins, libunwind, libc++ and libc++abi.
         "llvm": Rule(trees=("compiler-rt", "libcxx", "libcxxabi", "libunwind")),
         # The CRT's start-up code and libraries (COPYING.MinGW-w64-runtime/, DISCLAIMER.PD for its public-domain
