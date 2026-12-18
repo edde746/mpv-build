@@ -18,6 +18,9 @@ import kotlin.io.path.name
  * root on Windows, `lib/<multiarch>/libmpv.so.2` on Linux). The choice is fixed by the first [select], or by the first
  * engine or [library] read, whichever comes first; a later [select] of another directory throws.
  *
+ * A libmpv that doesn't load fails [load] with the system loader's reason ([UnsatisfiedLinkError]: a missing dependency,
+ * the C library's version, another architecture), every time: nothing is kept from a failed load.
+ *
  * Linux only: mpv-build's libmpv links `liblua5.2.so.0`, `libmujs.so.3` and `libdisplay-info.so.1` under Ubuntu
  * sonames other distributions lack. A preload directory ([select]'s `preload`, else the [PRELOAD_PROPERTY] system
  * property) has every shared object in it loaded first; the dynamic linker then satisfies libmpv's `DT_NEEDED` entries
@@ -88,14 +91,24 @@ public object MpvNatives {
 
     /**
      * libmpv's symbols, loaded with the [library] at the first call: the preload directory first, then libmpv; on
-     * POSIX the numeric locale is set to `C` then (see the object's documentation).
+     * POSIX the numeric locale is set to `C` then (see the object's documentation). [System.load] rather than
+     * [SymbolLookup.libraryLookup], whose error drops the system's reason.
      */
     private val symbols: SymbolLookup by lazy {
         val chosen = chosen()
         if (!isWindows) chosen.preload?.let(::preload)
-        val lookup = SymbolLookup.libraryLookup(chosen.library, Arena.global())
+        System.load(chosen.library.toString())
         if (!isWindows) Posix.useCNumericLocale()
-        lookup
+        SymbolLookup.loaderLookup()
+    }
+
+    /**
+     * Loads the [library] now: throws the setup hint when none is found, and the system loader's reason
+     * ([UnsatisfiedLinkError]) when it doesn't load. The first core calls it before any binding, so that no class
+     * initializer of the bindings fails for good.
+     */
+    internal fun load() {
+        symbols
     }
 
     /** The jextract bindings' symbol lookup: the generated `MpvFfi` class initializer calls it. */

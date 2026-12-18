@@ -1013,21 +1013,25 @@ public class MpvPlayerEngine internal constructor(
 
         /**
          * Observed properties, [MpvLifecycle]'s and the desktop's own; the index is the reply_userdata. Node properties
-         * come as their JSON text (MPV_FORMAT_STRING), which [MpvState] reads.
+         * come as their JSON text (MPV_FORMAT_STRING), which [MpvState] reads. Read first by a started core: the
+         * formats come from the bindings, whose class initializer loads libmpv, which an engine does only as it starts
+         * ([MpvCore.create]), where a libmpv that doesn't load fails the playback.
          */
-        val OBSERVED: List<Pair<String, Int>> = MpvLifecycle.DOUBLES.map { it to MpvFfi.MPV_FORMAT_DOUBLE() } +
-            MpvLifecycle.FLAGS.map { it to MpvFfi.MPV_FORMAT_FLAG() } +
-            (MpvLifecycle.TEXTS + MpvLifecycle.AUDIO_DEVICE_TEXTS).map { it to MpvFfi.MPV_FORMAT_STRING() } +
-            listOf(
-                // The output's shape, which a stretched picture takes.
-                "osd-dimensions" to MpvFfi.MPV_FORMAT_STRING(),
-                // The subtitle shown: whether the style's own place applies to it (SubtitleStyle.position).
-                "current-tracks/sub/codec" to MpvFfi.MPV_FORMAT_STRING(),
-                // The colour space mpv renders to for the display: what the display gets (HDR or SDR).
-                "video-target-params" to MpvFfi.MPV_FORMAT_STRING(),
-                // The audio output in use: `null` once mpv fell back from a device that failed (AudioRecovery).
-                "current-ao" to MpvFfi.MPV_FORMAT_STRING(),
-            )
+        val OBSERVED: List<Pair<String, Int>> by lazy {
+            MpvLifecycle.DOUBLES.map { it to MpvFfi.MPV_FORMAT_DOUBLE() } +
+                MpvLifecycle.FLAGS.map { it to MpvFfi.MPV_FORMAT_FLAG() } +
+                (MpvLifecycle.TEXTS + MpvLifecycle.AUDIO_DEVICE_TEXTS).map { it to MpvFfi.MPV_FORMAT_STRING() } +
+                listOf(
+                    // The output's shape, which a stretched picture takes.
+                    "osd-dimensions" to MpvFfi.MPV_FORMAT_STRING(),
+                    // The subtitle shown: whether the style's own place applies to it (SubtitleStyle.position).
+                    "current-tracks/sub/codec" to MpvFfi.MPV_FORMAT_STRING(),
+                    // The colour space mpv renders to for the display: what the display gets (HDR or SDR).
+                    "video-target-params" to MpvFfi.MPV_FORMAT_STRING(),
+                    // The audio output in use: `null` once mpv fell back from a device that failed (AudioRecovery).
+                    "current-ao" to MpvFfi.MPV_FORMAT_STRING(),
+                )
+        }
 
         fun num(v: Double) = String.format(Locale.ROOT, "%.3f", v)
         fun yesNo(v: Boolean) = if (v) "yes" else "no"

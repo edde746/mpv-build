@@ -138,10 +138,10 @@ internal class MpvCore private constructor(val handle: MemorySegment, private va
          * Creates, configures and initializes a core: the options every engine sets ([COMMON_MPV_OPTIONS]), then
          * [options], which win over them; then [setUp] on the initialized core. Throws with mpv's reason when a step
          * fails ([IllegalStateException], or what [setUp] throws), and destroys the core. The first core loads libmpv
-         * ([MpvNatives]).
+         * ([MpvNatives.load]); one that doesn't load throws why, at every core.
          */
         fun create(options: Map<String, String>, setUp: (MpvCore) -> Unit = {}): MpvCore {
-            MpvNatives.library // fail with the setup hint rather than an ExceptionInInitializerError from MpvFfi
+            MpvNatives.load()
             val mta = if (System.getProperty("os.name").startsWith("Windows")) Win32.holdMta() else null
             val handle = MpvFfi.mpv_create()
             if (handle.address() == 0L) {
