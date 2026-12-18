@@ -196,10 +196,11 @@ GROUP_RULES: dict[str, dict[str, Rule]] = {
             excerpts=(("src/resampler/speex_resampler.c", "Copyright (C) 2007-2008 Jean-Marc Valin", "SUCH DAMAGE."),),
         ),
         # Khronos's Vulkan loader (vulkan-1.dll beside libmpv-2.dll): its Apache licence at the root, and the notices
-        # of the cJSON parser and the Windows dirent code it compiles in.
+        # of the cJSON parser and the Windows dirent code it compiles in. cJSON's MIT text wraps after "DEALINGS IN",
+        # so its last line is "THE SOFTWARE." (scripts/test_licenses.py, on the pinned files).
         "vulkan": Rule(
             excerpts=(
-                ("loader/cJSON.c", "Copyright (c) 2009-2017 Dave Gamble", MIT_END),
+                ("loader/cJSON.c", "Copyright (c) 2009-2017 Dave Gamble", "THE SOFTWARE."),
                 ("loader/dirent_on_windows.c", "Copyright Kevlin Henney", "please get in touch."),
             ),
         ),

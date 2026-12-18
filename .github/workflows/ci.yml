@@ -46,6 +46,9 @@ jobs:
       - name: Test windows package pinning
         run: python3 platforms/windows/test_pin_packages.py
 
+      - name: Test licence rules
+        run: python3 scripts/test_licenses.py
+
       # pin_packages.py over the real winbuild checkout at its pin, as build.sh
       # runs it: it fails when a package there is still on a branch or other
       # moving name (a winbuild bump that adds one, or a lock entry it lost).

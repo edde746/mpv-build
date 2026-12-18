@@ -1,0 +1,15 @@
+# Byte-exact fixture copies used by test_licenses.py.
+#
+# vulkan-loader/: the files of Khronos's Vulkan-Loader the windows group's
+# `vulkan` rule reads (the root licence and the two excerpted sources).
+# Source: https://github.com/KhronosGroup/Vulkan-Loader
+# Commit: 47fb7ffc516c6b3338bb498729fc712cc8d17222 (platforms/windows/packages.json's vulkan pin)
+# Fetched: 2026-12-18, raw.githubusercontent.com/<repo>/<commit>/<path>
+#
+# sha256 of each fixture as fetched:
+#   43c0a37e6a0fa7ff3c843b3ec5a4fac84b712558ddac103fbd4c1649662a9ece  vulkan-loader/LICENSE.txt
+#   efaa3c6b10380d534d3f4fcfe6a97cf1a8d932b7f9258d57004c459ed911cb78  vulkan-loader/loader/cJSON.c
+#   1f259ad3d645cc9be6ace41410f026bc3ad6f283cd933e325b02c8a0a70de765  vulkan-loader/loader/dirent_on_windows.c
+#
+# When the vulkan pin moves, refresh these from the new commit and update the
+# hashes above; test_licenses.py asserts them.
