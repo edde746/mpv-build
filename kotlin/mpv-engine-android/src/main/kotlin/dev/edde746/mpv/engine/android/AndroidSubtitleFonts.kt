@@ -17,10 +17,11 @@ import java.io.RandomAccessFile
  * The subtitle fonts on Android. libass here has no system font provider (mpv-build compiles it without fontconfig): it
  * draws only the fonts in mpv's `sub-fonts-dir` and those a file embeds, and looks a character a font lacks up in
  * `sub-fallback-font`'s family. So the engine gives mpv one directory per font choice ([directory]) holding:
- * - the bundled fonts, which this library's AAR carries in its assets (`mpv-engine/subtitle-fonts`): Go Noto Current,
- *   every living script but Hangul, CJK ideographs included, and its Hangul companion under the same family name
- *   ([BUNDLED_FAMILY]; satbyy/go-noto-universal v7.0, SIL Open Font License 1.1, its text beside them). They are copied
- *   out of the APK once per app install (16.7 MB in the app's cache), and libass maps every file of the directory;
+ * - the bundled fonts, which dev.edde746:mpv-subtitle-fonts, a dependency of this library, carries in its assets
+ *   (`mpv-engine/subtitle-fonts`): Go Noto Current, every living script but Hangul, CJK ideographs included, and its
+ *   Hangul companion under the same family name ([BUNDLED_FAMILY]; satbyy/go-noto-universal v7.0, SIL Open Font
+ *   License 1.1, its text beside them). They are copied out of the APK once per app install (16.7 MB in the app's
+ *   cache), and libass maps every file of the directory;
  * - the fonts the viewer imported ([imported]), where the app keeps any;
  * - the files of the one system family picked for the subtitles, never every system font.
  *
@@ -48,8 +49,8 @@ public class AndroidSubtitleFonts(context: Context, importedDirectory: File? = n
 
     /**
      * mpv's `sub-fonts-dir` for subtitles drawn in [family] (`sub-font`): the bundled fonts, the imported ones and the
-     * system family's files. Throws when the bundled fonts are missing from the app's assets (a build that strips them)
-     * or can't be copied. Off the main thread.
+     * system family's files. Throws when the bundled fonts are missing from the app's assets (a build that excludes
+     * mpv-subtitle-fonts or strips them) or can't be copied. Off the main thread.
      */
     internal fun directory(family: String): File {
         val bundled = store.bundled(generation(), bundledSources())
@@ -69,7 +70,7 @@ public class AndroidSubtitleFonts(context: Context, importedDirectory: File? = n
     private fun bundledSources(): List<FontSource> {
         val assets = appContext.assets
         val names = assets.list(BUNDLED_ASSETS).orEmpty().filter { it.endsWith(".ttf") }
-        check(names.isNotEmpty()) { "the app's assets have no subtitle fonts in $BUNDLED_ASSETS: the build stripped mpv-engine-android's" }
+        check(names.isNotEmpty()) { "the app's assets have no subtitle fonts in $BUNDLED_ASSETS: the build left out dev.edde746:mpv-subtitle-fonts'" }
         return names.map { name -> FontSource(name) { assets.open("$BUNDLED_ASSETS/$name") } }
     }
 
@@ -117,7 +118,7 @@ public class AndroidSubtitleFonts(context: Context, importedDirectory: File? = n
 
         private const val TAG = "SubtitleFonts"
 
-        /** The bundled fonts in the AAR's assets. */
+        /** The bundled fonts in mpv-subtitle-fonts' assets. */
         private const val BUNDLED_ASSETS = "mpv-engine/subtitle-fonts"
 
         /** mpv's fonts directories, in the app's cache. */

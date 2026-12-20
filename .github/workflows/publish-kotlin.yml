@@ -1,10 +1,12 @@
 name: Publish Kotlin engine
 
-# Publishes kotlin/ (dev.edde746:mpv-engine-core with its platform variants, mpv-engine-desktop, mpv-engine-android and
-# mpv-android) to the Cloudflare R2 Maven repository served at https://maven.edde746.dev/ when a tag
-# kotlin/v<version> is pushed. Existing maven-metadata.xml files are pulled from R2 before Gradle stages the signed
+# Publishes kotlin/ (dev.edde746:mpv-engine-core with its platform variants, mpv-engine-desktop, mpv-engine-android,
+# mpv-android and mpv-subtitle-fonts) to the Cloudflare R2 Maven repository served at https://maven.edde746.dev/ when a
+# tag kotlin/v<version> is pushed. Existing maven-metadata.xml files are pulled from R2 before Gradle stages the signed
 # release, then new versioned files are uploaded atomically with If-None-Match: * so a published version is never
-# replaced.
+# replaced. mpv-android (at its pinned AAR's key) and mpv-subtitle-fonts (at mpvSubtitleFonts.version) are left out
+# when the repository already holds their version, and the release fails when it holds that version incompletely or with
+# other content (kotlin/published.sh).
 #
 # The tag must be mpvEngine.version (kotlin/gradle.properties) on a commit of main whose push the Libraries workflow
 # passed. Before anything is published, `verify` builds and tests that commit, stages the publication and builds a JVM,
@@ -64,6 +66,8 @@ jobs:
       - name: Check the pinned Android libraries against this commit
         working-directory: .
         run: python3 scripts/keys.py verify --platform-group android
+      - name: Check the separately versioned modules against the published ones
+        run: ./published.sh https://maven.edde746.dev
       - run: ./gradlew build
       - run: ./gradlew publishAllPublicationsToStagingRepository
       - name: Build consumers against the staged publication
@@ -96,8 +100,13 @@ jobs:
           endpoint: ${{ secrets.R2_ENDPOINT }}
           access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      # mpv-android and mpv-subtitle-fonts only at a version the repository doesn't hold yet.
       - name: Stage signed release
-        run: ./gradlew publishAllPublicationsToMavenRepository "-PmavenRepo=$RUNNER_TEMP/maven-stage"
+        run: |
+          published=$(./published.sh https://maven.edde746.dev)
+          skip=()
+          for task in $published; do skip+=(-x "$task"); done
+          ./gradlew publishAllPublicationsToMavenRepository "${skip[@]}" "-PmavenRepo=$RUNNER_TEMP/maven-stage"
         env:
           ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_KEY }}
           ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_KEY_PASSWORD }}

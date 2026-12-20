@@ -9,19 +9,24 @@ repository's libmpv, and of the Android library they run on:
 | `mpv-engine-desktop` | `dev.edde746:mpv-engine-desktop` | JVM (JDK 25) | The Windows and Linux engine: libmpv over the FFM API (jextract bindings), the Win32 child window and the Linux Wayland video plane under Compose |
 | `mpv-engine-android` | `dev.edde746:mpv-engine-android` | Android (minSdk 25) | The Android engine on the `mpv-android` AAR (`vo=mediacodec` with an OSD surface, `vo=gpu` fallback) |
 | `mpv-android` | `dev.edde746:mpv-android` | Android (minSdk 25) | The Android engine's native runtime: this repository's `mpv-android` AAR as `artifacts.json` pins it, republished unchanged (libmpv, FFmpeg and their JNI glue for every ABI, [docs/android.md](android.md)). No public API: apps use `mpv-engine-android`, and the AAR's classes (`com.edde746.mpv`) may change in any release |
+| `mpv-subtitle-fonts` | `dev.edde746:mpv-subtitle-fonts` | Android (minSdk 25) | The Android engine's default subtitle fonts: Go Noto Current and its Hangul companion (about 16.7 MB) in the assets under `mpv-engine/subtitle-fonts/`, under the SIL Open Font License 1.1, whose `OFL.txt` lies beside them. No code |
 
 The package is `dev.edde746.mpv.engine` (`.jvm`, `.android` for the platform
 modules). Every module's version is `mpvEngine.version` in
-`kotlin/gradle.properties`. They are published to the Maven repository
+`kotlin/gradle.properties`, except two that change far less often:
+`mpv-android`'s is its pinned AAR's key in `artifacts.json` (the `<key>` of
+`mpv-android-<key>.aar`) and `mpv-subtitle-fonts`' is `mpvSubtitleFonts.version`
+in `kotlin/gradle.properties`. They are published to the Maven repository
 https://maven.edde746.dev/ ([edde746/maven](https://github.com/edde746/maven)),
-under the GPL-3.0 like the rest of this repository: an app that ships them is
-bound by its terms.
+under the GPL-3.0 like the rest of this repository (the fonts under the SIL
+Open Font License 1.1): an app that ships them is bound by its terms.
 
 ## Using it
 
 Depend on `mpv-engine-desktop` or `mpv-engine-android`; both bring
-`mpv-engine-core`, and `mpv-engine-android` brings `mpv-android`. A Kotlin
-Multiplatform app's shared code depends on `mpv-engine-core` and an Apple
+`mpv-engine-core`, and `mpv-engine-android` brings `mpv-android` and
+`mpv-subtitle-fonts`. A Kotlin Multiplatform app's shared code depends on
+`mpv-engine-core` and an Apple
 framework exports it (`export("dev.edde746:mpv-engine-core:<version>")`) so
 Swift can drive `MpvState`, `MpvLifecycle` and `MpvLoad` around its own
 libmpv handle.
@@ -103,11 +108,14 @@ The app passes in what is its own:
 - **Playback options.** `PlaybackOptions.of(hardwareDecoding, cacheMegabytes,
   decoder)` maps the app's settings to mpv options.
 - **Subtitle style.** `SubtitleStyle` is the style mpv draws with; an app maps
-  its own settings to it. On Android the engine's AAR bundles the default
-  subtitle fonts (Go Noto Current and its Hangul companion, about 16.7 MB,
-  under the SIL Open Font License 1.1, whose `OFL.txt` lies beside them in the
-  assets under `mpv-engine/subtitle-fonts/`); an app that shipped its own
-  `subtitle-fonts` copy drops it.
+  its own settings to it. On Android the engine draws with the default
+  subtitle fonts of `mpv-subtitle-fonts`, a runtime dependency (Go Noto Current
+  and its Hangul companion, about 16.7 MB, under the SIL Open Font License 1.1,
+  whose `OFL.txt` lies beside them in the assets under
+  `mpv-engine/subtitle-fonts/`). An app that ships those assets itself
+  excludes it (`exclude(group = "dev.edde746", module = "mpv-subtitle-fonts")`);
+  without fonts there the engine doesn't start, and every `load` fails naming
+  the missing assets.
 
 ### Desktop engine
 
@@ -266,10 +274,11 @@ release ended (`ReleaseOutcome`):
 
 ### Android natives
 
-`mpv-engine-android` depends on `dev.edde746:mpv-android` at its own version:
-the AAR `artifacts.json` pins at the commit the `kotlin/v<version>` tag names,
-which the release checks against its sha256 and publishes unchanged beside the
-engine. Nothing beyond the repositories above is needed. It is the
+`mpv-engine-android` depends on `dev.edde746:mpv-android:<key>`: the AAR
+`artifacts.json` pins at the commit the `kotlin/v<version>` tag names, at its
+key as the version, which the release checks against its sha256 and publishes
+unchanged unless the Maven repository already holds that key. Nothing beyond
+the repositories above is needed. It is the
 engine's native runtime and has no public API: the engine depends on it as an
 implementation detail (so an app doesn't compile against it), and its classes
 in `com.edde746.mpv` may change in any release. Apps use `mpv-engine-android`.
@@ -362,30 +371,40 @@ device tests run only by hand, as above.
 
 ## Publishing
 
-A tag `kotlin/v<version>` publishes every module, `mpv-android` included, to the
-Cloudflare R2 Maven repository served at https://maven.edde746.dev/ (via
+A tag `kotlin/v<version>` publishes every module to the Cloudflare R2 Maven
+repository served at https://maven.edde746.dev/ (via
 [edde746/maven](https://github.com/edde746/maven)'s actions,
-`.github/workflows/publish-kotlin.yml`):
+`.github/workflows/publish-kotlin.yml`), `mpv-android` and `mpv-subtitle-fonts`
+only when it doesn't hold their version yet (`kotlin/published.sh`):
 
 1. `verify` checks that the tag's version is `mpvEngine.version`, that `main`
    holds the tagged commit and that the Libraries workflow
    (`.github/workflows/libraries.yml`) passed on its push to `main`; then it
    checks the pinned Android libraries against the commit
-   (`scripts/keys.py verify --platform-group android`), builds and tests,
-   stages the publication and runs the consumer check.
+   (`scripts/keys.py verify --platform-group android`) and the published
+   `mpv-android` and `mpv-subtitle-fonts` of their versions, if any: each must
+   be complete (listed in its `maven-metadata.xml`, every artifact with its
+   checksums and signature) and hold the pinned AAR's sha256 or the module's
+   fonts (`kotlin/published.sh`); then
+   it builds and tests, stages the publication and runs the consumer check.
 2. `publish` runs in the `release` environment once a maintainer approves it:
    it pulls existing `maven-metadata.xml` files from R2, runs
-   `./gradlew publishAllPublicationsToMavenRepository` to sign every module and
-   merge the version into `maven-metadata.xml`, and uploads the new files to R2
-   with `If-None-Match: *` so it fails rather than replace a file a published
-   version holds. No javadoc jars are published: only Maven Central asks for
-   them.
+   `./gradlew publishAllPublicationsToMavenRepository` to sign every module
+   (leaving out `mpv-android` and `mpv-subtitle-fonts` where the repository holds
+   their version) and merge the version into `maven-metadata.xml`, and uploads
+   the new files to R2 with `If-None-Match: *` so it fails rather than replace a
+   file a published version holds. No javadoc jars are published: only Maven
+   Central asks for them.
 
 So: merge to `main`, wait for the Libraries workflow to pass, then push the tag
 on that commit. A dispatch of the workflow runs `verify` alone.
 
+New fonts in `mpv-subtitle-fonts` need a new `mpvSubtitleFonts.version`: the
+release fails while the published version holds other fonts.
+
 The modules' artifacts carry this repository's `LICENSE` and `kotlin/NOTICE`
-under `META-INF/licenses/<module>/`. The multiplatform module's variants publish
+under `META-INF/licenses/<module>/`, `mpv-subtitle-fonts` aside (its
+`OFL.txt` lies beside the fonts). The multiplatform module's variants publish
 as `mpv-engine-core-<target>`: `mpv-engine-core-jvm`, `mpv-engine-core-android`,
 `mpv-engine-core-iosarm64` and so on.
 

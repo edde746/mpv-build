@@ -2,8 +2,9 @@
 // (com.edde746.mpv): the JNI glue and its Kotlin API, the playback helpers (GpuVoPolicy, MediaCodecQuery,
 // GlCapabilities, MpvPlaceholderSurface, VideoRectPolicy), libmpv, FFmpeg and libc++_shared.so for every ABI, and the
 // R8 rules for the names the native code resolves. It depends on the AAR artifacts.json publishes (settings.gradle.kts
-// declares where Gradle fetches it and names it `mpv.aar`). The AAR carries the default subtitle fonts (assets
-// `mpv-engine/subtitle-fonts`, SIL OFL 1.1, its text beside them).
+// declares where Gradle fetches it and names it `mpv.aar`, at the AAR's key as its version). The default subtitle fonts
+// come from mpv-subtitle-fonts (assets `mpv-engine/subtitle-fonts`, SIL OFL 1.1, its text beside them), a runtime
+// dependency an app may exclude when it ships those assets itself.
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.maven.publish)
@@ -37,6 +38,7 @@ kotlin {
 dependencies {
     api(project(":mpv-engine-core"))
     implementation(project.extra["mpv.aar"] as String)
+    implementation(project(":mpv-subtitle-fonts"))
     implementation(libs.kotlinx.coroutines.core)
     testImplementation(kotlin("test-junit"))
     testImplementation(libs.kotlinx.coroutines.test)

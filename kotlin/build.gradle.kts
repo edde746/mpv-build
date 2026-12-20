@@ -80,7 +80,9 @@ abstract class CheckAndroidAbi : DefaultTask() {
     }
 }
 
-// Every module publishes as dev.edde746:<module> at gradle.properties' mpvEngine.version.
+// Every module publishes as dev.edde746:<module> at gradle.properties' mpvEngine.version, except mpv-android (at its
+// pinned AAR's key) and mpv-subtitle-fonts (at mpvSubtitleFonts.version), which a release publishes only when the Maven
+// repository lacks that version (published.sh).
 // `./gradlew publishAllPublicationsToMavenRepository -PmavenRepo=<folder>` publishes every module into the staged
 // Maven repository at <folder> (uploaded to Cloudflare R2, served at https://maven.edde746.dev/), adding the version
 // to each module's maven-metadata.xml there. The publish-kotlin workflow does that for a release, signed with the key
@@ -91,11 +93,15 @@ subprojects {
     version = providers.gradleProperty("mpvEngine.version").get()
 
     // Every archive a module publishes (jars, sources jars, AARs, klibs) carries the GPL's text and the
-    // notice, under a folder of the module's own so a fat jar or an APK keeps every module's.
-    val licenses = files(rootProject.file("../LICENSE"), rootProject.file("NOTICE"))
-    val licenseDir = "META-INF/licenses/${project.name}"
-    tasks.withType<AbstractArchiveTask>().configureEach {
-        from(licenses) { into(licenseDir) }
+    // notice, under a folder of the module's own so a fat jar or an APK keeps every module's. The fonts are under the
+    // SIL Open Font License instead, whose text lies beside them in their assets.
+    val ofl = project.name == "mpv-subtitle-fonts"
+    if (!ofl) {
+        val licenses = files(rootProject.file("../LICENSE"), rootProject.file("NOTICE"))
+        val licenseDir = "META-INF/licenses/${project.name}"
+        tasks.withType<AbstractArchiveTask>().configureEach {
+            from(licenses) { into(licenseDir) }
+        }
     }
 
     // The public API's dump, api/ in each module: `./gradlew updateKotlinAbi` rewrites it after a deliberate change,
@@ -174,8 +180,13 @@ subprojects {
                 inceptionYear.set("2026")
                 licenses {
                     license {
-                        name.set("GPL-3.0-only")
-                        url.set("https://www.gnu.org/licenses/gpl-3.0.txt")
+                        if (ofl) {
+                            name.set("OFL-1.1")
+                            url.set("https://openfontlicense.org/open-font-license-official-text/")
+                        } else {
+                            name.set("GPL-3.0-only")
+                            url.set("https://www.gnu.org/licenses/gpl-3.0.txt")
+                        }
                         distribution.set("repo")
                     }
                 }
