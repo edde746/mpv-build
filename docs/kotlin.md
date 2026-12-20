@@ -157,8 +157,10 @@ another video: nothing of the last one carries over.
   mpv decides it (`target-colorspace-hint`).
   On release mpv terminates first, with its window still there; the child
   then paints its own black and goes when the video element leaves
-  composition, or at once when the element isn't composed. A release never
-  waits on the UI thread.
+  composition, or at once when the element isn't composed; `RELEASED` comes
+  once it is destroyed. A release that comes while the child is being made
+  waits for it, and one that comes first means no child is made. A release
+  never waits on the UI thread.
 - **Linux:** mpv renders through EGL into a Wayland subsurface below the
   window's surface, over the video element's bounds, on the window's own
   connection (zero-copy VAAPI decoding; HDR described to the compositor through

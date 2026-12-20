@@ -8,12 +8,17 @@ package dev.edde746.mpv.engine.jvm.video
  *   never again once the child is going.
  * - mpv lets go of the child ([released]): with no element composed the child goes at once; with one, it stays (black)
  *   until the last element leaves composition ([disposed]). Either way it goes once.
+ * - No child is made once mpv let go ([mayCreate]): a release that comes first cancels the creation.
  */
 internal class ChildLife {
     private var ready = false
     private var composed = 0
     private var released = false
     private var gone = false
+
+    /** The child may be made now; false once mpv let go of it ([released]). */
+    @Synchronized
+    fun mayCreate(): Boolean = !released
 
     /** The child exists, [fitted] to the window or not. True when the element may now turn transparent. */
     @Synchronized

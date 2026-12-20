@@ -16,9 +16,11 @@ import dev.edde746.mpv.engine.HardwareDecoder
 import dev.edde746.mpv.engine.jvm.core.MpvCore
 import dev.edde746.mpv.engine.jvm.video.VideoHost
 import java.lang.reflect.Proxy
+import java.util.concurrent.CompletableFuture
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -41,6 +43,8 @@ class MpvVideoSurfaceTest {
         var attached = 0
         var shown = 0
         var disposed = 0
+        /** What [released] answers: done at once unless a test holds it. */
+        var letGo: CompletableFuture<Boolean> = CompletableFuture.completedFuture(true)
         override val hardwareDecoder = HardwareDecoder.LINUX
 
         override fun attach(window: DirectCompositionWindowScope, onReady: () -> Unit) {
@@ -56,6 +60,8 @@ class MpvVideoSurfaceTest {
         override fun awaitUnbound() = true
 
         override fun close() = true
+
+        override fun released() = letGo
 
         @Composable
         override fun Content(window: DirectCompositionWindowScope, modifier: Modifier) {
@@ -86,6 +92,21 @@ class MpvVideoSurfaceTest {
         engine.release()
         engine.attach(window)
         assertEquals(0, host.attached)
+    }
+
+    /**
+     * A release ends only once the host let go of the window (on Windows, a child window being made is waited for and
+     * one to destroy is destroyed): until then the app must not destroy the window.
+     */
+    @Test
+    fun releaseEndsOnlyOnceTheHostLetGoOfTheWindow() {
+        val host = RecordingHost().apply { letGo = CompletableFuture() }
+        val engine = engine(host)
+        engine.attach(window)
+        engine.release()
+        assertEquals(ReleaseOutcome.PENDING, engine.awaitReleased(300.milliseconds))
+        host.letGo.complete(true)
+        assertEquals(ReleaseOutcome.RELEASED, engine.awaitReleased(5.seconds))
     }
 
     /** Another engine at the same place is another video: the last one's content goes, the new one's attaches and shows. */

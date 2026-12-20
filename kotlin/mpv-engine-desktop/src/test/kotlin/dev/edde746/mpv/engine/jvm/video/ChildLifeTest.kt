@@ -45,6 +45,15 @@ class ChildLifeTest {
         assertFalse(life.disposed())
     }
 
+    /** A release that comes before the child is made cancels it: nothing is made on a window being let go. */
+    @Test
+    fun aReleaseBeforeCreationCancelsIt() {
+        val life = ChildLife()
+        assertTrue(life.mayCreate())
+        life.released()
+        assertFalse(life.mayCreate())
+    }
+
     /** A creation that lands after the child already went never turns the element transparent. */
     @Test
     fun aStaleCreationAfterTeardownKeepsTheElementBlack() {
