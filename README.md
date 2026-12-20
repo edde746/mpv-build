@@ -52,15 +52,16 @@ Consumer notes (pkg-config, AVPlayer passthrough, spatial audio, MpvEngine):
 
 **Android AAR.** Resolve `edde746:mpv-android:<key>@aar` through an Ivy
 repository on the AAR's release URL; the key, sha256 and release come from
-`artifacts.json`. Each Kotlin engine release also publishes the AAR its commit
-pins, unchanged, as `dev.edde746:mpv-android:<version>` to
-https://edde746.github.io/maven/.
+`artifacts.json`. A Kotlin engine release also publishes the AAR its commit
+pins, unchanged, as `dev.edde746:mpv-android:<key>` to
+https://edde746.github.io/maven/, unless an earlier one did.
 Setup, API and helpers: [docs/android.md](docs/android.md).
 
 **Kotlin engine.** `dev.edde746:mpv-engine-desktop` (Windows, Linux) and
 `dev.edde746:mpv-engine-android` play media with these binaries; both bring
 the multiplatform `dev.edde746:mpv-engine-core`, and the Android engine brings
-`dev.edde746:mpv-android`. Consumers compile with Kotlin 2.4 and resolve
+`dev.edde746:mpv-android` and its default subtitle fonts,
+`dev.edde746:mpv-subtitle-fonts`. Consumers compile with Kotlin 2.4 and resolve
 `dev.edde746` from https://edde746.github.io/maven/, the rest from
 `mavenCentral()` and `google()`. Setup, requirements and
 tests: [docs/kotlin.md](docs/kotlin.md).
@@ -354,7 +355,8 @@ and klib, and their sources jars) carry this repository's
 `LICENSE` and a `NOTICE` under `META-INF/licenses/<module>/`; the Kotlin
 engine's `NOTICE` adds the ISC notice of mpv's client API headers its desktop
 bindings are generated from. `dev.edde746:mpv-android` is the
-`mpv-android-<key>.aar` below, unchanged.
+`mpv-android-<key>.aar` below, unchanged; `dev.edde746:mpv-subtitle-fonts`
+carries the SIL Open Font License's text beside its fonts instead.
 
 | Artifact | Where | Components |
 | --- | --- | --- |
