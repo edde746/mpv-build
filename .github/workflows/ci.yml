@@ -163,10 +163,14 @@ jobs:
                 # both android trees.
                 subprocess.run(['bash', 'scripts/test_mediacodec_paused.sh', str(dest),
                                 str(work / 'ffmpeg-android')], check=True)
+                subprocess.run(['bash', 'scripts/test_mediacodec_dv_fallback.sh', str(dest),
+                                str(work / 'ffmpeg-android')], check=True)
                 # The mpv-android AAR's JNI glue against fakes, with the
                 # patched mpv and FFmpeg headers of both android trees.
                 subprocess.run(['bash', 'scripts/test_android_glue.sh', str(dest),
                                 str(work / 'ffmpeg-android')], check=True)
+              if component == 'ffmpeg' and group == 'apple':
+                subprocess.run(['bash', 'scripts/test_dovi_base_layer_policy.sh', str(dest)], check=True)
               if component == 'ffmpeg' and group == 'android':
                 subprocess.run(['bash', 'scripts/test_mediacodec_input.sh', str(dest)], check=True)
                 subprocess.run(['bash', 'scripts/test_mediacodec_eos.sh', str(dest)], check=True)
