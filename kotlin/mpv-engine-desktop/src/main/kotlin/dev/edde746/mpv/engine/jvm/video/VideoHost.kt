@@ -6,6 +6,7 @@ import dev.composedcomp.DirectCompositionWindowScope
 import dev.edde746.mpv.engine.HardwareDecoder
 import dev.edde746.mpv.engine.jvm.MpvEngineOptions
 import dev.edde746.mpv.engine.jvm.core.MpvCore
+import java.util.concurrent.CompletableFuture
 
 /**
  * Where mpv's video goes on this OS. The engine drives it from its mpv thread; the UI side comes from
@@ -60,8 +61,12 @@ internal interface VideoHost {
      */
     fun close(): Boolean
 
-    /** mpv let go of the video output for good (terminated, or never started), any thread. Not after a teardown abandoned. */
-    fun released() {}
+    /**
+     * mpv let go of the video output for good (terminated, or never started), any thread; not after a teardown
+     * abandoned. The answer completes, never blocking a caller, once nothing the host makes goes on the window any
+     * more: true when nothing native is left on it, false when something is (the window must outlive it).
+     */
+    fun released(): CompletableFuture<Boolean> = CompletableFuture.completedFuture(true)
 
     /** The Compose element standing for the video in [window]: transparent where the video shows through it. */
     @Composable

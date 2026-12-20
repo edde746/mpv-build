@@ -46,9 +46,11 @@ internal class Win32VideoHost(private val windowClass: String, private val log: 
     @Volatile private var hwnd = 0L
     @Volatile private var parentHwnd = 0L
     @Volatile private var pumpThreadId = 0
-    /** Completes on the pump thread once its child exists and was fitted (0 if creation failed). */
+    /** Completes on the pump thread once its child exists and was fitted (0 if creation failed or was cancelled). */
     @Volatile private var created: CompletableFuture<Long>? = null
     private val life = ChildLife()
+    /** Completes once the child was destroyed and its thread ended. */
+    private val gone = CompletableFuture<Boolean>()
     /** The element may be transparent (UI thread): [ChildLife.showable] as the UI thread last read it. */
     private var childShown by mutableStateOf(false)
 
@@ -59,7 +61,7 @@ internal class Win32VideoHost(private val windowClass: String, private val log: 
         parentHwnd = parent
         val created = CompletableFuture<Long>().also { this.created = it }
         Thread({
-            val child = try {
+            val child = if (!life.mayCreate()) 0L else try {
                 register(windowClass)
                 Win32.createChild(
                     parent, windowClass,
@@ -98,6 +100,7 @@ internal class Win32VideoHost(private val windowClass: String, private val log: 
                 }
             }
             releaseExemption()
+            gone.complete(true)
         }, "mpv-video-host").apply { isDaemon = true; start() }
     }
 
@@ -152,9 +155,27 @@ internal class Win32VideoHost(private val windowClass: String, private val log: 
     /** The child outlives the engine's release while the video element shows it ([released]). */
     override fun close() = true
 
-    /** mpv let go of the child: it goes now if the element isn't composed, else it paints its black until it leaves. */
-    override fun released() {
-        if (life.released()) post(DESTROY) else post(REPAINT)
+    /**
+     * mpv let go of the child: no child is made from now on, and one being made is waited for. It goes now if the
+     * element isn't composed (answered once it's destroyed), else it paints its black until the element leaves.
+     */
+    override fun released(): CompletableFuture<Boolean> {
+        val destroyNow = life.released()
+        val created = created ?: return CompletableFuture.completedFuture(true)
+        return created.thenCompose { child ->
+            when {
+                child == 0L -> CompletableFuture.completedFuture(true)
+                !destroyNow -> {
+                    post(REPAINT)
+                    CompletableFuture.completedFuture(true)
+                }
+                Win32.postThreadMessage(pumpThreadId, DESTROY) -> gone
+                else -> {
+                    log.e(TAG) { "could not post the video host window's destruction: it stays on the window" }
+                    CompletableFuture.completedFuture(false)
+                }
+            }
+        }
     }
 
     /** [msg] to the pump thread, once its child exists; nothing without one. Any thread, never waiting. */
