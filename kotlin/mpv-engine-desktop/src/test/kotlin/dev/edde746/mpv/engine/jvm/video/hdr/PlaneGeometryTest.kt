@@ -1,18 +1,24 @@
 package dev.edde746.mpv.engine.jvm.video.hdr
 
+import java.math.BigDecimal
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class PlaneGeometryTest {
+    /** [scale] exactly, as pixels per units ([PixelRatio]); not a scale (below 1, not finite) is one. */
+    private fun ratio(scale: Double): PixelRatio =
+        if (!scale.isFinite()) PixelRatio(1, 1)
+        else BigDecimal(scale.toString()).let { PixelRatio(it.unscaledValue().toLong(), BigDecimal.TEN.pow(it.scale()).toLong()) }
+
     /** One axis's buffer, in physical pixels, for the rect [position, position + extent). */
     private fun bufferExtent(position: Int, extent: Int, scale: Double): Int =
-        planeRect(position, 0, extent, 1, scale).let { bufferExtent(it.width, scale) }
+        planeRect(position, 0, extent, 1, ratio(scale)).let { bufferExtent(it.width, scale) }
 
     /** One axis's surface position, in logical units. */
     private fun position(position: Int, scale: Double, offset: Int = 0): Int =
-        planeRect(position, 0, 1, 1, scale, offsetX = offset).x
+        planeRect(position, 0, 1, 1, ratio(scale), offsetX = offset).x
 
     private val integerScales = (1..16).map { it.toDouble() }
     private val fractionalScales = listOf(1.25, 1.5, 1.7, 2.25)
@@ -47,7 +53,7 @@ class PlaneGeometryTest {
         assertEquals(2, bufferExtent(0, 1, 2.0))
         assertEquals(3, bufferExtent(0, 2, 3.0))
         assertEquals(2, bufferExtent(0, -4096, 2.0))
-        val sliver = planeRect(0, 0, 0, -5, 1.5)
+        val sliver = planeRect(0, 0, 0, -5, ratio(1.5))
         assertEquals(1, sliver.width)
         assertEquals(1, sliver.height)
         assertEquals(2, bufferExtent(sliver.width, 1.5))
@@ -83,7 +89,7 @@ class PlaneGeometryTest {
             val unit = scale.toLong()
             for (x in -40..40) {
                 for (width in 1..80) {
-                    val rect = planeRect(x, 0, width, 1, scale)
+                    val rect = planeRect(x, 0, width, 1, ratio(scale))
                     val origin = rect.x.toLong() * unit
                     val extent = bufferExtent(rect.width, scale).toLong()
                     assertEquals(rect.width.toLong() * unit, extent)
@@ -107,7 +113,7 @@ class PlaneGeometryTest {
         for (scale in fractionalScales) {
             for (x in -40..40) {
                 for (width in 1..80) {
-                    val rect = planeRect(x, 0, width, 1, scale)
+                    val rect = planeRect(x, 0, width, 1, ratio(scale))
                     val start = rect.x * scale
                     val end = (rect.x + rect.width) * scale
                     assertTrue(start <= x + epsilon, "scale $scale x $x width $width")
@@ -126,8 +132,8 @@ class PlaneGeometryTest {
     @Test
     fun theVerticalAxisFollowsTheSameRule() {
         for (scale in integerScales + fractionalScales) {
-            val rect = planeRect(-3, 7, 101, 55, scale, offsetX = 4, offsetY = 9)
-            val swapped = planeRect(7, -3, 55, 101, scale, offsetX = 9, offsetY = 4)
+            val rect = planeRect(-3, 7, 101, 55, ratio(scale), offsetX = 4, offsetY = 9)
+            val swapped = planeRect(7, -3, 55, 101, ratio(scale), offsetX = 9, offsetY = 4)
             assertEquals(rect.x, swapped.y)
             assertEquals(rect.y, swapped.x)
             assertEquals(rect.width, swapped.height)
@@ -154,7 +160,7 @@ class PlaneGeometryTest {
             }
         }
         for (scale in fractionalScales) {
-            val rect = planeRect(-1, 0, Int.MAX_VALUE, 1, scale)
+            val rect = planeRect(-1, 0, Int.MAX_VALUE, 1, ratio(scale))
             assertTrue(rect.width > 0)
             assertTrue(bufferExtent(rect.width, scale) > 0)
         }
@@ -270,5 +276,17 @@ class PlaneGeometryTest {
         assertEquals(2.0, bufferScale(2.0, 3.0))
         assertEquals(1.0, bufferScale(2.0, 0.75))
         assertEquals(1.0, bufferScale(0.0, 1.5))
+    }
+
+    /**
+     * At 125 % a window 1002 units wide is 1253 pixels (1252.5 rounded): video over the whole window is the window's
+     * whole surface, 1002 units, not the 1003 the nominal scale gives.
+     */
+    @Test
+    fun videoOverTheWholeWindowAtAFractionalScaleMatchesBothEdges() {
+        val width = PixelRatio.ofWindow(1253, 1.25)
+        val height = PixelRatio.ofWindow(751, 1.25)
+        assertEquals(PlaneRect(0, 0, 1002, 601), planeRect(0, 0, 1253, 751, width, height))
+        assertEquals(PlaneRect(0, 0, 1003, 601), planeRect(0, 0, 1253, 751, ratio(1.25)))
     }
 }

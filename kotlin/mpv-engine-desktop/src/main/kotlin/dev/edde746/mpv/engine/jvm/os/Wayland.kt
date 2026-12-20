@@ -11,8 +11,8 @@ import java.lang.invoke.MethodType
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * libwayland-client through FFM: the requests the video plane, the compositor's HDR probe and the portal export make,
- * and the events they read.
+ * libwayland-client through FFM: the requests the video plane and the compositor's HDR probe make, and the events
+ * they read.
  *
  * Requests go through `wl_proxy_marshal_array_flags` (one downcall for every request, arguments as a `wl_argument`
  * array) and events through one `wl_proxy_add_dispatcher` upcall that routes by proxy to a Kotlin handler, so no
@@ -371,8 +371,6 @@ internal object Protocols {
             ),
         ),
         Def("wp_image_description_reference_v1", 1, listOf(Msg("destroy", ""))),
-        Def("zxdg_exporter_v2", 1, listOf(Msg("destroy", ""), Msg("export_toplevel", "no", listOf("zxdg_exported_v2", "wl_surface")))),
-        Def("zxdg_exported_v2", 1, listOf(Msg("destroy", "")), listOf(Msg("handle", "s"))),
     )
 
     private val interfaces: Map<String, MemorySegment>

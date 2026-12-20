@@ -160,6 +160,8 @@ internal class VideoPlane private constructor(
     private val mpvUpdate = AtomicBoolean(false)
     private val forceRender = AtomicBoolean(false)
     private var frameReady = false
+    /** mpv rendered a frame into the plane since its render context attached: a forced render redisplays it. */
+    private var rendered = false
     /** The plane surface's frame callbacks: requested under [surfaceLock], answered and given up on on the plane's thread. */
     private val frames = WaylandFrames(
         frame = { onDone ->
@@ -407,6 +409,7 @@ internal class VideoPlane private constructor(
             Wl.flush(display)
             firstFramePresented = false
         }
+        // Shown again: the last frame goes out again at once, paused or not ([presents]).
         forceRender.set(true)
         loop.post {}
     }
@@ -558,6 +561,7 @@ internal class VideoPlane private constructor(
             }
         }
         firstFramePresented = false
+        rendered = false
         Wl.flush(display)
     }
 
@@ -608,10 +612,7 @@ internal class VideoPlane private constructor(
         }
         val (shown, size) = surfaceLock.withLock { (hasRect && visible) to (bufferWidth to bufferHeight) }
         if (!shown) return -1
-        // Never an empty buffer as the first present: a compositor may ignore the frame callback of that commit forever.
-        if (!firstFramePresented && !frameReady) return -1
-        if (!frameReady && !forceRender.get()) return -1
-        present(size.first, size.second)
+        if (presents(frameReady, forceRender.get(), rendered)) present(size.first, size.second)
         return -1
     }
 
@@ -645,15 +646,24 @@ internal class VideoPlane private constructor(
         }
         if (renderError != 0) log.i(TAG) { "video plane: mpv renders again" }
         renderError = 0
-        val (swapped, synced) = surfaceLock.withLock {
+        // Under the lock that hides the plane: a frame rendered as it hid never reaches the screen, and the plane shows a
+        // frame (firstFramePresented) exactly while it is visible with one swapped in.
+        val (swapped, synced, first) = surfaceLock.withLock {
             if (destroyed) return
+            if (!visible) {
+                // Redisplayed once shown again ([applyVisible] forces it).
+                rendered = true
+                return
+            }
             frames.request(::frameDone)
             val ok = Egl.swap(eglDisplay, eglSurface)
             if (ok && syncMode && resizedFrameSerial != resizeSerial && w == bufferWidth && h == bufferHeight) {
                 resizedFrameSerial = resizeSerial
                 parentFramesSinceResizedFrame = 0
             }
-            ok to syncMode
+            val first = ok && !firstFramePresented
+            if (ok) firstFramePresented = true
+            Triple(ok, syncMode, first)
         }
         MpvFfi.mpv_render_context_report_swap(render)
         if (!swapped) {
@@ -661,11 +671,10 @@ internal class VideoPlane private constructor(
             forceRender.set(true)
             return
         }
+        rendered = true
         presentedWidth = w
         presentedHeight = h
         frameCount++
-        val first = !firstFramePresented
-        firstFramePresented = true
         Wl.flush(display)
         if (synced || first) commitParent()
     }
@@ -925,3 +934,10 @@ internal class VideoPlane private constructor(
             }
     }
 }
+
+/**
+ * Whether the plane presents now: mpv has a new frame ([frameReady]), or a present is owed ([forced]: a new size, shown
+ * again, a colour change) and mpv rendered into the plane before ([rendered]), so it has a frame to render again, paused
+ * or not. Never an empty buffer as the first present: a compositor may ignore the frame callback of that commit forever.
+ */
+internal fun presents(frameReady: Boolean, forced: Boolean, rendered: Boolean): Boolean = frameReady || (forced && rendered)

@@ -46,7 +46,7 @@ dependencyResolutionManagement {
 
 // build.gradle.kts of the app
 dependencies {
-    implementation("dev.edde746:mpv-engine-android:0.1.0") // or mpv-engine-desktop
+    implementation("dev.edde746:mpv-engine-android:0.2.0") // or mpv-engine-desktop
 }
 ```
 
@@ -143,8 +143,11 @@ The app passes in what is its own:
 `MpvVideoSurface(engine, window, modifier)` is the video of `engine` in
 `window`, the `DirectCompositionWindowScope` the app's content runs in. Place
 it under the player controls; it clears what Compose drew under it, so the
-video shows through it and under everything drawn after it. The engine starts
-mpv once it has been composed.
+video shows through it and under everything drawn after it; it is black until
+the video can show (Windows: mpv's child window exists and fills the window;
+Linux: mpv's first frame). The engine starts mpv once it has been composed, and
+attaches nothing after `release()`. Another engine or window at the same place
+is another video: nothing of the last one carries over.
 
 - **Windows:** mpv (`vo=gpu-next`, d3d11) renders into a disabled child window
   of the compose-dcomp window, covering its client area, under the window's
@@ -153,9 +156,10 @@ mpv once it has been composed.
 - **Linux:** mpv renders through EGL into a Wayland subsurface below the
   window's surface, over the video element's bounds, on the window's own
   connection (zero-copy VAAPI decoding; HDR described to the compositor through
-  color-management-v1). The element is black until mpv's first frame. The
-  window commits for the plane through `requestCommit()` and tells it of each
-  commit through `addOnFramePresentedListener`.
+  color-management-v1). The window commits for the plane through
+  `requestCommit()` and tells it of each commit through
+  `addOnFramePresentedListener`. At a fractional scale the plane maps through
+  the window's own rounded extents, so a full-window video meets both edges.
 - **Close the window only once the engine let go** (`release()`, then
   `awaitReleased` answering `RELEASED`; see [Releasing](#releasing)): the
   video lives on the window's HWND or `wl_surface`.
@@ -166,19 +170,10 @@ mpv once it has been composed.
   10-bit or fp16 EGL config. Without a hardware OpenGL renderer mpv draws in
   software, at a high CPU cost.
 
-`WaylandSession` holds what the compositor offers besides a playback:
-
-- `WaylandSession.compositorDescribesHdr`: whether the compositor can show an
-  HDR video plane, asked once on a connection of its own (no window needed);
-  false off Linux.
-- `WaylandSession.portalParent(window)`: the window's `parent_window` for an
-  XDG desktop portal dialog (`wayland:<handle>`, through
-  xdg-foreign-unstable-v2), so a file chooser opens attached and modal to it;
-  pass it as kmp-kit's `FileDialogs(portalParent = …)`. The window is exported
-  at the first call and stays so while it lasts. Null off Linux, once the
-  window has closed, where the compositor has no `zxdg_exporter_v2`, or when it
-  doesn't answer within a second (the dialog then opens unattached). Any
-  thread, while the window runs.
+`WaylandSession.compositorDescribesHdr` says whether the compositor can show
+an HDR video plane, asked once on a connection of its own (no window needed);
+false off Linux. The engine exports no window for portal dialogs: kmp-kit's
+file dialogs do their own (`DialogParent.Wayland(display, surface)`).
 
 #### libmpv
 
