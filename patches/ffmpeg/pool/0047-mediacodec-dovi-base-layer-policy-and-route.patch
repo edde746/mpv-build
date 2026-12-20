@@ -7,6 +7,10 @@ ff_dovi_get_conf() and ff_dovi_base_layer_fallback() helpers:
   profile 7 EL/RPU NALs regardless of `dv_p7_mode` (previously skipped when
   `dv_p7_mode` was not `strip`), and also strips profile 7 when no DV decoder
   is available on the device while preserving profile 8's base layer intact.
+- Retry once as plain "video/hevc" inside mediacodec_decode_init() when
+  opening a "video/dolby-vision" decoder fails on a stream with a compatible
+  base layer (profile 7 or 8, never profile 5), mirroring VideoToolbox's
+  session-creation retry without re-trying when no DV decoder was selected.
 - Record the active Dolby Vision route ("dv-decoder", "dv-decoder-p81",
   "base-layer", or NULL) on the decoder context.
 - Expose av_mediacodec_dv_route() and
@@ -51,7 +55,7 @@ index aaf78aa..c702bc4 100644
 +
  #endif
 diff --git a/libavcodec/mediacodec.h b/libavcodec/mediacodec.h
-index efee9d7..6430bc1 100644
+index efee9d7..e6ecb3b 100644
 --- a/libavcodec/mediacodec.h
 +++ b/libavcodec/mediacodec.h
 @@ -237,4 +237,24 @@ int av_mediacodec_input_drop_stats(AVCodecContext *avctx,
@@ -68,19 +72,19 @@ index efee9d7..6430bc1 100644
 +const char *av_mediacodec_dv_route(const AVCodecContext *avctx);
 +
 +/**
-+ * Whether `avctx` (a configured or opened MediaCodec HEVC decoder) is eligible
-+ * to fall back to the stream's plain HEVC base layer with `dolby_vision=0` if
-+ * its Dolby Vision decoder fails to open, errors asynchronously, or stalls.
++ * Whether an opened MediaCodec HEVC decoder is eligible to fall back to the
++ * stream's plain HEVC base layer with `dolby_vision=0` if it errors
++ * asynchronously or stalls.
 + *
-+ * Returns 1 when the stream has a compatible base layer (profile 7 or 8, never
-+ * profile 5) and `avctx` is open on a "video/dolby-vision" decoder (or, before
-+ * avcodec_open2(), configured to allow one); returns 0 otherwise.
++ * Returns 1 when `avctx` is open on a "video/dolby-vision" decoder for a
++ * stream with a compatible base layer (profile 7 or 8, never profile 5);
++ * returns 0 otherwise.
 + */
 +int av_mediacodec_dv_base_layer_fallback_eligible(const AVCodecContext *avctx);
 +
  #endif /* AVCODEC_MEDIACODEC_H */
 diff --git a/libavcodec/mediacodecdec.c b/libavcodec/mediacodecdec.c
-index 3aa61a9..9ba8533 100644
+index 3aa61a9..01f1e6e 100644
 --- a/libavcodec/mediacodecdec.c
 +++ b/libavcodec/mediacodecdec.c
 @@ -70,6 +70,9 @@ typedef struct MediaCodecH264DecContext {
@@ -182,7 +186,28 @@ index 3aa61a9..9ba8533 100644
  }
  
  // --- mediacodec dv filter
-@@ -907,9 +913,8 @@ static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
+@@ -857,6 +863,10 @@ static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
+ 
+     FFAMediaFormat *format = NULL;
+     MediaCodecH264DecContext *s = avctx->priv_data;
++#if CONFIG_HEVC_MEDIACODEC_DECODER
++    int media3_rate_opt = s->media3_rate;
++    int dv_retried = 0;
++#endif
+ 
+     if (s->use_ndk_codec < 0)
+         s->use_ndk_codec = !av_jni_get_java_vm(avctx);
+@@ -870,6 +880,9 @@ static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
+         s->shed_inited = 1;
+     }
+ 
++#if CONFIG_HEVC_MEDIACODEC_DECODER
++retry_init:
++#endif
+     format = ff_AMediaFormat_new(s->use_ndk_codec);
+     if (!format) {
+         av_log(avctx, AV_LOG_ERROR, "Failed to create media format\n");
+@@ -907,9 +920,8 @@ static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
          ret = hevc_set_extradata(avctx, format);
          if (ret < 0)
              goto done;
@@ -194,7 +219,35 @@ index 3aa61a9..9ba8533 100644
          break;
  #endif
  #if CONFIG_MPEG2_MEDIACODEC_DECODER
-@@ -1299,6 +1304,58 @@ MediaCodecDecContext *ff_mediacodec_dec_from_avctx(AVCodecContext *avctx)
+@@ -1050,6 +1062,27 @@ static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
+ 
+     if ((ret = ff_mediacodec_dec_init(avctx, s->ctx, codec_mime, format)) < 0) {
+         s->ctx = NULL;
++#if CONFIG_HEVC_MEDIACODEC_DECODER
++        if (!dv_retried && avctx->codec_id == AV_CODEC_ID_HEVC &&
++            codec_mime && !strcmp(codec_mime, "video/dolby-vision") &&
++            ff_dovi_has_compatible_base_layer(ff_dovi_get_conf(avctx))) {
++            av_log(avctx, AV_LOG_WARNING,
++                   "Dolby Vision MediaCodec init failed (%d); "
++                   "retrying plain HEVC base layer\n", ret);
++            dv_retried = 1;
++            s->dolby_vision = 0;
++            s->dv_filter = DV_FILTER_NONE;
++            s->dv_strip_hdr10plus = 0;
++            s->dv_route = NULL;
++            s->media3_rate = media3_rate_opt;
++            s->media3_rate_pending = 0;
++            ff_AMediaFormat_delete(format);
++            format = NULL;
++            codec_mime = NULL;
++            profile_override = 0;
++            goto retry_init;
++        }
++#endif
+         goto done;
+     }
+ 
+@@ -1299,6 +1332,49 @@ MediaCodecDecContext *ff_mediacodec_dec_from_avctx(AVCodecContext *avctx)
      return s ? s->ctx : NULL;
  }
  
@@ -227,24 +280,15 @@ index 3aa61a9..9ba8533 100644
 +        !avctx->codec->wrapper_name || strcmp(avctx->codec->wrapper_name, "mediacodec"))
 +        return 0;
 +    s = avctx->priv_data;
-+    if (!s)
++    if (!s || !s->ctx || !s->dv_route)
++        return 0;
++    if (strcmp(s->dv_route, "dv-decoder") &&
++        strcmp(s->dv_route, "dv-decoder-p81"))
 +        return 0;
 +
 +    cfg = ff_dovi_get_conf(avctx);
-+    if (!cfg || !cfg->rpu_present_flag ||
-+        ff_dovi_base_layer_fallback(cfg) == FF_DOVI_FALLBACK_NONE)
-+        return 0;
-+
-+    if (s->ctx)
-+        return s->dv_route &&
-+               (!strcmp(s->dv_route, "dv-decoder") ||
-+                !strcmp(s->dv_route, "dv-decoder-p81"));
-+
-+    if (!s->dolby_vision)
-+        return 0;
-+    if (cfg->el_present_flag)
-+        return cfg->dv_profile == 7 && s->dv_p7_mode != DV_P7_STRIP;
-+    return cfg->dv_profile == 8;
++    return cfg && cfg->rpu_present_flag &&
++           ff_dovi_has_compatible_base_layer(cfg);
 +#else
 +    return 0;
 +#endif

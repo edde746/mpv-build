@@ -194,14 +194,14 @@ public class MpvPlayerEngine(
         )
 
         /**
-         * Whether the live decoder outputs a Dolby Vision picture from mpv's `hwdec-dv-route`. Before a decoder
-         * settles ([hwdecCurrent] blank), an absent route keeps [current] (the pre-open estimate); once a decoder is
-         * active, an absent route means a non-DV or software decoder.
+         * Whether the live decoder outputs a Dolby Vision picture from mpv's `hwdec-dv-route` (`dv-decoder`,
+         * `dv-decoder-p81`, `base-layer`, or `none` once settled on a non-DV or software decoder). An absent route
+         * (null: before a decoder settles, or on older libmpv without the property) keeps [current].
          */
-        internal fun dolbyVisionDecoderForRoute(route: String?, hwdecCurrent: String?, current: Boolean): Boolean = when (route) {
+        internal fun dolbyVisionDecoderForRoute(route: String?, current: Boolean): Boolean = when (route) {
             DolbyVisionRoute.DV_DECODER.id, DolbyVisionRoute.DV_DECODER_P81.id -> true
-            DolbyVisionRoute.BASE_LAYER.id -> false
-            else -> if (hwdecCurrent.isNullOrBlank()) current else false
+            DolbyVisionRoute.BASE_LAYER.id, "none" -> false
+            else -> current
         }
 
         private val ids = AtomicInteger()
@@ -2102,8 +2102,7 @@ public class MpvPlayerEngine(
                     val route = change.string()
                     if (route != null) log.i(TAG) { "hwdec-dv-route=$route" }
                     submit("dv route") {
-                        val hwdec = player?.getString("hwdec-current")
-                        updateDolbyVisionDecoder(dolbyVisionDecoderForRoute(route, hwdec, dolbyVisionDecoder))
+                        updateDolbyVisionDecoder(dolbyVisionDecoderForRoute(route, dolbyVisionDecoder))
                     }
                 }
                 "dwidth", "dheight" -> {

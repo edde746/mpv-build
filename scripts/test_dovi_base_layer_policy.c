@@ -1,9 +1,10 @@
-// Regression tests for the shared FFmpeg Dolby Vision base-layer fallback
-// policy (libavcodec/dovi_convert.{h,c}) and Apple VideoToolbox's DV->HEVC
-// fallback behavior (libavcodec/videotoolbox.c), extracted verbatim by
-// test_dovi_base_layer_policy.sh.
+// Regression tests for the shared FFmpeg Dolby Vision side-data lookup and
+// base-layer fallback policy (libavcodec/dovi_convert.{h,c}) and Apple
+// VideoToolbox's DV->HEVC fallback behavior (libavcodec/videotoolbox.c),
+// extracted verbatim by test_dovi_base_layer_policy.sh.
 #include <assert.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,7 +14,7 @@
 #define HEVC_NAL_UNSPEC62 62
 #define HEVC_NAL_UNSPEC63 63
 
-#define kCMVideoCodecType_HEVC             0x68766331u
+#define kCMVideoCodecType_HEVC               0x68766331u
 #define kCMVideoCodecType_DolbyVisionHEVC_FF 0x64766831u
 
 typedef uint32_t CMVideoCodecType;
@@ -22,6 +23,17 @@ typedef void *CFDictionaryRef;
 typedef void *CMFormatDescriptionRef;
 typedef void *VTDecompressionSessionRef;
 typedef struct VTDecompressionOutputCallbackRecord { int dummy; } VTDecompressionOutputCallbackRecord;
+
+enum AVPacketSideDataType {
+    AV_PKT_DATA_OTHER = 1,
+    AV_PKT_DATA_DOVI_CONF = 31,
+};
+
+typedef struct AVPacketSideData {
+    uint8_t *data;
+    size_t size;
+    enum AVPacketSideDataType type;
+} AVPacketSideData;
 
 typedef struct AVDOVIDecoderConfigurationRecord {
     uint8_t dv_version_major;
@@ -57,10 +69,22 @@ typedef struct AVVideotoolboxContext {
 typedef struct AVCodecContext {
     HEVCContext *priv_data;
     AVVideotoolboxContext *vt;
-    const AVDOVIDecoderConfigurationRecord *dovi;
+    AVPacketSideData *coded_side_data;
+    int nb_coded_side_data;
 } AVCodecContext;
 
 static void av_log(void *ctx, int level, const char *fmt, ...) {}
+
+static const AVPacketSideData *av_packet_side_data_get(const AVPacketSideData *sd,
+                                                       int nb_sd,
+                                                       enum AVPacketSideDataType type)
+{
+    for (int i = 0; i < nb_sd; i++) {
+        if (sd[i].type == type)
+            return &sd[i];
+    }
+    return NULL;
+}
 
 #include "dovi_policy.inc"
 
@@ -71,11 +95,6 @@ static int vt_create_attempts;
 static CMVideoCodecType vt_tried_codecs[4];
 static OSStatus vt_create_results[4];
 static int vt_spec_token, vt_fmt_token, vt_session_token;
-
-static const AVDOVIDecoderConfigurationRecord *videotoolbox_dovi_get_conf(AVCodecContext *avctx)
-{
-    return avctx ? avctx->dovi : NULL;
-}
 
 static AVVideotoolboxContext *videotoolbox_get_context(AVCodecContext *avctx)
 {
@@ -126,7 +145,7 @@ static OSStatus VTDecompressionSessionCreate(void *allocator,
     return st;
 }
 
-// Forward declarations matching videotoolbox.c's ordering.
+// Forward declaration matching videotoolbox.c's ordering.
 static int videotoolbox_dovi_needs_p81_conversion(const AVDOVIDecoderConfigurationRecord *dovi);
 
 #include "videotoolbox_dovi.inc"
@@ -161,6 +180,60 @@ static AVDOVIDecoderConfigurationRecord make_dovi(uint8_t profile, uint8_t rpu,
     d.bl_present_flag = bl;
     d.dv_bl_signal_compatibility_id = compat_id;
     return d;
+}
+
+static void set_avctx_dovi(AVCodecContext *avctx, AVPacketSideData *sd,
+                           AVDOVIDecoderConfigurationRecord *dovi)
+{
+    if (!dovi) {
+        avctx->coded_side_data = NULL;
+        avctx->nb_coded_side_data = 0;
+        return;
+    }
+    sd->type = AV_PKT_DATA_DOVI_CONF;
+    sd->data = (uint8_t *)dovi;
+    sd->size = sizeof(*dovi);
+    avctx->coded_side_data = sd;
+    avctx->nb_coded_side_data = 1;
+}
+
+static void test_shared_side_data_lookup(void)
+{
+    AVDOVIDecoderConfigurationRecord p8 = make_dovi(8, 1, 0, 1, 0);
+    uint8_t dummy[4] = { 1, 2, 3, 4 };
+    AVCodecContext avctx = { 0 };
+
+    // NULL avctx or empty coded_side_data -> NULL
+    assert(ff_dovi_get_conf(NULL) == NULL);
+    assert(ff_dovi_get_conf(&avctx) == NULL);
+    assert(videotoolbox_dovi_get_conf(&avctx) == NULL);
+
+    // Unrelated side data -> NULL
+    AVPacketSideData unrelated = { .data = dummy, .size = sizeof(dummy), .type = AV_PKT_DATA_OTHER };
+    avctx.coded_side_data = &unrelated;
+    avctx.nb_coded_side_data = 1;
+    assert(ff_dovi_get_conf(&avctx) == NULL);
+
+    // Truncated AV_PKT_DATA_DOVI_CONF -> NULL
+    AVPacketSideData truncated = {
+        .data = (uint8_t *)&p8,
+        .size = sizeof(p8) - 1,
+        .type = AV_PKT_DATA_DOVI_CONF,
+    };
+    avctx.coded_side_data = &truncated;
+    avctx.nb_coded_side_data = 1;
+    assert(ff_dovi_get_conf(&avctx) == NULL);
+    assert(videotoolbox_dovi_get_conf(&avctx) == NULL);
+
+    // Valid AV_PKT_DATA_DOVI_CONF alongside unrelated side data -> exact record
+    AVPacketSideData mixed[2] = {
+        unrelated,
+        { .data = (uint8_t *)&p8, .size = sizeof(p8), .type = AV_PKT_DATA_DOVI_CONF },
+    };
+    avctx.coded_side_data = mixed;
+    avctx.nb_coded_side_data = 2;
+    assert(ff_dovi_get_conf(&avctx) == &p8);
+    assert(videotoolbox_dovi_get_conf(&avctx) == &p8);
 }
 
 static void test_shared_policy(void)
@@ -207,6 +280,7 @@ static void test_videotoolbox_fallback_and_apple_behavior(void)
     HEVCContext hevc = { 0 };
     AVVideotoolboxContext vt = { 0 };
     AVCodecContext avctx = { .priv_data = &hevc, .vt = &vt };
+    AVPacketSideData sd = { 0 };
 
     const uint8_t rpu_nal[] = { (uint8_t)(HEVC_NAL_UNSPEC62 << 1), 1, 0x19, 0x08 };
     const uint8_t el_nal[]  = { (uint8_t)(HEVC_NAL_UNSPEC63 << 1), 1, 0xAA, 0xBB };
@@ -219,25 +293,24 @@ static void test_videotoolbox_fallback_and_apple_behavior(void)
 
     unsetenv("PLEZY_DV_CONVERSION_MODE");
 
-    // 1. P8.0 (Sony Bravia-like compat_id=0) DV session failure -> retries plain HEVC once
+    // 1. P8.0 DV session failure -> retries plain HEVC once
     AVDOVIDecoderConfigurationRecord p8 = make_dovi(8, 1, 0, 1, 0);
-    avctx.dovi = &p8;
+    set_avctx_dovi(&avctx, &sd, &p8);
     assert(videotoolbox_dovi_is_apple_hevc(&p8));
-    vt_create_results[0] = -12906; // kVTVideoDecoderNotAvailableNowErr
+    vt_create_results[0] = -12906;
     vt_create_results[1] = 0;
     assert(run_vt_session_retry(&avctx, kCMVideoCodecType_DolbyVisionHEVC_FF) == 0);
     assert(vt_create_attempts == 2);
     assert(vt_tried_codecs[0] == kCMVideoCodecType_DolbyVisionHEVC_FF);
     assert(vt_tried_codecs[1] == kCMVideoCodecType_HEVC);
     assert(!videotoolbox_session_is_dovi(&avctx));
-    // Post-fallback: RPU forwarding is disabled.
     vt_slice_calls = vt_rpu_convert_calls = 0;
     assert(videotoolbox_hevc_append_dovi_rpus(&avctx) == 0);
     assert(vt_slice_calls == 0 && vt_rpu_convert_calls == 0);
 
     // 2. P5 DV session failure -> must NOT retry plain HEVC
     AVDOVIDecoderConfigurationRecord p5 = make_dovi(5, 1, 0, 1, 0);
-    avctx.dovi = &p5;
+    set_avctx_dovi(&avctx, &sd, &p5);
     assert(videotoolbox_dovi_is_apple_hevc(&p5));
     vt_create_results[0] = -12906;
     vt_create_results[1] = 0;
@@ -247,7 +320,7 @@ static void test_videotoolbox_fallback_and_apple_behavior(void)
 
     // 3. P7 (auto mode) DV session failure -> retries plain HEVC; EL/RPU stripped, no RPU append
     AVDOVIDecoderConfigurationRecord p7 = make_dovi(7, 1, 1, 1, 6);
-    avctx.dovi = &p7;
+    set_avctx_dovi(&avctx, &sd, &p7);
     assert(videotoolbox_dovi_is_apple_hevc(&p7));
     vt_create_results[0] = -12906;
     vt_create_results[1] = 0;
@@ -259,11 +332,11 @@ static void test_videotoolbox_fallback_and_apple_behavior(void)
     vt_slice_calls = vt_rpu_convert_calls = 0;
     assert(videotoolbox_hevc_decode_slice(&avctx, el_nal, sizeof(el_nal)) == 0);
     assert(videotoolbox_hevc_decode_slice(&avctx, rpu_nal, sizeof(rpu_nal)) == 0);
-    assert(vt_slice_calls == 0); // EL and RPU dropped
+    assert(vt_slice_calls == 0);
     assert(videotoolbox_hevc_decode_slice(&avctx, vcl_nal, sizeof(vcl_nal)) == 0);
-    assert(vt_slice_calls == 1); // VCL kept
+    assert(vt_slice_calls == 1);
     assert(videotoolbox_hevc_append_dovi_rpus(&avctx) == 0);
-    assert(vt_rpu_convert_calls == 0); // no RPU appended after fallback
+    assert(vt_rpu_convert_calls == 0);
 
     // 4. Apple preservation: PLEZY_DV_CONVERSION_MODE=disabled leaves P7 untouched
     setenv("PLEZY_DV_CONVERSION_MODE", "disabled", 1);
@@ -276,8 +349,9 @@ static void test_videotoolbox_fallback_and_apple_behavior(void)
 
 int main(void)
 {
+    test_shared_side_data_lookup();
     test_shared_policy();
     test_videotoolbox_fallback_and_apple_behavior();
-    printf("PASS: shared Dolby Vision base-layer policy and VideoToolbox fallback preserve P8/P7 fallback and exclude P5\n");
+    printf("PASS: shared Dolby Vision lookup/policy and VideoToolbox fallback preserve P8/P7 fallback and exclude P5\n");
     return 0;
 }

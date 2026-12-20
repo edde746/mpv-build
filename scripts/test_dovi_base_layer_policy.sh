@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Compile the shared Dolby Vision base-layer fallback policy from
-# libavcodec/dovi_convert.{h,c} and VideoToolbox's Dolby Vision routing,
-# session-retry loop, slice filter, and RPU appender verbatim from the patched
-# ffmpeg/apple tree. Drives both the shared policy and Apple VideoToolbox's
-# fallback behavior without Apple frameworks. Pass an already-patched
-# ffmpeg/apple tree for offline use; otherwise fetch and patch the pinned
-# source.
+# Compile the shared Dolby Vision side-data lookup and base-layer fallback
+# policy from libavcodec/dovi_convert.{h,c} and VideoToolbox's Dolby Vision
+# routing, session-retry loop, slice filter, and RPU appender verbatim from
+# the patched ffmpeg/apple tree. Drives both the shared policy/lookup and
+# Apple VideoToolbox's fallback behavior without Apple frameworks. Pass an
+# already-patched ffmpeg/apple tree for offline use; otherwise fetch and
+# patch the pinned source.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -26,6 +26,8 @@ vt_retry_inc="$workdir/videotoolbox_retry.inc"
 python3 "$E" range "$source_dir/libavcodec/dovi_convert.h" "$policy_inc" \
     --first "typedef enum FFDoviBaseLayerFallback" \
     --last "} FFDoviBaseLayerFallback;" --last-inclusive
+python3 "$E" symbol "$source_dir/libavcodec/dovi_convert.c" "$policy_inc" --append \
+    --fn ff_dovi_get_conf
 python3 "$E" region "$source_dir/libavcodec/dovi_convert.c" "$policy_inc" --append \
     --start "dovi base-layer policy" --require "ff_dovi_base_layer_fallback"
 python3 "$E" symbol "$source_dir/libavcodec/dovi_convert.h" "$policy_inc" --append \
@@ -33,7 +35,8 @@ python3 "$E" symbol "$source_dir/libavcodec/dovi_convert.h" "$policy_inc" --appe
 
 vt="$source_dir/libavcodec/videotoolbox.c"
 python3 "$E" type "$vt" "$vt_inc" --name PlezyDoviConversionMode
-for fn in videotoolbox_dovi_conversion_mode \
+for fn in videotoolbox_dovi_get_conf \
+          videotoolbox_dovi_conversion_mode \
           videotoolbox_dovi_needs_p81_conversion \
           videotoolbox_dovi_needs_hevc_strip \
           videotoolbox_dovi_is_apple_hevc \

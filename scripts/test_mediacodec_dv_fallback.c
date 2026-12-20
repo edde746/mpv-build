@@ -1,10 +1,12 @@
 // End-to-end regression tests for Android MediaCodec Dolby Vision base-layer
-// fallback across FFmpeg (dovi_convert + mediacodecdec) and mpv (vd_lavc),
+// fallback across FFmpeg (dovi_convert + mediacodecdec) and mpv (vd_lavc,
+// player/command.c cmd_hwdec_dv_fallback, player/video.c check_for_refresh_seek),
 // compiled verbatim from the patched trees by test_mediacodec_dv_fallback.sh.
 #include <assert.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -15,7 +17,21 @@
 // --- Minimal shared FFmpeg + mpv types for the extracted production code
 
 #define CONFIG_HEVC_MEDIACODEC_DECODER 1
+#define CONFIG_AV1_MEDIACODEC_DECODER 0
+#define CONFIG_H264_MEDIACODEC_DECODER 0
+#define CONFIG_MPEG2_MEDIACODEC_DECODER 0
+#define CONFIG_MPEG4_MEDIACODEC_DECODER 0
+#define CONFIG_VP8_MEDIACODEC_DECODER 0
+#define CONFIG_VP9_MEDIACODEC_DECODER 0
+#define CONFIG_AAC_MEDIACODEC_DECODER 0
+#define CONFIG_AMRNB_MEDIACODEC_DECODER 0
+#define CONFIG_AMRWB_MEDIACODEC_DECODER 0
+#define CONFIG_MP3_MEDIACODEC_DECODER 0
 #define CONFIG_LIBDOVI 1
+
+#define av_cold
+#define av_assert0(x) assert(x)
+#define FFMAX(a, b) ((a) > (b) ? (a) : (b))
 
 #define AVERROR(e) (-(e))
 #define AVERROR_EOF (-0x20464F45)
@@ -23,10 +39,14 @@
 #define AVERROR_BUG (-0x21475542)
 #define AVERROR_UNKNOWN (-0x4E4B4E55)
 
+#define AV_LOG_WARNING 24
 #define AV_LOG_INFO 32
 #define AV_LOG_VERBOSE 40
+#define AV_LOG_ERROR 16
 #define AV_CODEC_ID_H264 27
 #define AV_CODEC_ID_HEVC 173
+#define AV_CODEC_ID_MPEG2VIDEO 2
+#define AV_CODEC_ID_MPEG4 12
 #define AVMEDIA_TYPE_VIDEO 0
 #define AV_CODEC_PROP_INTRA_ONLY (1 << 0)
 #define AV_CODEC_FLAG_BITEXACT (1 << 23)
@@ -39,7 +59,6 @@
 #define AV_OPT_SEARCH_CHILDREN (1 << 0)
 #define AV_PIX_FMT_NONE (-1)
 #define AV_PIX_FMT_MEDIACODEC 165
-#define AV_PIX_FMT_YUV420P10 62
 #define AV_VERSION_INT(a, b, c) (((a) << 16) | ((b) << 8) | (c))
 #define LIBAVCODEC_VERSION_INT AV_VERSION_INT(62, 11, 100)
 
@@ -54,6 +73,23 @@
 #define CONTROL_FALSE 0
 #define CONTROL_ERROR (-1)
 #define CONTROL_UNKNOWN (-2)
+#define STREAM_VIDEO 0
+#define MP_NOPTS_VALUE (-0x1p63)
+#define MPV_EVENT_VIDEO_RECONFIG 21
+
+enum seek_type { MPSEEK_RELATIVE = 1, MPSEEK_ABSOLUTE = 2 };
+enum seek_precision { MPSEEK_EXACT = 1 };
+
+enum AVPacketSideDataType {
+    AV_PKT_DATA_OTHER = 1,
+    AV_PKT_DATA_DOVI_CONF = 31,
+};
+
+typedef struct AVPacketSideData {
+    uint8_t *data;
+    size_t size;
+    enum AVPacketSideDataType type;
+} AVPacketSideData;
 
 typedef struct AVRational { int num, den; } AVRational;
 enum AVDiscard { AVDISCARD_DEFAULT = 0, AVDISCARD_NONREF = 8, AVDISCARD_ALL = 48 };
@@ -98,23 +134,44 @@ typedef struct AVPacket {
 } AVPacket;
 
 typedef struct FFAMediaFormat {
+    char mime[32];
     int profile;
     int level;
 } FFAMediaFormat;
 
 typedef struct MediaCodecDecContext {
     int opened;
+    int delay_flush;
+    int use_ndk_codec;
+    int use_async;
+    int media3_rate;
+    int profile_override;
+    char *codec_name;
+    int reorder;
 } MediaCodecDecContext;
 
 typedef struct MediaCodecH264DecContext {
     MediaCodecDecContext *ctx;
+    int delay_flush;
+    int amlogic_mpeg2_api23_workaround;
+    int use_ndk_codec;
+    int use_async;
+    int operating_rate;
+    float frame_rate;
+    int priority;
     int dolby_vision;
     int dv_p7_mode;
     int dv_filter;
     const char *dv_route;
     int dv_strip_hdr10plus;
-    int operating_rate;
+    int shed;
+    int shed_inited;
+    int reorder_depth;
+    int media3_rate;
+    int media3_rate_pending;
 } MediaCodecH264DecContext;
+
+typedef struct AVChannelLayout { int nb_channels; } AVChannelLayout;
 
 typedef struct AVCodecContext {
     const AVCodec *codec;
@@ -133,26 +190,53 @@ typedef struct AVCodecContext {
     int export_side_data;
     int has_b_frames;
     int width, height;
-    const AVDOVIDecoderConfigurationRecord *test_dovi;
-    // Recorded by our fake avcodec_open2 for assertions:
+    int sample_rate;
+    AVChannelLayout ch_layout;
+    AVPacketSideData *coded_side_data;
+    int nb_coded_side_data;
+    // Recorded by our fake ff_mediacodec_dec_init for assertions:
     char opened_mime[32];
-    int opened_profile_override;
     int opened_dv_filter;
 } AVCodecContext;
 
 static int av_codec_is_encoder(const AVCodec *c) { return 0; }
 static void av_log(void *ctx, int level, const char *fmt, ...) {}
+static void *av_mallocz(size_t sz) { return calloc(1, sz); }
+static void av_freep(void *ptr) { void **p = ptr; free(*p); *p = NULL; }
+static void *av_jni_get_java_vm(void *ctx) { return (void *)1; }
 
-static const AVDOVIDecoderConfigurationRecord *ff_dovi_get_conf(const AVCodecContext *avctx)
+static const AVPacketSideData *av_packet_side_data_get(const AVPacketSideData *sd,
+                                                       int nb_sd,
+                                                       enum AVPacketSideDataType type)
 {
-    return avctx ? avctx->test_dovi : NULL;
+    for (int i = 0; i < nb_sd; i++) {
+        if (sd[i].type == type)
+            return &sd[i];
+    }
+    return NULL;
 }
 
+static FFAMediaFormat *ff_AMediaFormat_new(int ndk) { return calloc(1, sizeof(FFAMediaFormat)); }
+static void ff_AMediaFormat_delete(FFAMediaFormat *f) { free(f); }
+static void ff_AMediaFormat_setString(FFAMediaFormat *f, const char *key, const char *val)
+{
+    if (!strcmp(key, "mime") && val)
+        snprintf(f->mime, sizeof(f->mime), "%s", val);
+}
 static void ff_AMediaFormat_setInt32(FFAMediaFormat *f, const char *key, int32_t value)
 {
     if (!strcmp(key, "profile")) f->profile = value;
     else if (!strcmp(key, "level")) f->level = value;
 }
+static void ff_AMediaFormat_setFloat(FFAMediaFormat *f, const char *key, float value) {}
+
+static int ff_mediacodec_shed_init(int *shed, AVCodecContext *avctx) { return 0; }
+static int hevc_set_extradata(AVCodecContext *avctx, FFAMediaFormat *f) { return 0; }
+static int video_max_input_size(const AVCodecContext *avctx) { return 0; }
+static int media3_rate_resolve(AVCodecContext *avctx, int opt, const char *name) { return opt > 0 ? 1 : 0; }
+static void ff_mediacodec_reorder_init(int *r, int d, int h, int o) {}
+static int ff_Build_SDK_INT(AVCodecContext *avctx) { return 34; }
+static int mediacodec_decode_close(AVCodecContext *avctx);
 
 // Configurable device DV decoder capabilities for ff_AMediaCodecList_getCodecNameByType.
 static int dev_has_p5_dv, dev_has_p7_dv, dev_has_p8_dv;
@@ -169,7 +253,29 @@ static char *ff_AMediaCodecList_getCodecNameByType(const char *mime, int profile
     return NULL;
 }
 
+static char *ff_mediacodec_dec_codec_name(AVCodecContext *avctx, const char *mime, int prof)
+{
+    if (mime && !strcmp(mime, "video/hevc"))
+        return strdup("c2.mtk.hevc.decoder");
+    return NULL;
+}
+
+// Forward declaration; records every ff_mediacodec_dec_init attempt.
+static int ff_mediacodec_dec_init(AVCodecContext *avctx, MediaCodecDecContext *s,
+                                  const char *mime, FFAMediaFormat *format);
+
 #include "ffmpeg_mediacodec_dv.inc"
+
+static int mediacodec_decode_close(AVCodecContext *avctx)
+{
+    MediaCodecH264DecContext *s = avctx->priv_data;
+    if (s && s->ctx) {
+        free(s->ctx->codec_name);
+        free(s->ctx);
+        s->ctx = NULL;
+    }
+    return 0;
+}
 
 // Public FFmpeg wrappers matching mediacodec.c
 static const char *av_mediacodec_dv_route(const AVCodecContext *avctx)
@@ -182,7 +288,7 @@ static int av_mediacodec_dv_base_layer_fallback_eligible(const AVCodecContext *a
     return ff_mediacodec_dec_dv_base_layer_fallback_eligible(avctx);
 }
 
-// --- Minimal mpv stubs for the extracted vd_lavc.c functions
+// --- Minimal mpv stubs for the extracted vd_lavc.c, command.c, and video.c functions
 
 typedef struct bstr { unsigned char *start; size_t len; } bstr;
 #define BSTR_P(s) (int)((s).len), (s).start
@@ -225,7 +331,7 @@ struct mp_codec_params {
     const char *codec;
     const char *codec_desc;
     struct demux_packet *first_packet;
-    const AVDOVIDecoderConfigurationRecord *dovi;
+    AVDOVIDecoderConfigurationRecord *dovi;
 };
 struct demux_packet {
     int seq;
@@ -245,11 +351,18 @@ struct vo_driver { int caps; };
 struct vo { const struct vo_driver *driver; };
 struct mp_hwdec_devices { int dummy; };
 struct mp_image_pool { int dummy; };
-struct mp_decoder { struct mp_filter *f; int (*control)(struct mp_filter *, int, void *); };
 struct mp_filter {
     void *priv;
     struct mp_log *log;
     void *packet_pool;
+};
+#include "mpv_dec_ctrl.inc"
+
+struct mp_decoder {
+    struct mp_filter *f;
+    int (*control)(struct mp_filter *, enum dec_ctrl, void *);
+    void (*request_refresh_seek)(void *ctx);
+    void *request_refresh_seek_ctx;
 };
 
 struct vd_lavc_params {
@@ -342,7 +455,32 @@ typedef struct lavc_ctx {
     struct mp_decoder public;
 } vd_ffmpeg_ctx;
 
-// --- Scripted MediaCodec + FFmpeg decoder simulator
+// Minimal player structs for verbatim cmd_hwdec_dv_fallback & check_for_refresh_seek
+struct mp_decoder_wrapper {
+    struct mp_filter *vd;
+    bool need_refresh_seek;
+};
+struct track {
+    struct mp_decoder_wrapper *dec;
+};
+struct mp_output_chain {
+    struct mp_filter *vd; // child decoder filter, mirroring real parent->child reset
+};
+struct vo_chain {
+    struct track *track;
+    struct mp_output_chain *filter;
+};
+struct MPContext {
+    struct track *current_track[1][1];
+    struct vo_chain *vo_chain;
+    double video_pts;
+};
+struct mp_cmd_ctx {
+    struct MPContext *mpctx;
+    bool success;
+};
+
+// --- Scripted MediaCodec + FFmpeg + player simulator
 
 static const AVCodec codec_hevc_mc = { .name = "hevc_mediacodec", .id = AV_CODEC_ID_HEVC, .wrapper_name = "mediacodec" };
 static const AVCodec codec_hevc_sw = { .name = "hevc", .id = AV_CODEC_ID_HEVC, .wrapper_name = NULL };
@@ -358,20 +496,79 @@ typedef struct OpenRecord {
     bool succeeded;
 } OpenRecord;
 
-static OpenRecord open_log[16];
+static OpenRecord open_log[32];
 static int open_log_count;
 static int wakeup_calls;
+static int core_wakeup_calls;
+static int reconfig_notify_calls;
+static int reset_harder_calls;
+static int seek_calls;
+static enum seek_type last_seek_type;
+static double last_seek_amount;
+static enum seek_precision last_seek_precision;
 
 // Scripted failure switches for the current test scenario
 static bool fail_dv_open;
 static bool fail_plain_hevc_open;
-static bool fail_dv_decode_async;   // returns AVERROR_EXTERNAL on receive/send for DV decoder
+static bool fail_dv_decode_async;
 static bool fail_plain_decode;
-static bool stall_dv_decode;        // returns EAGAIN on receive (silent stall)
+static bool fail_plain_after_first_pkt; // fails plain HEVC on mediacodec after consuming 1st pkt
+static bool stall_dv_decode;
 static int decoded_frames_count;
 static int current_open_received_seqs[64];
 static int current_open_received_count;
 static int queued_for_output;
+
+static void flush_all(struct mp_filter *vd);
+static int control(struct mp_filter *vd, enum dec_ctrl cmd, void *arg);
+
+static int mp_decoder_wrapper_control(struct mp_decoder_wrapper *d, enum dec_ctrl cmd, void *arg)
+{
+    return control(d->vd, cmd, arg);
+}
+
+static bool mp_decoder_wrapper_take_refresh_seek(struct mp_decoder_wrapper *d)
+{
+    bool v = d->need_refresh_seek;
+    d->need_refresh_seek = false;
+    return v;
+}
+
+static void on_decoder_refresh_seek(void *ctx)
+{
+    struct mp_decoder_wrapper *d = ctx;
+    d->need_refresh_seek = true;
+}
+
+// Mirrors mpv's real parent->child mp_filter_reset recursion: resetting
+// vo_chain->filter recursively resets its child track->dec / vd_lavc,
+// calling flush_all() and freeing requeue_packets!
+static void mp_output_chain_reset_harder(struct mp_output_chain *c)
+{
+    reset_harder_calls++;
+    if (c && c->vd)
+        flush_all(c->vd);
+}
+
+static void mp_notify(struct MPContext *mpctx, int event, void *arg)
+{
+    if (event == MPV_EVENT_VIDEO_RECONFIG)
+        reconfig_notify_calls++;
+}
+
+static void mp_wakeup_core(struct MPContext *mpctx)
+{
+    core_wakeup_calls++;
+}
+
+static void queue_seek(struct MPContext *mpctx, enum seek_type type, double amount,
+                       enum seek_precision prec, int flags)
+{
+    seek_calls++;
+    last_seek_type = type;
+    last_seek_amount = amount;
+    last_seek_precision = prec;
+}
 
 static int m_config_cache_update(struct m_config_cache *c) { return 0; }
 static const AVCodec *avcodec_find_decoder_by_name(const char *name) { return &codec_hevc_sw; }
@@ -430,7 +627,13 @@ static void mp_set_avopts(struct mp_log *log, AVCodecContext *avctx, char **avop
 
 static int mp_set_avctx_codec_headers(AVCodecContext *avctx, struct mp_codec_params *c)
 {
-    avctx->test_dovi = c->dovi;
+    if (c->dovi) {
+        avctx->coded_side_data = calloc(1, sizeof(AVPacketSideData));
+        avctx->coded_side_data[0].type = AV_PKT_DATA_DOVI_CONF;
+        avctx->coded_side_data[0].data = (uint8_t *)c->dovi;
+        avctx->coded_side_data[0].size = sizeof(*c->dovi);
+        avctx->nb_coded_side_data = 1;
+    }
     return 0;
 }
 
@@ -442,6 +645,7 @@ static AVCodecContext *avcodec_alloc_context3(const AVCodec *codec)
         MediaCodecH264DecContext *s = calloc(1, sizeof(*s));
         s->dolby_vision = 1; // FFmpeg default
         s->dv_p7_mode = DV_P7_AUTO;
+        s->media3_rate = -1;
         avctx->priv_data = s;
     }
     return avctx;
@@ -452,65 +656,72 @@ static void avcodec_free_context(AVCodecContext **pavctx)
     if (!*pavctx) return;
     AVCodecContext *avctx = *pavctx;
     if (avctx->codec == &codec_hevc_mc && avctx->priv_data) {
-        MediaCodecH264DecContext *s = avctx->priv_data;
-        free(s->ctx);
-        free(s);
+        mediacodec_decode_close(avctx);
+        free(avctx->priv_data);
     }
+    free(avctx->coded_side_data);
     av_buffer_unref(&avctx->hw_device_ctx);
     free(avctx);
     *pavctx = NULL;
 }
 
-static int avcodec_open2(AVCodecContext *avctx, const AVCodec *codec, void *opts)
+static int ff_mediacodec_dec_init(AVCodecContext *avctx, MediaCodecDecContext *ctx,
+                                  const char *mime, FFAMediaFormat *format)
 {
-    assert(open_log_count < 16);
+    assert(open_log_count < 32);
     OpenRecord *rec = &open_log[open_log_count++];
     memset(rec, 0, sizeof(*rec));
     struct mp_filter *vd = avctx->opaque;
     vd_ffmpeg_ctx *vctx = vd ? vd->priv : NULL;
+    MediaCodecH264DecContext *s = avctx->priv_data;
+
     snprintf(rec->hwdec_name, sizeof(rec->hwdec_name), "%s",
              (vctx && vctx->use_hwdec) ? vctx->hwdec.name : "software");
+    snprintf(rec->mime, sizeof(rec->mime), "%s", mime);
+    rec->dolby_vision_opt = s->dolby_vision;
+    rec->dv_p7_mode_opt = s->dv_p7_mode;
+    rec->dv_filter = s->dv_filter;
+    snprintf(rec->dv_route, sizeof(rec->dv_route), "%s", s->dv_route ? s->dv_route : "");
 
+    bool is_dv_mime = strcmp(mime, "video/dolby-vision") == 0;
+    if ((is_dv_mime && fail_dv_open) || (!is_dv_mime && fail_plain_hevc_open)) {
+        free(ctx->codec_name);
+        free(ctx);
+        rec->succeeded = false;
+        return AVERROR_EXTERNAL;
+    }
+
+    ctx->opened = 1;
+    snprintf(avctx->opened_mime, sizeof(avctx->opened_mime), "%s", mime);
+    avctx->opened_dv_filter = s->dv_filter;
+    rec->succeeded = true;
+    return 0;
+}
+
+static int avcodec_open2(AVCodecContext *avctx, const AVCodec *codec, void *opts)
+{
     current_open_received_count = 0;
     queued_for_output = 0;
 
     if (codec == &codec_hevc_mc) {
-        MediaCodecH264DecContext *s = avctx->priv_data;
-        const char *mime = "video/hevc";
-        int profile_override = 0;
-        char *codec_name = NULL;
-        FFAMediaFormat fmt = { 0 };
-
-        rec->dolby_vision_opt = s->dolby_vision;
-        rec->dv_p7_mode_opt = s->dv_p7_mode;
-
-        // Run FFmpeg's REAL dolby_vision_override() verbatim!
-        dolby_vision_override(avctx, &fmt, &mime, &profile_override, &codec_name);
-        free(codec_name);
-
-        snprintf(rec->mime, sizeof(rec->mime), "%s", mime);
-        rec->dv_filter = s->dv_filter;
-        snprintf(rec->dv_route, sizeof(rec->dv_route), "%s", s->dv_route ? s->dv_route : "");
-
-        bool is_dv_mime = strcmp(mime, "video/dolby-vision") == 0;
-        if ((is_dv_mime && fail_dv_open) || (!is_dv_mime && fail_plain_hevc_open)) {
-            // Simulate ff_codec_close() freeing priv_data and clearing codec on open failure.
-            free(s);
+        // Run FFmpeg's REAL mediacodec_decode_init() verbatim!
+        int ret = mediacodec_decode_init(avctx);
+        if (ret < 0) {
+            // Simulate ff_codec_close() freeing priv_data, coded_side_data, and codec.
+            free(avctx->priv_data);
             avctx->priv_data = NULL;
+            free(avctx->coded_side_data);
+            avctx->coded_side_data = NULL;
+            avctx->nb_coded_side_data = 0;
             avctx->codec = NULL;
-            rec->succeeded = false;
-            return AVERROR_EXTERNAL;
         }
-
-        s->ctx = calloc(1, sizeof(MediaCodecDecContext));
-        s->ctx->opened = 1;
-        snprintf(avctx->opened_mime, sizeof(avctx->opened_mime), "%s", mime);
-        avctx->opened_profile_override = profile_override;
-        avctx->opened_dv_filter = s->dv_filter;
-        rec->succeeded = true;
-        return 0;
+        return ret;
     }
 
+    assert(open_log_count < 32);
+    OpenRecord *rec = &open_log[open_log_count++];
+    memset(rec, 0, sizeof(*rec));
+    snprintf(rec->hwdec_name, sizeof(rec->hwdec_name), "software");
     snprintf(rec->mime, sizeof(rec->mime), "software");
     rec->succeeded = true;
     return 0;
@@ -533,11 +744,22 @@ static void demux_packet_pool_push(void *pool, struct demux_packet *pkt) { free(
 static int avcodec_send_packet(AVCodecContext *avctx, const AVPacket *pkt)
 {
     if (!pkt) return 0;
-    bool is_dv = avctx->codec == &codec_hevc_mc && strcmp(avctx->opened_mime, "video/dolby-vision") == 0;
+    struct mp_filter *vd = avctx->opaque;
+    vd_ffmpeg_ctx *vctx = vd ? vd->priv : NULL;
+    bool is_mc = avctx->codec == &codec_hevc_mc;
+    bool is_dv = is_mc && strcmp(avctx->opened_mime, "video/dolby-vision") == 0;
+    bool is_zero_copy = vctx && vctx->use_hwdec && !vctx->hwdec.copying;
+
     if (is_dv && fail_dv_decode_async)
         return AVERROR_EXTERNAL;
-    if (!is_dv && avctx->codec == &codec_hevc_mc && fail_plain_decode)
+    if (is_mc && !is_dv && fail_plain_decode)
         return AVERROR_EXTERNAL;
+    if (is_mc && !is_dv && is_zero_copy && fail_plain_after_first_pkt) {
+        if (current_open_received_count < 64)
+            current_open_received_seqs[current_open_received_count++] = pkt->seq;
+        // Return error so send_packet appends pkt to sent_packets and triggers fallback!
+        return AVERROR_EXTERNAL;
+    }
     if (current_open_received_count < 64)
         current_open_received_seqs[current_open_received_count++] = pkt->seq;
     queued_for_output++;
@@ -548,12 +770,19 @@ static AVBufferRef frame_buf_token = { .refcount = 1 };
 
 static int avcodec_receive_frame(AVCodecContext *avctx, AVFrame *pic)
 {
-    bool is_dv = avctx->codec == &codec_hevc_mc && strcmp(avctx->opened_mime, "video/dolby-vision") == 0;
+    struct mp_filter *vd = avctx->opaque;
+    vd_ffmpeg_ctx *vctx = vd ? vd->priv : NULL;
+    bool is_mc = avctx->codec == &codec_hevc_mc;
+    bool is_dv = is_mc && strcmp(avctx->opened_mime, "video/dolby-vision") == 0;
+    bool is_zero_copy = vctx && vctx->use_hwdec && !vctx->hwdec.copying;
+
     if (is_dv && fail_dv_decode_async)
         return AVERROR_EXTERNAL;
     if (is_dv && stall_dv_decode)
         return AVERROR(EAGAIN);
-    if (!is_dv && avctx->codec == &codec_hevc_mc && fail_plain_decode)
+    if (is_mc && !is_dv && fail_plain_decode)
+        return AVERROR_EXTERNAL;
+    if (is_mc && !is_dv && is_zero_copy && fail_plain_after_first_pkt)
         return AVERROR_EXTERNAL;
     if (queued_for_output <= 0)
         return AVERROR(EAGAIN);
@@ -563,17 +792,11 @@ static int avcodec_receive_frame(AVCodecContext *avctx, AVFrame *pic)
     return 0;
 }
 
-static struct mp_image *mp_image_from_av_frame(AVFrame *pic)
-{
-    return calloc(1, sizeof(struct mp_image));
-}
+static struct mp_image *mp_image_from_av_frame(AVFrame *pic) { return calloc(1, sizeof(struct mp_image)); }
 static struct mp_image *mp_img_swap_to_native(struct mp_image *img) { return img; }
 static struct mp_image *mp_image_hw_download(struct mp_image *img, struct mp_image_pool *p) { return calloc(1, sizeof(*img)); }
 static void mp_image_unrefp(struct mp_image **img) { free(*img); *img = NULL; }
 
-// Scripted select_and_set_hwdec matching Android's `hwdec=mediacodec,mediacodec-copy`
-// ordering: tries hevc_mediacodec-mediacodec first, then hevc_mediacodec-mediacodec-copy,
-// then software.
 static void select_and_set_hwdec(struct mp_filter *vd)
 {
     vd_ffmpeg_ctx *ctx = vd->priv;
@@ -646,16 +869,29 @@ typedef struct TestEnv {
     struct m_config_cache hwdec_opts_cache;
     struct mp_codec_params codec;
     char *avopts[8];
+    struct mp_decoder_wrapper wrapper;
+    struct track track;
+    struct mp_output_chain filter_chain;
+    struct vo_chain vo_c;
+    struct MPContext mpctx;
 } TestEnv;
 
-static void env_init(TestEnv *e, const AVDOVIDecoderConfigurationRecord *dovi,
+static void env_init(TestEnv *e, AVDOVIDecoderConfigurationRecord *dovi,
                      const char *dv_opt, const char *p7_mode)
 {
     memset(e, 0, sizeof(*e));
     open_log_count = 0;
     wakeup_calls = 0;
+    core_wakeup_calls = 0;
+    reconfig_notify_calls = 0;
+    reset_harder_calls = 0;
+    seek_calls = 0;
+    last_seek_type = 0;
+    last_seek_amount = 0;
+    last_seek_precision = 0;
     decoded_frames_count = 0;
-    fail_dv_open = fail_plain_hevc_open = fail_dv_decode_async = fail_plain_decode = stall_dv_decode = false;
+    fail_dv_open = fail_plain_hevc_open = fail_dv_decode_async = false;
+    fail_plain_decode = fail_plain_after_first_pkt = stall_dv_decode = false;
 
     int k = 0;
     if (dv_opt)  { e->avopts[k++] = "dolby_vision"; e->avopts[k++] = (char *)dv_opt; }
@@ -678,6 +914,17 @@ static void env_init(TestEnv *e, const AVDOVIDecoderConfigurationRecord *dovi,
     e->ctx.hwdec_opts = &e->hwdec_opts;
     e->ctx.codec = &e->codec;
     e->ctx.decoder = "hevc";
+
+    e->wrapper.vd = &e->vd;
+    e->ctx.public.request_refresh_seek = on_decoder_refresh_seek;
+    e->ctx.public.request_refresh_seek_ctx = &e->wrapper;
+    e->track.dec = &e->wrapper;
+    e->filter_chain.vd = &e->vd;
+    e->vo_c.track = &e->track;
+    e->vo_c.filter = &e->filter_chain;
+    e->mpctx.current_track[0][STREAM_VIDEO] = &e->track;
+    e->mpctx.vo_chain = &e->vo_c;
+    e->mpctx.video_pts = MP_NOPTS_VALUE;
 }
 
 static void env_cleanup(TestEnv *e)
@@ -690,7 +937,7 @@ static void env_cleanup(TestEnv *e)
 
 static bool pump_until_frame(TestEnv *e, struct mp_frame *out)
 {
-    for (int step = 0; step < 32; step++) {
+    for (int step = 0; step < 64; step++) {
         memset(out, 0, sizeof(*out));
         int r = receive_frame(&e->vd, out);
         if (out->type == MP_FRAME_VIDEO) {
@@ -711,15 +958,30 @@ static const char *get_dv_route(TestEnv *e)
     return route;
 }
 
+static bool run_cmd_dv_fallback(TestEnv *e)
+{
+    struct mp_cmd_ctx cmd = { .mpctx = &e->mpctx, .success = true };
+    cmd_hwdec_dv_fallback(&cmd);
+    return cmd.success;
+}
+
 // --- Test cases
 
-// 1. Direct FFmpeg MediaCodec dolby_vision_override: P7 strip guaranteed when
-//    dolby_vision=0 even with dv_p7_mode=convert, and when no DV decoder exists.
-static void test_mediacodec_override_p7_and_p8(void)
+// 1. Real ff_dovi_get_conf side-data lookup + direct MediaCodec dolby_vision_override.
+static void test_side_data_and_mediacodec_override(void)
 {
     dev_has_p5_dv = dev_has_p7_dv = dev_has_p8_dv = 1;
     AVDOVIDecoderConfigurationRecord p7 = make_dovi(7, 1, 1, 1, 6);
     AVDOVIDecoderConfigurationRecord p8 = make_dovi(8, 1, 0, 1, 0);
+
+    // Real ff_dovi_get_conf handles NULL, empty, truncated, and valid side data.
+    AVCodecContext tmp = { 0 };
+    assert(ff_dovi_get_conf(NULL) == NULL);
+    assert(ff_dovi_get_conf(&tmp) == NULL);
+    AVPacketSideData trunc = { .data = (uint8_t *)&p8, .size = sizeof(p8) - 1, .type = AV_PKT_DATA_DOVI_CONF };
+    tmp.coded_side_data = &trunc;
+    tmp.nb_coded_side_data = 1;
+    assert(ff_dovi_get_conf(&tmp) == NULL);
 
     // P7 with dolby_vision=0 + dv_p7_mode=convert -> MUST strip and report base-layer
     {
@@ -761,73 +1023,66 @@ static void test_mediacodec_override_p7_and_p8(void)
     }
 }
 
-// 2. P8 init failure -> retries mediacodec zero-copy on plain HEVC BEFORE
-//    mediacodec-copy or software; preserves base layer and leaves vd-lavc-o intact.
-static void test_p8_init_failure_fallback(void)
+// 2. Real mediacodec_decode_init() init-failure retry:
+//    - P8 DV open failure -> retries plain HEVC once inside mediacodec_decode_init,
+//      preserves base layer (DV_FILTER_NONE), stays on mediacodec zero-copy.
+//    - P7 DV open failure -> retries plain HEVC once with DV_FILTER_STRIP.
+//    - P5 DV open failure -> NEVER retries plain HEVC.
+//    - Device with NO DV decoder whose plain HEVC open fails -> NEVER retries plain HEVC twice!
+static void test_init_failure_fallback_and_no_redundant_retry(void)
 {
     dev_has_p5_dv = dev_has_p7_dv = dev_has_p8_dv = 1;
     AVDOVIDecoderConfigurationRecord p8 = make_dovi(8, 1, 0, 1, 0);
-
-    TestEnv e;
-    env_init(&e, &p8, "1", "auto");
-    fail_dv_open = true;
-    reinit(&e.vd);
-
-    assert(open_log_count == 2);
-    assert(!strcmp(open_log[0].hwdec_name, "hevc_mediacodec-mediacodec"));
-    assert(!strcmp(open_log[0].mime, "video/dolby-vision"));
-    assert(!open_log[0].succeeded);
-    assert(!strcmp(open_log[1].hwdec_name, "hevc_mediacodec-mediacodec"));
-    assert(!strcmp(open_log[1].mime, "video/hevc"));
-    assert(open_log[1].dolby_vision_opt == 0);
-    assert(open_log[1].dv_filter == DV_FILTER_NONE);
-    assert(open_log[1].succeeded);
-
-    // vd-lavc-o was NOT mutated!
-    assert(!strcmp(e.avopts[1], "1"));
-    assert(e.ctx.use_hwdec && !strcmp(e.ctx.hwdec.method_name, "mediacodec"));
-
-    struct demux_packet pkt = { .seq = 1 };
-    assert(send_packet(&e.vd, &pkt) == 0);
-    struct mp_frame out;
-    assert(pump_until_frame(&e, &out));
-    assert(!strcmp(get_dv_route(&e), "base-layer"));
-    env_cleanup(&e);
-}
-
-// 3. P7 (dv_p7_mode=convert) init failure -> retries mediacodec with dolby_vision=0
-//    and strips EL/RPU NALs (DV_FILTER_STRIP).
-static void test_p7_init_failure_strips_el_rpu(void)
-{
-    dev_has_p5_dv = dev_has_p8_dv = 1;
-    dev_has_p7_dv = 0; // P7 converts to P8.1 on P8 DV decoder
     AVDOVIDecoderConfigurationRecord p7 = make_dovi(7, 1, 1, 1, 6);
-
-    TestEnv e;
-    env_init(&e, &p7, "1", "convert");
-    fail_dv_open = true;
-    reinit(&e.vd);
-
-    assert(open_log_count == 2);
-    assert(!strcmp(open_log[0].mime, "video/dolby-vision"));
-    assert(!strcmp(open_log[0].dv_route, "dv-decoder-p81"));
-    assert(open_log[0].dv_filter == DV_FILTER_CONVERT);
-    assert(!strcmp(open_log[1].hwdec_name, "hevc_mediacodec-mediacodec"));
-    assert(!strcmp(open_log[1].mime, "video/hevc"));
-    assert(open_log[1].dv_filter == DV_FILTER_STRIP);
-    assert(!strcmp(open_log[1].dv_route, "base-layer"));
-    assert(open_log[1].succeeded);
-    env_cleanup(&e);
-}
-
-// 4. P5 init failure -> NEVER retries plain HEVC; advances past mediacodec.
-static void test_p5_excluded_on_init_and_async_error(void)
-{
-    dev_has_p5_dv = dev_has_p7_dv = dev_has_p8_dv = 1;
     AVDOVIDecoderConfigurationRecord p5 = make_dovi(5, 1, 0, 1, 0);
 
-    // 4a. Init failure on P5: tries mediacodec (DV), then mediacodec-copy (DV),
-    // then software -- NEVER opens video/hevc!
+    // 2a. P8 DV init failure
+    {
+        TestEnv e;
+        env_init(&e, &p8, "1", "auto");
+        fail_dv_open = true;
+        reinit(&e.vd);
+
+        assert(open_log_count == 2);
+        assert(!strcmp(open_log[0].hwdec_name, "hevc_mediacodec-mediacodec"));
+        assert(!strcmp(open_log[0].mime, "video/dolby-vision"));
+        assert(!open_log[0].succeeded);
+        assert(!strcmp(open_log[1].hwdec_name, "hevc_mediacodec-mediacodec"));
+        assert(!strcmp(open_log[1].mime, "video/hevc"));
+        assert(open_log[1].dv_filter == DV_FILTER_NONE);
+        assert(open_log[1].succeeded);
+        assert(!strcmp(e.avopts[1], "1")); // vd-lavc-o untouched
+        assert(!e.ctx.mediacodec_dv_fallback_eligible); // already on base-layer
+
+        struct demux_packet pkt = { .seq = 1 };
+        assert(send_packet(&e.vd, &pkt) == 0);
+        struct mp_frame out;
+        assert(pump_until_frame(&e, &out));
+        assert(!strcmp(get_dv_route(&e), "base-layer"));
+        env_cleanup(&e);
+    }
+
+    // 2b. P7 (dv_p7_mode=convert) DV init failure -> retries with DV_FILTER_STRIP
+    {
+        dev_has_p7_dv = 0;
+        TestEnv e;
+        env_init(&e, &p7, "1", "convert");
+        fail_dv_open = true;
+        reinit(&e.vd);
+
+        assert(open_log_count == 2);
+        assert(!strcmp(open_log[0].mime, "video/dolby-vision"));
+        assert(!strcmp(open_log[0].dv_route, "dv-decoder-p81"));
+        assert(open_log[0].dv_filter == DV_FILTER_CONVERT);
+        assert(!strcmp(open_log[1].mime, "video/hevc"));
+        assert(open_log[1].dv_filter == DV_FILTER_STRIP);
+        assert(!strcmp(open_log[1].dv_route, "base-layer"));
+        assert(open_log[1].succeeded);
+        env_cleanup(&e);
+        dev_has_p7_dv = 1;
+    }
+
+    // 2c. P5 DV init failure -> NEVER opens video/hevc
     {
         TestEnv e;
         env_init(&e, &p5, "1", "auto");
@@ -844,32 +1099,29 @@ static void test_p5_excluded_on_init_and_async_error(void)
         env_cleanup(&e);
     }
 
-    // 4b. Async error on P5: never retries plain HEVC; moves to mediacodec-copy.
+    // 2d. Device with NO DV decoder whose plain HEVC fails -> must NOT retry plain HEVC twice!
     {
+        dev_has_p5_dv = dev_has_p7_dv = dev_has_p8_dv = 0;
         TestEnv e;
-        env_init(&e, &p5, "1", "auto");
+        env_init(&e, &p8, "1", "auto");
+        fail_plain_hevc_open = true;
         reinit(&e.vd);
-        assert(open_log_count == 1);
-        assert(!e.ctx.mediacodec_dv_fallback_eligible);
 
-        fail_dv_decode_async = true;
-        struct demux_packet p1 = { .seq = 10 }, p2 = { .seq = 20 }, p3 = { .seq = 30 };
-        send_packet(&e.vd, &p1);
-        send_packet(&e.vd, &p2);
-        send_packet(&e.vd, &p3);
-        struct mp_frame out;
-        receive_frame(&e.vd, &out); // triggers fallback
-        assert(open_log_count == 2);
+        // Exactly 1 attempt on mediacodec (plain HEVC), 1 on mediacodec-copy, then software.
+        assert(open_log_count == 3);
+        assert(!strcmp(open_log[0].hwdec_name, "hevc_mediacodec-mediacodec"));
+        assert(!strcmp(open_log[0].mime, "video/hevc"));
         assert(!strcmp(open_log[1].hwdec_name, "hevc_mediacodec-mediacodec-copy"));
-        assert(!strcmp(open_log[1].mime, "video/dolby-vision"));
+        assert(!strcmp(open_log[1].mime, "video/hevc"));
+        assert(!strcmp(open_log[2].hwdec_name, "software"));
         env_cleanup(&e);
+        dev_has_p5_dv = dev_has_p7_dv = dev_has_p8_dv = 1;
     }
 }
 
-// 5. Sony Bravia 8 II scenario: P8 DV decoder opens cleanly, errors asynchronously
-//    after start() while probing -> retries mediacodec zero-copy on plain HEVC
-//    BEFORE mediacodec-copy/software, replays buffered sent_packets, and exposes
-//    "base-layer" via VDCTRL_GET_DV_ROUTE.
+// 3. Sony Bravia 8 II scenario: P8 DV opens, errors asynchronously while probing
+//    -> retries mediacodec zero-copy on plain HEVC, replays sent_packets without
+//    seeking, and reports "base-layer".
 static void test_p8_async_error_replays_packets_before_copy_or_sw(void)
 {
     dev_has_p5_dv = dev_has_p7_dv = dev_has_p8_dv = 1;
@@ -879,11 +1131,9 @@ static void test_p8_async_error_replays_packets_before_copy_or_sw(void)
     env_init(&e, &p8, "1", "auto");
     reinit(&e.vd);
     assert(open_log_count == 1);
-    assert(!strcmp(open_log[0].mime, "video/dolby-vision"));
     assert(e.ctx.mediacodec_dv_fallback_eligible);
-    assert(get_dv_route(&e) == NULL); // not notified before first frame
+    assert(get_dv_route(&e) == NULL);
 
-    // Codec reports async error (error_1100) before any frame is produced.
     fail_dv_decode_async = true;
     struct demux_packet p1 = { .seq = 101 }, p2 = { .seq = 102 }, p3 = { .seq = 103 };
     send_packet(&e.vd, &p1);
@@ -893,62 +1143,87 @@ static void test_p8_async_error_replays_packets_before_copy_or_sw(void)
 
     struct mp_frame out;
     assert(pump_until_frame(&e, &out));
+    assert(!check_for_refresh_seek(&e.mpctx)); // complete replay -> no seek!
+    assert(seek_calls == 0);
 
-    // Retried on the SAME mediacodec zero-copy hwdec with plain video/hevc!
     assert(open_log_count == 2);
     assert(!strcmp(open_log[1].hwdec_name, "hevc_mediacodec-mediacodec"));
     assert(!strcmp(open_log[1].mime, "video/hevc"));
     assert(open_log[1].dolby_vision_opt == 0);
-    assert(e.ctx.use_hwdec && !strcmp(e.ctx.hwdec.method_name, "mediacodec"));
     assert(!strcmp(get_dv_route(&e), "base-layer"));
-
-    // Buffered sent_packets were replayed into the replacement plain HEVC decoder!
     assert(current_open_received_count >= 1);
     assert(current_open_received_seqs[0] == 101);
     env_cleanup(&e);
 }
 
-// 6. Plain HEVC also fails after DV fallback -> advances cleanly to mediacodec-copy
-//    (with dolby_vision=0) and then software, never looping.
-static void test_plain_hevc_failure_advances_to_copy_and_sw(void)
+// 4. Cascaded failure during replay (P2 finding):
+//    Decoder 1 (DV) buffers [101, 102, 103] and fails -> Decoder 2 (plain HEVC
+//    on mediacodec) consumes 101 and fails while [102, 103] are still in
+//    requeue_packets -> Decoder 3 (mediacodec-copy) MUST receive ALL THREE
+//    [101, 102, 103] in exact order with no lost tail!
+static void test_cascaded_failure_during_replay_preserves_packet_tail(void)
 {
     dev_has_p5_dv = dev_has_p7_dv = dev_has_p8_dv = 1;
     AVDOVIDecoderConfigurationRecord p8 = make_dovi(8, 1, 0, 1, 0);
 
     TestEnv e;
     env_init(&e, &p8, "1", "auto");
-    fail_dv_open = true;
-    fail_plain_hevc_open = true;
+    e.hwdec_opts.software_fallback = 1; // fail immediately on 1st error
     reinit(&e.vd);
 
-    // 1: mediacodec DV -> fail
-    // 2: mediacodec plain HEVC -> fail
-    // 3: mediacodec-copy plain HEVC (keeps dolby_vision=0) -> fail
-    // 4: software -> succeeds
-    assert(open_log_count == 4);
+    // Decoder 1 (DV on mediacodec) takes 3 packets (101, 102, 103) while stalled,
+    // then errors on receive_frame.
+    stall_dv_decode = true;
+    struct demux_packet p1 = { .seq = 101 }, p2 = { .seq = 102 }, p3 = { .seq = 103 };
+    assert(send_packet(&e.vd, &p1) == 0);
+    assert(send_packet(&e.vd, &p2) == 0);
+    assert(send_packet(&e.vd, &p3) == 0);
+    assert(e.ctx.num_sent_packets == 3);
+
+    // Trigger failure on Decoder 1 -> Decoder 2 (plain HEVC on mediacodec)
+    // gets requeue_packets = [101, 102, 103].
+    stall_dv_decode = false;
+    fail_dv_decode_async = true;
+    fail_plain_after_first_pkt = true; // Decoder 2 fails on pkt 101 while [102, 103] remain queued!
+
+    struct mp_frame out;
+    assert(pump_until_frame(&e, &out)); // cascades to Decoder 3 (mediacodec-copy) and decodes!
+
+    // Pump remaining frames so all 3 replayed packets are consumed by Decoder 3.
+    pump_until_frame(&e, &out);
+    pump_until_frame(&e, &out);
+
+    assert(open_log_count == 3);
     assert(!strcmp(open_log[0].hwdec_name, "hevc_mediacodec-mediacodec"));
     assert(!strcmp(open_log[0].mime, "video/dolby-vision"));
     assert(!strcmp(open_log[1].hwdec_name, "hevc_mediacodec-mediacodec"));
     assert(!strcmp(open_log[1].mime, "video/hevc"));
     assert(!strcmp(open_log[2].hwdec_name, "hevc_mediacodec-mediacodec-copy"));
     assert(!strcmp(open_log[2].mime, "video/hevc"));
-    assert(!strcmp(open_log[3].hwdec_name, "software"));
-    assert(!e.ctx.use_hwdec);
+
+    // Decoder 3 received ALL 3 packets [101, 102, 103] in exact order!
+    assert(current_open_received_count == 3);
+    assert(current_open_received_seqs[0] == 101);
+    assert(current_open_received_seqs[1] == 102);
+    assert(current_open_received_seqs[2] == 103);
     env_cleanup(&e);
 }
 
-// 7. Silent stalls (VDCTRL_FALLBACK_DV_BASE_LAYER):
-//    - At open with buffered sent_packets: replays packets, need_seek=false,
-//      wakes filter; second call returns CONTROL_FALSE.
-//    - Mid-stream after frames delivered: need_seek=true, updates live route.
-//    - On P5: returns CONTROL_FALSE.
-static void test_silent_stalls_and_track_switch_reinit(void)
+// 5. Silent stalls through the REAL player/command.c cmd_hwdec_dv_fallback:
+//    - At open with buffered packets: does NOT call mp_output_chain_reset_harder
+//      (which would call flush_all and wipe requeue_packets!), does NOT seek,
+//      wakes core, and replays [1, 2] cleanly into plain HEVC!
+//    - Mid-stream: calls mp_output_chain_reset_harder AND queues exact absolute seek.
+//    - Plain HEVC open failure during stall (falls through to copy/software):
+//      cmd_hwdec_dv_fallback returns false so watchdog moves straight to software!
+//    - On P5: returns false.
+static void test_silent_stalls_through_player_command(void)
 {
     dev_has_p5_dv = dev_has_p7_dv = dev_has_p8_dv = 1;
     AVDOVIDecoderConfigurationRecord p8 = make_dovi(8, 1, 0, 1, 0);
     AVDOVIDecoderConfigurationRecord p5 = make_dovi(5, 1, 0, 1, 0);
 
-    // 7a. Silent stall at open on P8
+    // 5a. Silent stall at open on P8 via cmd_hwdec_dv_fallback
     {
         TestEnv e;
         env_init(&e, &p8, "1", "auto");
@@ -959,39 +1234,34 @@ static void test_silent_stalls_and_track_switch_reinit(void)
         assert(send_packet(&e.vd, &p1) == 0);
         assert(send_packet(&e.vd, &p2) == 0);
         struct mp_frame out;
-        assert(!pump_until_frame(&e, &out)); // stalled (EAGAIN)
+        assert(!pump_until_frame(&e, &out));
 
-        bool need_seek = true;
-        assert(control(&e.vd, VDCTRL_FALLBACK_DV_BASE_LAYER, &need_seek) == CONTROL_OK);
-        assert(!need_seek); // packets replayed without seeking!
-        assert(wakeup_calls == 1);
-        assert(open_log_count == 2);
-        assert(!strcmp(open_log[1].hwdec_name, "hevc_mediacodec-mediacodec"));
-        assert(!strcmp(open_log[1].mime, "video/hevc"));
+        assert(run_cmd_dv_fallback(&e));
+        assert(reset_harder_calls == 0); // CRITICAL: must NOT wipe requeue_packets!
+        assert(seek_calls == 0);
+        assert(reconfig_notify_calls == 1);
+        assert(core_wakeup_calls == 1);
+        assert(e.ctx.num_requeue_packets == 2); // buffered packets survived intact!
 
-        // Second stall fallback request must refuse so watchdog moves to software.
-        assert(control(&e.vd, VDCTRL_FALLBACK_DV_BASE_LAYER, &need_seek) == CONTROL_FALSE);
+        // Second stall command refuses so watchdog falls back to software.
+        assert(!run_cmd_dv_fallback(&e));
 
-        // Pump replays buffered packets and produces frame 1 on plain HEVC!
+        // Pump replays [1, 2] into plain HEVC and decodes frame 1!
         assert(pump_until_frame(&e, &out));
         assert(current_open_received_seqs[0] == 1);
         assert(!strcmp(get_dv_route(&e), "base-layer"));
 
-        // Track switch / reinit to P5: vd-lavc-o was NEVER mutated, so P5 opens DV cleanly!
+        // Track switch / reinit to P5: vd-lavc-o untouched, P5 opens DV cleanly!
         e.codec.dovi = &p5;
         stall_dv_decode = false;
         reinit(&e.vd);
-        assert(open_log_count == 3);
-        assert(!strcmp(open_log[2].hwdec_name, "hevc_mediacodec-mediacodec"));
-        assert(!strcmp(open_log[2].mime, "video/dolby-vision"));
-        assert(open_log[2].dolby_vision_opt == 1);
-        assert(!strcmp(open_log[2].dv_route, "dv-decoder"));
-        // P5 is excluded from silent stall base-layer fallback!
-        assert(control(&e.vd, VDCTRL_FALLBACK_DV_BASE_LAYER, &need_seek) == CONTROL_FALSE);
+        assert(!strcmp(open_log[open_log_count - 1].mime, "video/dolby-vision"));
+        assert(open_log[open_log_count - 1].dolby_vision_opt == 1);
+        assert(!run_cmd_dv_fallback(&e)); // P5 excluded!
         env_cleanup(&e);
     }
 
-    // 7b. Mid-stream silent stall on P8 (after frames delivered) -> need_seek=true
+    // 5b. Mid-stream silent stall via cmd_hwdec_dv_fallback -> resets chain + exact absolute seek
     {
         TestEnv e;
         env_init(&e, &p8, "1", "auto");
@@ -1002,73 +1272,175 @@ static void test_silent_stalls_and_track_switch_reinit(void)
         assert(pump_until_frame(&e, &out));
         assert(!strcmp(get_dv_route(&e), "dv-decoder"));
 
-        bool need_seek = false;
-        assert(control(&e.vd, VDCTRL_FALLBACK_DV_BASE_LAYER, &need_seek) == CONTROL_OK);
-        assert(need_seek); // hw_probing already ended -> seek required
+        e.mpctx.video_pts = 42.5;
+        assert(run_cmd_dv_fallback(&e));
+        assert(reset_harder_calls == 1);
+        assert(seek_calls == 1);
+        assert(last_seek_type == MPSEEK_ABSOLUTE);
+        assert(last_seek_amount == 42.5);
+        assert(last_seek_precision == MPSEEK_EXACT);
         assert(!strcmp(get_dv_route(&e), "base-layer"));
+
+        // After the seek feeds a new keyframe, plain HEVC resumes decoding!
+        struct demux_packet kf = { .seq = 500 };
+        assert(send_packet(&e.vd, &kf) == 0);
+        assert(pump_until_frame(&e, &out));
+        assert(current_open_received_seqs[0] == 500);
+        env_cleanup(&e);
+    }
+
+    // 5c. Silent stall when plain HEVC init fails and falls through to software:
+    //     cmd_hwdec_dv_fallback MUST return false (accurate watchdog reporting).
+    {
+        TestEnv e;
+        env_init(&e, &p8, "1", "auto");
+        stall_dv_decode = true;
+        reinit(&e.vd);
+        fail_plain_hevc_open = true; // retry on mediacodec fails, falls through to software!
+
+        assert(!run_cmd_dv_fallback(&e));
+        assert(!e.ctx.use_hwdec); // fell through to software
         env_cleanup(&e);
     }
 }
 
-// 8. Mid-stream async error on P8 updates live DV route from "dv-decoder" to "base-layer".
-static void test_midstream_async_error_updates_route(void)
+// 6. Mid-stream automatic async error and sent_packets_overflow (>32 packets):
+//    vd_lavc requests a refresh seek via check_for_refresh_seek, which notifies
+//    MPV_EVENT_VIDEO_RECONFIG and queues an exact seek so playback resumes from
+//    a valid keyframe!
+static void test_midstream_and_overflow_automatic_fallback_request_seek(void)
 {
     dev_has_p5_dv = dev_has_p7_dv = dev_has_p8_dv = 1;
     AVDOVIDecoderConfigurationRecord p8 = make_dovi(8, 1, 0, 1, 0);
 
-    TestEnv e;
-    env_init(&e, &p8, "1", "auto");
-    reinit(&e.vd);
-    struct demux_packet p1 = { .seq = 1 };
-    assert(send_packet(&e.vd, &p1) == 0);
-    struct mp_frame out;
-    assert(pump_until_frame(&e, &out));
-    assert(!strcmp(get_dv_route(&e), "dv-decoder"));
+    // 6a. Mid-stream automatic async error -> exact absolute seek at video_pts
+    {
+        TestEnv e;
+        env_init(&e, &p8, "1", "auto");
+        reinit(&e.vd);
+        struct demux_packet p1 = { .seq = 1 };
+        assert(send_packet(&e.vd, &p1) == 0);
+        struct mp_frame out;
+        assert(pump_until_frame(&e, &out));
+        assert(!strcmp(get_dv_route(&e), "dv-decoder"));
 
-    // Mid-stream DV decoder error burst
-    fail_dv_decode_async = true;
-    struct demux_packet p2 = { .seq = 2 }, p3 = { .seq = 3 }, p4 = { .seq = 4 };
-    send_packet(&e.vd, &p2);
-    send_packet(&e.vd, &p3);
-    send_packet(&e.vd, &p4);
-    assert(e.ctx.hwdec_failed);
-    receive_frame(&e.vd, &out); // runs force_fallback -> plain HEVC on mediacodec
+        e.mpctx.video_pts = 123.25;
+        fail_dv_decode_async = true;
+        struct demux_packet p2 = { .seq = 2 }, p3 = { .seq = 3 }, p4 = { .seq = 4 };
+        send_packet(&e.vd, &p2);
+        send_packet(&e.vd, &p3);
+        send_packet(&e.vd, &p4);
+        assert(e.ctx.hwdec_failed);
 
-    assert(open_log_count == 2);
-    assert(!strcmp(open_log[1].hwdec_name, "hevc_mediacodec-mediacodec"));
-    assert(!strcmp(open_log[1].mime, "video/hevc"));
-    assert(!strcmp(get_dv_route(&e), "base-layer"));
-    env_cleanup(&e);
+        memset(&out, 0, sizeof(out));
+        assert(receive_frame(&e.vd, &out) == AVERROR(EAGAIN));
+        assert(check_for_refresh_seek(&e.mpctx));
+        assert(reconfig_notify_calls == 1);
+        assert(seek_calls == 1);
+        assert(last_seek_type == MPSEEK_ABSOLUTE);
+        assert(last_seek_amount == 123.25);
+        assert(last_seek_precision == MPSEEK_EXACT);
+        assert(!strcmp(get_dv_route(&e), "base-layer"));
+
+        // Simulate seek flushing decoder and delivering keyframe -> playback resumes cleanly!
+        flush_all(&e.vd);
+        struct demux_packet kf = { .seq = 900 };
+        assert(send_packet(&e.vd, &kf) == 0);
+        assert(pump_until_frame(&e, &out));
+        assert(current_open_received_seqs[0] == 900);
+        env_cleanup(&e);
+    }
+
+    // 6b. Probing overflow (>32 packets sent before first frame) -> exact relative seek
+    {
+        TestEnv e;
+        env_init(&e, &p8, "1", "auto");
+        stall_dv_decode = true;
+        reinit(&e.vd);
+        for (int i = 1; i <= 35; i++) {
+            struct demux_packet p = { .seq = i };
+            assert(send_packet(&e.vd, &p) == 0);
+        }
+        assert(e.ctx.sent_packets_overflow);
+
+        stall_dv_decode = false;
+        fail_dv_decode_async = true;
+        struct demux_packet e1 = { .seq = 36 }, e2 = { .seq = 37 }, e3 = { .seq = 38 };
+        send_packet(&e.vd, &e1);
+        send_packet(&e.vd, &e2);
+        send_packet(&e.vd, &e3);
+        assert(e.ctx.hwdec_failed);
+
+        struct mp_frame out = { 0 };
+        assert(receive_frame(&e.vd, &out) == AVERROR(EAGAIN));
+        assert(check_for_refresh_seek(&e.mpctx));
+        assert(seek_calls == 1);
+        assert(last_seek_type == MPSEEK_RELATIVE);
+        assert(last_seek_amount == 0.0);
+        assert(last_seek_precision == MPSEEK_EXACT);
+        env_cleanup(&e);
+    }
 }
 
-// 9. VDCTRL_FORCE_HWDEC_FALLBACK (VO output format rejection) skips plain-HEVC
-//    retry on the same mediacodec zero-copy path and advances to mediacodec-copy.
-static void test_format_rejection_skips_dv_retry(void)
+// 7. VDCTRL_GET_DV_ROUTE "none" semantics on non-DV and software tracks +
+//    VDCTRL_FORCE_HWDEC_FALLBACK skips DV retry.
+static void test_none_route_semantics_and_format_rejection(void)
 {
     dev_has_p5_dv = dev_has_p7_dv = dev_has_p8_dv = 1;
     AVDOVIDecoderConfigurationRecord p8 = make_dovi(8, 1, 0, 1, 0);
 
-    TestEnv e;
-    env_init(&e, &p8, "1", "auto");
-    reinit(&e.vd);
-    assert(open_log_count == 1);
-    assert(control(&e.vd, VDCTRL_FORCE_HWDEC_FALLBACK, NULL) == CONTROL_OK);
-    assert(open_log_count == 2);
-    assert(!strcmp(open_log[1].hwdec_name, "hevc_mediacodec-mediacodec-copy"));
-    env_cleanup(&e);
+    // 7a. Non-DV HEVC: unavailable before first frame, "none" once settled
+    {
+        TestEnv e;
+        env_init(&e, NULL, "1", "auto");
+        reinit(&e.vd);
+        assert(get_dv_route(&e) == NULL);
+        struct demux_packet p1 = { .seq = 1 };
+        assert(send_packet(&e.vd, &p1) == 0);
+        struct mp_frame out;
+        assert(pump_until_frame(&e, &out));
+        assert(!strcmp(get_dv_route(&e), "none"));
+        env_cleanup(&e);
+    }
+
+    // 7b. Software decode on DV stream: "none" once settled
+    {
+        TestEnv e;
+        env_init(&e, &p8, "1", "auto");
+        fail_dv_open = true;
+        fail_plain_hevc_open = true;
+        reinit(&e.vd);
+        assert(!e.ctx.use_hwdec);
+        struct demux_packet p1 = { .seq = 1 };
+        assert(send_packet(&e.vd, &p1) == 0);
+        struct mp_frame out;
+        assert(pump_until_frame(&e, &out));
+        assert(!strcmp(get_dv_route(&e), "none"));
+        env_cleanup(&e);
+    }
+
+    // 7c. VDCTRL_FORCE_HWDEC_FALLBACK (VO format rejection) skips plain-HEVC retry
+    {
+        TestEnv e;
+        env_init(&e, &p8, "1", "auto");
+        reinit(&e.vd);
+        assert(open_log_count == 1);
+        assert(control(&e.vd, VDCTRL_FORCE_HWDEC_FALLBACK, NULL) == CONTROL_OK);
+        assert(open_log_count == 2);
+        assert(!strcmp(open_log[1].hwdec_name, "hevc_mediacodec-mediacodec-copy"));
+        env_cleanup(&e);
+    }
 }
 
 int main(void)
 {
-    test_mediacodec_override_p7_and_p8();
-    test_p8_init_failure_fallback();
-    test_p7_init_failure_strips_el_rpu();
-    test_p5_excluded_on_init_and_async_error();
+    test_side_data_and_mediacodec_override();
+    test_init_failure_fallback_and_no_redundant_retry();
     test_p8_async_error_replays_packets_before_copy_or_sw();
-    test_plain_hevc_failure_advances_to_copy_and_sw();
-    test_silent_stalls_and_track_switch_reinit();
-    test_midstream_async_error_updates_route();
-    test_format_rejection_skips_dv_retry();
-    printf("PASS: Android MediaCodec DV fallback handles init failure, async errors, silent stalls, packet replay, P7 strip, P5 exclusion, and live route reporting\n");
+    test_cascaded_failure_during_replay_preserves_packet_tail();
+    test_silent_stalls_through_player_command();
+    test_midstream_and_overflow_automatic_fallback_request_seek();
+    test_none_route_semantics_and_format_rejection();
+    printf("PASS: Android MediaCodec DV fallback satisfies the replay-or-seek invariant across init, async, cascaded replay, silent-stall command, refresh-seek, P7 strip, P5 exclusion, and live route reporting\n");
     return 0;
 }
