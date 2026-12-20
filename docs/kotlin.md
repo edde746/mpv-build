@@ -146,13 +146,19 @@ it under the player controls; it clears what Compose drew under it, so the
 video shows through it and under everything drawn after it; it is black until
 the video can show (Windows: mpv's child window exists and fills the window;
 Linux: mpv's first frame). The engine starts mpv once it has been composed, and
-attaches nothing after `release()`. Another engine or window at the same place
-is another video: nothing of the last one carries over.
+attaches nothing after `release()`. An engine plays into one window, the
+first it is shown in, for its whole life: a later window gets no video from it,
+so another window takes another engine. Another engine at the same place is
+another video: nothing of the last one carries over.
 
 - **Windows:** mpv (`vo=gpu-next`, d3d11) renders into a disabled child window
   of the compose-dcomp window, covering its client area, under the window's
   DirectComposition visuals; all input goes to Compose. HDR passthrough as
   mpv decides it (`target-colorspace-hint`).
+  On release mpv terminates first, with its window still there; the child
+  then paints its own black and goes when the video element leaves
+  composition, or at once when the element isn't composed. A release never
+  waits on the UI thread.
 - **Linux:** mpv renders through EGL into a Wayland subsurface below the
   window's surface, over the video element's bounds, on the window's own
   connection (zero-copy VAAPI decoding; HDR described to the compositor through
