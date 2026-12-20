@@ -1,7 +1,8 @@
 // dev.edde746:mpv-android: the mpv-android AAR artifacts.json pins (platforms/android/lib, built by the publish
 // workflow: the JNI glue and its Kotlin API, libmpv, FFmpeg and libc++_shared.so for every ABI, the licence texts of
 // each under assets/licenses/), republished unchanged so mpv-engine-android's consumers resolve it from the same Maven
-// repository.
+// repository. Its version is the AAR's key in artifacts.json, not mpvEngine.version: an engine release whose pin didn't
+// move publishes nothing new here (published.sh).
 // The bytes are the ones the settings' Ivy repository resolves from the pinned GitHub release, checked against
 // artifacts.json's sha256 before anything publishes them. Its sources jar is platforms/android/lib/src/main, which the
 // release workflow proves is what the pinned AAR was built from (`scripts/keys.py verify --platform-group android`).
@@ -18,6 +19,7 @@ description = "The native runtime of dev.edde746:mpv-engine-android: libmpv, FFm
 // Not the dev.edde746 group the publication has: this project resolves dev.edde746:mpv-android, which Gradle would take
 // for this project itself under the same coordinates.
 group = "dev.edde746.build"
+version = project.extra["mpv.aar.key"] as String
 
 val pinned = configurations.create("pinnedAar") {
     isCanBeConsumed = false

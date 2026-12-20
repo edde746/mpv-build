@@ -1,6 +1,7 @@
 // The Kotlin mpv engine (docs/kotlin.md): the engine API and mpv's state machine every platform shares
 // (mpv-engine-core, Kotlin Multiplatform), the desktop engine on libmpv over the JDK's FFM API (mpv-engine-desktop) and
-// the Android engine on this repository's mpv-android library (mpv-engine-android).
+// the Android engine on this repository's mpv-android library (mpv-engine-android) with its default subtitle fonts
+// (mpv-subtitle-fonts).
 pluginManagement {
     repositories {
         google()
@@ -15,9 +16,9 @@ plugins {
 }
 
 // mpv-android's AAR as artifacts.json's android section pins it (the asset of one of this repository's GitHub releases,
-// and its sha256). The build resolves it under the coordinates the :mpv-android project publishes it with,
-// dev.edde746:mpv-android:<mpvEngine.version>, from that release through an Ivy repository (no metadata, no
-// authentication); :mpv-android checks its sha256 before publishing it.
+// its key and its sha256). The build resolves it under the coordinates the :mpv-android project publishes it with,
+// dev.edde746:mpv-android:<key>, from that release through an Ivy repository (no metadata, no authentication);
+// :mpv-android checks its sha256 before publishing it. The key is the version: it moves whenever the pinned AAR does.
 @Suppress("UNCHECKED_CAST")
 val artifacts = groovy.json.JsonSlurper().parseText(providers.fileContents(layout.rootDirectory.file("../artifacts.json")).asText.get())
     as Map<String, Map<String, Map<String, Any>>>
@@ -46,11 +47,12 @@ dependencyResolutionManagement {
 }
 
 gradle.beforeProject {
-    extensions.extraProperties["mpv.aar"] = "dev.edde746:mpv-android:${providers.gradleProperty("mpvEngine.version").get()}@aar"
+    extensions.extraProperties["mpv.aar"] = "dev.edde746:mpv-android:${mpvAndroid.getValue("key")}@aar"
+    extensions.extraProperties["mpv.aar.key"] = mpvAndroid.getValue("key")
     extensions.extraProperties["mpv.aar.asset"] = mpvAndroid.getValue("asset")
     extensions.extraProperties["mpv.aar.sha256"] = mpvAndroid.getValue("checksum")
 }
 
 rootProject.name = "mpv-kotlin"
 
-include(":mpv-engine-core", ":mpv-engine-desktop", ":mpv-engine-android", ":mpv-android")
+include(":mpv-engine-core", ":mpv-engine-desktop", ":mpv-engine-android", ":mpv-android", ":mpv-subtitle-fonts")

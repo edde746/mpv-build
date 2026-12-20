@@ -1,10 +1,12 @@
 name: Publish Kotlin engine
 
-# Publishes kotlin/ (dev.edde746:mpv-engine-core with its platform variants, mpv-engine-desktop, mpv-engine-android and
-# mpv-android) into edde746/maven, the Maven repository GitHub Pages serves at https://edde746.github.io/maven/, when a
-# tag kotlin/v<version> is pushed: one signed commit `dev.edde746 mpv-build kotlin <version>`. Gradle publishes into a
-# checkout of it, so each module's maven-metadata.xml there gains the version beside the earlier ones; a published
-# version is never replaced.
+# Publishes kotlin/ (dev.edde746:mpv-engine-core with its platform variants, mpv-engine-desktop, mpv-engine-android,
+# mpv-android and mpv-subtitle-fonts) into edde746/maven, the Maven repository GitHub Pages serves at
+# https://edde746.github.io/maven/, when a tag kotlin/v<version> is pushed: one signed commit
+# `dev.edde746 mpv-build kotlin <version>`. Gradle publishes into a checkout of it, so each module's maven-metadata.xml
+# there gains the version beside the earlier ones; a published version is never replaced. mpv-android (at its pinned
+# AAR's key) and mpv-subtitle-fonts (at mpvSubtitleFonts.version) are left out when edde746/maven already holds their
+# version, and the release fails when it holds that version with other content (kotlin/published.sh).
 #
 # The tag must be mpvEngine.version (kotlin/gradle.properties) on a commit of main whose push the Libraries workflow
 # passed. Before anything is published, `verify` builds and tests that commit, stages the publication and builds a JVM,
@@ -64,6 +66,8 @@ jobs:
       - name: Check the pinned Android libraries against this commit
         working-directory: .
         run: python3 scripts/keys.py verify --platform-group android
+      - name: Check the separately versioned modules against the published ones
+        run: ./published.sh https://edde746.github.io/maven
       - run: ./gradlew build
       - run: ./gradlew publishAllPublicationsToStagingRepository
       - name: Build consumers against the staged publication
@@ -96,8 +100,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-read-only: true
+      # mpv-android and mpv-subtitle-fonts only at a version edde746/maven doesn't hold yet.
       - name: Publish into edde746/maven
-        run: ./gradlew publishAllPublicationsToPagesRepository "-PpagesRepo=$GITHUB_WORKSPACE/maven-repo"
+        run: |
+          published=$(./published.sh "file://$GITHUB_WORKSPACE/maven-repo")
+          skip=()
+          for task in $published; do skip+=(-x "$task"); done
+          ./gradlew publishAllPublicationsToPagesRepository "${skip[@]}" "-PpagesRepo=$GITHUB_WORKSPACE/maven-repo"
         env:
           ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_KEY }}
           ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_KEY_PASSWORD }}
