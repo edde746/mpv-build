@@ -6,7 +6,7 @@ name: Publish Kotlin engine
 # `dev.edde746 mpv-build kotlin <version>`. Gradle publishes into a checkout of it, so each module's maven-metadata.xml
 # there gains the version beside the earlier ones; a published version is never replaced. mpv-android (at its pinned
 # AAR's key) and mpv-subtitle-fonts (at mpvSubtitleFonts.version) are left out when edde746/maven already holds their
-# version, and the release fails when it holds that version with other content (kotlin/published.sh).
+# version, and the release fails when it holds that version incompletely or with other content (kotlin/published.sh).
 #
 # The tag must be mpvEngine.version (kotlin/gradle.properties) on a commit of main whose push the Libraries workflow
 # passed. Before anything is published, `verify` builds and tests that commit, stages the publication and builds a JVM,
