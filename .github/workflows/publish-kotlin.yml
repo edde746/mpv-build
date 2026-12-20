@@ -1,17 +1,17 @@
 name: Publish Kotlin engine
 
 # Publishes kotlin/ (dev.edde746:mpv-engine-core with its platform variants, mpv-engine-desktop, mpv-engine-android,
-# mpv-android and mpv-subtitle-fonts) into edde746/maven, the Maven repository GitHub Pages serves at
-# https://edde746.github.io/maven/, when a tag kotlin/v<version> is pushed: one signed commit
-# `dev.edde746 mpv-build kotlin <version>`. Gradle publishes into a checkout of it, so each module's maven-metadata.xml
-# there gains the version beside the earlier ones; a published version is never replaced. mpv-android (at its pinned
-# AAR's key) and mpv-subtitle-fonts (at mpvSubtitleFonts.version) are left out when edde746/maven already holds their
-# version, and the release fails when it holds that version incompletely or with other content (kotlin/published.sh).
+# mpv-android and mpv-subtitle-fonts) to the Cloudflare R2 Maven repository served at https://maven.edde746.dev/ when a
+# tag kotlin/v<version> is pushed. Existing maven-metadata.xml files are pulled from R2 before Gradle stages the signed
+# release, then new versioned files are uploaded atomically with If-None-Match: * so a published version is never
+# replaced. mpv-android (at its pinned AAR's key) and mpv-subtitle-fonts (at mpvSubtitleFonts.version) are left out
+# when the repository already holds their version, and the release fails when it holds that version incompletely or with
+# other content (kotlin/published.sh).
 #
 # The tag must be mpvEngine.version (kotlin/gradle.properties) on a commit of main whose push the Libraries workflow
 # passed. Before anything is published, `verify` builds and tests that commit, stages the publication and builds a JVM,
 # an Android and an Apple consumer against it (kotlin/consumer-check). `publish` then runs in the `release` environment,
-# which alone holds edde746/maven's deploy key and the signing key and which a maintainer approves (docs/kotlin.md,
+# which alone holds the R2 credentials and the signing key and which a maintainer approves (docs/kotlin.md,
 # Publishing). A dispatch runs `verify` only.
 on:
   push:
@@ -67,7 +67,7 @@ jobs:
         working-directory: .
         run: python3 scripts/keys.py verify --platform-group android
       - name: Check the separately versioned modules against the published ones
-        run: ./published.sh https://edde746.github.io/maven
+        run: ./published.sh https://maven.edde746.dev
       - run: ./gradlew build
       - run: ./gradlew publishAllPublicationsToStagingRepository
       - name: Build consumers against the staged publication
@@ -86,13 +86,6 @@ jobs:
         working-directory: kotlin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # After the checkout above, which would clean it away. The deploy key is the one credential that can push there.
-      - name: Check out edde746/maven
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: edde746/maven
-          ssh-key: ${{ secrets.MAVEN_REPO_DEPLOY_KEY }}
-          path: maven-repo
       - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
         with:
           distribution: temurin
@@ -100,29 +93,30 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-read-only: true
-      # mpv-android and mpv-subtitle-fonts only at a version edde746/maven doesn't hold yet.
-      - name: Publish into edde746/maven
+      - name: Pull existing maven-metadata.xml from R2
+        uses: edde746/maven/pull-metadata@e24c41c51b9c929d2e68bc237ad46b2a80a8665c
+        with:
+          dir: ${{ runner.temp }}/maven-stage
+          endpoint: ${{ secrets.R2_ENDPOINT }}
+          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      # mpv-android and mpv-subtitle-fonts only at a version the repository doesn't hold yet.
+      - name: Stage signed release
         run: |
-          published=$(./published.sh "file://$GITHUB_WORKSPACE/maven-repo")
+          published=$(./published.sh https://maven.edde746.dev)
           skip=()
           for task in $published; do skip+=(-x "$task"); done
-          ./gradlew publishAllPublicationsToPagesRepository "${skip[@]}" "-PpagesRepo=$GITHUB_WORKSPACE/maven-repo"
+          ./gradlew publishAllPublicationsToMavenRepository "${skip[@]}" "-PmavenRepo=$RUNNER_TEMP/maven-stage"
         env:
           ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_KEY }}
           ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_KEY_PASSWORD }}
-      # A consumer that resolved a version must keep getting the same bytes, so a release only adds files: the one
-      # kind of file it may change is maven-metadata.xml (and its checksums). The added files go to the run's summary.
-      - name: Commit and push the release
-        working-directory: maven-repo
-        run: |
-          replaced=$(git diff --name-only | grep -v '/maven-metadata\.xml' || true)
-          [[ -z "$replaced" ]] || { echo "::error::$GITHUB_REF_NAME would replace published files:"; echo "$replaced"; exit 1; }
-          git add -A
-          { echo "$GITHUB_REF_NAME"; echo '```'; git diff --cached --name-only --diff-filter=A; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit --quiet -m "dev.edde746 mpv-build kotlin ${GITHUB_REF_NAME#kotlin/v}"
-          # Other libraries publish to the same repository; their commits touch other artifacts' files.
-          for _ in 1 2 3 4 5; do
-            git pull --rebase --quiet && git push && exit 0
-          done
-          exit 1
+      # A consumer that resolved a version must keep getting the same bytes, so upload uses If-None-Match: * on every
+      # versioned file and updates only changed maven-metadata.xml files afterwards.
+      - name: Upload release to R2
+        uses: edde746/maven/upload@e24c41c51b9c929d2e68bc237ad46b2a80a8665c
+        with:
+          dir: ${{ runner.temp }}/maven-stage
+          summary-title: ${{ github.ref_name }}
+          endpoint: ${{ secrets.R2_ENDPOINT }}
+          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}

@@ -48,21 +48,21 @@ tasks.withType<AbstractArchiveTask>().configureEach {
 
 // `./gradlew publishAllPublicationsToStagingRepository`: the publication as a release publishes it, in
 // build/staging-repo, for the consumer check (consumer-check/) before a release.
-// `./gradlew publishAllPublicationsToPagesRepository -PpagesRepo=<folder>` publishes the plugin and its marker
-// (dev.edde746.mpv-artifacts:dev.edde746.mpv-artifacts.gradle.plugin) into the Maven repository at <folder>, a checkout
-// of edde746/maven (served at https://edde746.github.io/maven/), adding the version to their maven-metadata.xml there.
-// The publish-gradle-plugin workflow does that for a release, signed with the key ORG_GRADLE_PROJECT_signingInMemoryKey
-// and ..._signingInMemoryKeyPassword hold (from the `release` environment).
+// `./gradlew publishAllPublicationsToMavenRepository -PmavenRepo=<folder>` publishes the plugin and its marker
+// (dev.edde746.mpv-artifacts:dev.edde746.mpv-artifacts.gradle.plugin) into the staged Maven repository at <folder>
+// (uploaded to Cloudflare R2, served at https://maven.edde746.dev/), adding the version to their maven-metadata.xml
+// there. The publish-gradle-plugin workflow does that for a release, signed with the key
+// ORG_GRADLE_PROJECT_signingInMemoryKey and ..._signingInMemoryKeyPassword hold (from the `release` environment).
 publishing {
     repositories {
         maven {
             name = "staging"
             url = uri(layout.buildDirectory.dir("staging-repo"))
         }
-        providers.gradleProperty("pagesRepo").orNull?.let { pagesRepo ->
+        providers.gradleProperty("mavenRepo").orNull?.let { mavenRepo ->
             maven {
-                name = "pages"
-                url = uri(pagesRepo)
+                name = "maven"
+                url = uri(mavenRepo)
             }
         }
     }

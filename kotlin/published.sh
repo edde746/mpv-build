@@ -8,7 +8,7 @@
 # (change its version).
 #
 # Usage: kotlin/published.sh <repo>
-#   <repo>: the repository's URL, https://edde746.github.io/maven or file://<a checkout of edde746/maven>.
+#   <repo>: the repository's URL, https://maven.edde746.dev or file://<a local copy of it>.
 set -euo pipefail
 kotlin="$(cd "$(dirname "$0")" && pwd)"
 repo="${1%/}"
@@ -61,7 +61,7 @@ if holds mpv-android "$key" .aar .pom -sources.jar; then
   actual="$(shasum -a 256 "$aar" | cut -d' ' -f1)"
   [[ "$actual" == "$sha256" ]] ||
     { echo "$repo holds mpv-android $key with sha256 $actual, but artifacts.json pins $sha256" >&2; exit 1; }
-  echo ":mpv-android:publishMavenPublicationToPagesRepository"
+  echo ":mpv-android:publishMavenPublicationToMavenRepository"
 fi
 
 fonts="$(sed -n 's/^mpvSubtitleFonts\.version=\(.*\)$/\1/p' "$kotlin/gradle.properties")"
@@ -71,5 +71,5 @@ if holds mpv-subtitle-fonts "$fonts" .aar .pom .module -sources.jar; then
   unzip -q -d "$tmp/fonts" "$aar" 'assets/*'
   diff -rq "$tmp/fonts/assets" "$kotlin/mpv-subtitle-fonts/src/main/assets" >&2 ||
     { echo "$repo holds mpv-subtitle-fonts $fonts with other fonts: change mpvSubtitleFonts.version" >&2; exit 1; }
-  echo ":mpv-subtitle-fonts:publishMavenPublicationToPagesRepository"
+  echo ":mpv-subtitle-fonts:publishMavenPublicationToMavenRepository"
 fi
