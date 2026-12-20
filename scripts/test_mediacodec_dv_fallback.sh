@@ -48,9 +48,9 @@ mpv_inc="$workdir/mpv_vd_lavc_dv.inc"
 vd="$mpv_dir/video/decode/vd_lavc.c"
 python3 "$E" type "$mpv_dir/filters/f_decoder_wrapper.h" "$mpv_ctrl_inc" --name dec_ctrl
 : > "$mpv_inc"
-for fn in force_fallback reinit init_avctx flush_all uninit_avctx \
-          handle_err send_packet send_queued_packet decode_frame \
-          run_fallback_preserving_replay receive_frame control; do
+for fn in can_retry_mediacodec_dv_base_layer force_fallback reinit init_avctx \
+          flush_all uninit_avctx handle_err send_packet send_queued_packet \
+          decode_frame run_fallback_preserving_replay receive_frame control; do
     python3 "$E" symbol "$vd" "$mpv_inc" --append --fn "$fn"
 done
 python3 "$E" symbol "$mpv_dir/player/command.c" "$mpv_inc" --append \

@@ -622,15 +622,32 @@ static void test_probing_async_error_and_cascaded_replay(void)
            current_open_received_seqs[1] == 102 && current_open_received_seqs[2] == 103);
     env_cleanup(&e);
 
-    // Mid-stream async error (after frame 1) does NOT reopen plain HEVC; preserves upstream fallback order
+    // Mid-stream async error (after frame 1) must NOT trigger DV retry on mediacodec OR on a
+    // subsequent mediacodec-copy probe (where hw_probing resets to true while hwdec_notified stays true).
     env_init(&e, &p8, "1", "auto"); reinit(&e.vd);
     assert(send_packet(&e.vd, &p1) == 0 && pump_frame(&e));
-    assert(!strcmp(get_dv_route(&e), "dv-decoder") && !e.ctx.hw_probing);
+    assert(!strcmp(get_dv_route(&e), "dv-decoder") && e.ctx.hwdec_notified && !e.ctx.hw_probing);
     fail_dv_decode_async = true;
     send_packet(&e.vd, &p1); send_packet(&e.vd, &p2); send_packet(&e.vd, &p3);
     assert(e.ctx.hwdec_failed);
     struct mp_frame out = { 0 };
     assert(receive_frame(&e.vd, &out) == 0);
+    assert(open_log_count == 2 && !strcmp(open_log[1].hwdec_name, "hevc_mediacodec-mediacodec-copy"));
+    // mediacodec-copy now has hw_probing=true, hwdec_notified=true: failing before a frame must
+    // advance straight to software rather than retrying mediacodec-copy as plain HEVC!
+    assert(e.ctx.hw_probing && e.ctx.hwdec_notified);
+    send_packet(&e.vd, &p1); send_packet(&e.vd, &p2); send_packet(&e.vd, &p3);
+    assert(e.ctx.hwdec_failed && receive_frame(&e.vd, &out) == 0);
+    assert(open_log_count == 3 && !strcmp(open_log[2].hwdec_name, "software") && e.ctx.avctx != NULL && !e.ctx.use_hwdec);
+    env_cleanup(&e);
+
+    // Overflowed probing buffer (>32 packets): automatic retry must NOT replay an incomplete buffer.
+    env_init(&e, &p8, "1", "auto"); stall_dv_decode = true; reinit(&e.vd);
+    for (int i = 1; i <= 35; i++) { struct demux_packet p = { i }; assert(send_packet(&e.vd, &p) == 0); }
+    assert(e.ctx.sent_packets_overflow);
+    stall_dv_decode = false; fail_dv_decode_async = true;
+    send_packet(&e.vd, &p1); send_packet(&e.vd, &p2); send_packet(&e.vd, &p3);
+    assert(e.ctx.hwdec_failed && receive_frame(&e.vd, &out) == 0);
     assert(open_log_count == 2 && !strcmp(open_log[1].hwdec_name, "hevc_mediacodec-mediacodec-copy"));
     env_cleanup(&e);
 }
@@ -640,12 +657,15 @@ static void test_probing_stall_command_and_route_semantics(void)
     dev_has_p5_dv = dev_has_p7_dv = dev_has_p8_dv = 1;
     AVDOVIDecoderConfigurationRecord p8 = mk_dovi(8, 1, 0, 1, 0), p5 = mk_dovi(5, 1, 0, 1, 0);
 
-    // Silent stall during probing via cmd_hwdec_dv_fallback: preserves replay buffer & wakes core
+    // Silent stall during probing via cmd_hwdec_dv_fallback: preserves replay buffer, wakes core,
+    // and keeps state.packets_sent=true so immediate EOF still drains the replayed packets.
     TestEnv e;
     env_init(&e, &p8, "1", "auto"); stall_dv_decode = true; reinit(&e.vd);
     struct demux_packet p1 = { 1 }, p2 = { 2 };
     assert(send_packet(&e.vd, &p1) == 0 && send_packet(&e.vd, &p2) == 0 && !pump_frame(&e));
-    assert(run_cmd(&e) && e.ctx.num_requeue_packets == 2 && reconfig_notify_calls == 1 && core_wakeup_calls == 1);
+    e.ctx.state.packets_sent = true;
+    assert(run_cmd(&e) && e.ctx.num_requeue_packets == 2 && e.ctx.state.packets_sent &&
+           reconfig_notify_calls == 1 && core_wakeup_calls == 1);
     assert(!run_cmd(&e)); // second attempt refuses
     assert(pump_frame(&e) && current_open_received_seqs[0] == 1 && !strcmp(get_dv_route(&e), "base-layer"));
 
