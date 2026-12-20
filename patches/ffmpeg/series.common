@@ -9,6 +9,7 @@
 # so elsewhere it costs one configure entry. First, so its Makefile lines land
 # on the pristine file before any later patch reads them.
 0021-dolby-vision-convert-profile7-rpu-to-p81.patch
+0045-dovi-share-base-layer-fallback-policy.patch
 0020-avfilter-audio-frame-pool-exact-size.patch
 0022-pgssub-clear-palette-clut-on-epoch-flush.patch
 0023-http-chunked-end-is-not-a-premature-eof.patch

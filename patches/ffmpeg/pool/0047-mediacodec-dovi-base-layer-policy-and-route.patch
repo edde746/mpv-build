@@ -1,0 +1,269 @@
+Subject: [PATCH] mediacodec: use shared Dolby Vision base-layer policy and expose live route
+
+Route MediaCodec HEVC Dolby Vision base-layer fallback through the shared
+ff_dovi_get_conf() and ff_dovi_base_layer_fallback() helpers:
+
+- Always run dolby_vision_override() for HEVC so `dolby_vision=0` strips
+  profile 7 EL/RPU NALs regardless of `dv_p7_mode` (previously skipped when
+  `dv_p7_mode` was not `strip`), and also strips profile 7 when no DV decoder
+  is available on the device while preserving profile 8's base layer intact.
+- Record the active Dolby Vision route ("dv-decoder", "dv-decoder-p81",
+  "base-layer", or NULL) on the decoder context.
+- Expose av_mediacodec_dv_route() and
+  av_mediacodec_dv_base_layer_fallback_eligible() so mpv can retry a failing
+  or stalled Dolby Vision MediaCodec decoder on the plain HEVC base layer
+  (excluding profile 5) and publish the live route to clients.
+
+diff --git a/libavcodec/mediacodec.c b/libavcodec/mediacodec.c
+index aaf78aa..c702bc4 100644
+--- a/libavcodec/mediacodec.c
++++ b/libavcodec/mediacodec.c
+@@ -275,6 +275,16 @@ int av_mediacodec_hwdevice_set_surface(AVBufferRef *device_ref, void *surface)
+     return ret;
+ }
+ 
++const char *av_mediacodec_dv_route(const AVCodecContext *avctx)
++{
++    return ff_mediacodec_dec_dv_route(avctx);
++}
++
++int av_mediacodec_dv_base_layer_fallback_eligible(const AVCodecContext *avctx)
++{
++    return ff_mediacodec_dec_dv_base_layer_fallback_eligible(avctx);
++}
++
+ #else
+ 
+ #include <stdlib.h>
+@@ -347,4 +357,14 @@ int av_mediacodec_hwdevice_set_surface(AVBufferRef *device_ref, void *surface)
+     return AVERROR(ENOSYS);
+ }
+ 
++const char *av_mediacodec_dv_route(const AVCodecContext *avctx)
++{
++    return NULL;
++}
++
++int av_mediacodec_dv_base_layer_fallback_eligible(const AVCodecContext *avctx)
++{
++    return 0;
++}
++
+ #endif
+diff --git a/libavcodec/mediacodec.h b/libavcodec/mediacodec.h
+index efee9d7..6430bc1 100644
+--- a/libavcodec/mediacodec.h
++++ b/libavcodec/mediacodec.h
+@@ -237,4 +237,24 @@ int av_mediacodec_input_drop_stats(AVCodecContext *avctx,
+  */
+ int av_mediacodec_hwdevice_set_surface(AVBufferRef *device_ref, void *surface);
+ 
++/**
++ * The active Dolby Vision decode route of an opened MediaCodec decoder:
++ * - "dv-decoder": native "video/dolby-vision" decoder (P5, P7 or P8)
++ * - "dv-decoder-p81": "video/dolby-vision" P8 decoder fed P7->8.1 converted RPUs
++ * - "base-layer": plain "video/hevc" decoder on a stream carrying a DOVI record
++ * - NULL: not an opened MediaCodec HEVC decoder, or the stream has no DOVI record
++ */
++const char *av_mediacodec_dv_route(const AVCodecContext *avctx);
++
++/**
++ * Whether `avctx` (a configured or opened MediaCodec HEVC decoder) is eligible
++ * to fall back to the stream's plain HEVC base layer with `dolby_vision=0` if
++ * its Dolby Vision decoder fails to open, errors asynchronously, or stalls.
++ *
++ * Returns 1 when the stream has a compatible base layer (profile 7 or 8, never
++ * profile 5) and `avctx` is open on a "video/dolby-vision" decoder (or, before
++ * avcodec_open2(), configured to allow one); returns 0 otherwise.
++ */
++int av_mediacodec_dv_base_layer_fallback_eligible(const AVCodecContext *avctx);
++
+ #endif /* AVCODEC_MEDIACODEC_H */
+diff --git a/libavcodec/mediacodecdec.c b/libavcodec/mediacodecdec.c
+index 3aa61a9..9ba8533 100644
+--- a/libavcodec/mediacodecdec.c
++++ b/libavcodec/mediacodecdec.c
+@@ -70,6 +70,9 @@ typedef struct MediaCodecH264DecContext {
+     int dolby_vision;
+     int dv_p7_mode;
+     int dv_filter; // DV_FILTER_*
++    // Active Dolby Vision route chosen by dolby_vision_override():
++    // "dv-decoder", "dv-decoder-p81", "base-layer", or NULL (non-DV).
++    const char *dv_route;
+     // Native DV decoders on MediaTek-class chipsets wedge when they also
+     // receive HDR10+ SEI (xbmc#24584, androidx/media#3085).
+     int dv_strip_hdr10plus;
+@@ -432,15 +435,17 @@ static void dolby_vision_override(AVCodecContext *avctx, FFAMediaFormat *format,
+ {
+     static const char dv_mime[] = "video/dolby-vision";
+     MediaCodecH264DecContext *s = avctx->priv_data;
+-    const AVPacketSideData *sd =
+-        av_packet_side_data_get(avctx->coded_side_data, avctx->nb_coded_side_data,
+-                                AV_PKT_DATA_DOVI_CONF);
+-    const AVDOVIDecoderConfigurationRecord *cfg;
++    const AVDOVIDecoderConfigurationRecord *cfg = ff_dovi_get_conf(avctx);
++    FFDoviBaseLayerFallback fallback;
+     int profile = 0, level, convert = 0;
+ 
+-    if (!sd || sd->size < sizeof(*cfg))
++    s->dv_route = NULL;
++    if (!cfg)
+         return;
+-    cfg = (const AVDOVIDecoderConfigurationRecord *)sd->data;
++
++    s->dv_route = "base-layer";
++    fallback = ff_dovi_base_layer_fallback(cfg);
++
+     if (!cfg->rpu_present_flag)
+         return;
+     level = cfg->dv_level > 0 ? 1 << (cfg->dv_level - 1) : 0;
+@@ -448,28 +453,23 @@ static void dolby_vision_override(AVCodecContext *avctx, FFAMediaFormat *format,
+     /* MediaCodecInfo.CodecProfileLevel: DolbyVisionProfile* == 1 << dv_profile,
+      * DolbyVisionLevel* == 1 << (dv_level - 1). */
+     if (!cfg->el_present_flag) {
+-        if (!s->dolby_vision)
+-            return;
+-        if (cfg->dv_profile != 5 && cfg->dv_profile != 8)
+-            return;
++        if (!s->dolby_vision || (cfg->dv_profile != 5 && cfg->dv_profile != 8))
++            goto base_layer;
+         *codec_name = dv_probe_profile(avctx, dv_mime, 1 << cfg->dv_profile);
+         if (!*codec_name) {
+             av_log(avctx, AV_LOG_VERBOSE,
+                    "No hardware decoder for %s profile 0x%x, using the base layer\n",
+                    dv_mime, 1 << cfg->dv_profile);
+-            return;
++            goto base_layer;
+         }
+         profile = 1 << cfg->dv_profile;
+     } else if (cfg->dv_profile == 7) {
+-        int mode = s->dv_p7_mode;
++        int mode = s->dolby_vision ? s->dv_p7_mode : DV_P7_STRIP;
+ 
+-        if (!s->dolby_vision)
+-            mode = DV_P7_STRIP;
+         if (mode == DV_P7_STRIP) {
+             av_log(avctx, AV_LOG_INFO,
+                    "Dolby Vision profile 7: stripping DV metadata for the HEVC base layer\n");
+-            s->dv_filter = DV_FILTER_STRIP;
+-            return;
++            goto base_layer;
+         }
+         if ((mode == DV_P7_AUTO || mode == DV_P7_NATIVE) &&
+             (*codec_name = dv_probe_profile(avctx, dv_mime, 1 << 7))) {
+@@ -485,10 +485,10 @@ static void dolby_vision_override(AVCodecContext *avctx, FFAMediaFormat *format,
+         if (!profile) {
+             av_log(avctx, AV_LOG_VERBOSE,
+                    "No usable Dolby Vision profile 7 path, using the base layer\n");
+-            return;
++            goto base_layer;
+         }
+     } else {
+-        return;
++        goto base_layer;
+     }
+ 
+     av_log(avctx, AV_LOG_INFO, "Dolby Vision profile %d.%d: using %s (0x%x%s), filtering HDR10+ SEI\n",
+@@ -498,11 +498,17 @@ static void dolby_vision_override(AVCodecContext *avctx, FFAMediaFormat *format,
+     if (convert)
+         s->dv_filter = DV_FILTER_CONVERT;
+     s->dv_strip_hdr10plus = 1;
++    s->dv_route = convert ? "dv-decoder-p81" : "dv-decoder";
+     *mime = dv_mime;
+     *profile_override = profile;
+     ff_AMediaFormat_setInt32(format, "profile", profile);
+     if (level)
+         ff_AMediaFormat_setInt32(format, "level", level);
++    return;
++
++base_layer:
++    if (fallback == FF_DOVI_FALLBACK_BASE_LAYER_STRIP)
++        s->dv_filter = DV_FILTER_STRIP;
+ }
+ 
+ // --- mediacodec dv filter
+@@ -907,9 +913,8 @@ static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
+         ret = hevc_set_extradata(avctx, format);
+         if (ret < 0)
+             goto done;
+-        if (s->dolby_vision || s->dv_p7_mode == DV_P7_STRIP)
+-            dolby_vision_override(avctx, format, &codec_mime, &profile_override,
+-                                  &codec_name);
++        dolby_vision_override(avctx, format, &codec_mime, &profile_override,
++                              &codec_name);
+         break;
+ #endif
+ #if CONFIG_MPEG2_MEDIACODEC_DECODER
+@@ -1299,6 +1304,58 @@ MediaCodecDecContext *ff_mediacodec_dec_from_avctx(AVCodecContext *avctx)
+     return s ? s->ctx : NULL;
+ }
+ 
++const char *ff_mediacodec_dec_dv_route(const AVCodecContext *avctx)
++{
++#if CONFIG_HEVC_MEDIACODEC_DECODER
++    const MediaCodecH264DecContext *s;
++
++    if (!avctx || !avctx->codec || av_codec_is_encoder(avctx->codec) ||
++        avctx->codec_id != AV_CODEC_ID_HEVC ||
++        !avctx->codec->wrapper_name || strcmp(avctx->codec->wrapper_name, "mediacodec"))
++        return NULL;
++    s = avctx->priv_data;
++    if (!s || !s->ctx)
++        return NULL;
++    return s->dv_route;
++#else
++    return NULL;
++#endif
++}
++
++int ff_mediacodec_dec_dv_base_layer_fallback_eligible(const AVCodecContext *avctx)
++{
++#if CONFIG_HEVC_MEDIACODEC_DECODER
++    const MediaCodecH264DecContext *s;
++    const AVDOVIDecoderConfigurationRecord *cfg;
++
++    if (!avctx || !avctx->codec || av_codec_is_encoder(avctx->codec) ||
++        avctx->codec_id != AV_CODEC_ID_HEVC ||
++        !avctx->codec->wrapper_name || strcmp(avctx->codec->wrapper_name, "mediacodec"))
++        return 0;
++    s = avctx->priv_data;
++    if (!s)
++        return 0;
++
++    cfg = ff_dovi_get_conf(avctx);
++    if (!cfg || !cfg->rpu_present_flag ||
++        ff_dovi_base_layer_fallback(cfg) == FF_DOVI_FALLBACK_NONE)
++        return 0;
++
++    if (s->ctx)
++        return s->dv_route &&
++               (!strcmp(s->dv_route, "dv-decoder") ||
++                !strcmp(s->dv_route, "dv-decoder-p81"));
++
++    if (!s->dolby_vision)
++        return 0;
++    if (cfg->el_present_flag)
++        return cfg->dv_profile == 7 && s->dv_p7_mode != DV_P7_STRIP;
++    return cfg->dv_profile == 8;
++#else
++    return 0;
++#endif
++}
++
+ #define OFFSET(x) offsetof(MediaCodecH264DecContext, x)
+ #define VD AV_OPT_FLAG_VIDEO_PARAM | AV_OPT_FLAG_DECODING_PARAM
+ static const AVOption ff_mediacodec_vdec_options[] = {
+diff --git a/libavcodec/mediacodecdec_common.h b/libavcodec/mediacodecdec_common.h
+index 19c5cd9..3b4757f 100644
+--- a/libavcodec/mediacodecdec_common.h
++++ b/libavcodec/mediacodecdec_common.h
+@@ -261,4 +261,9 @@ typedef struct MediaCodecAsyncOutput {
+ // anything else. Implemented beside the decoder wrappers that own priv_data.
+ MediaCodecDecContext *ff_mediacodec_dec_from_avctx(AVCodecContext *avctx);
+ 
++// Active Dolby Vision decode route and base-layer fallback eligibility;
++// see av_mediacodec_dv_route / av_mediacodec_dv_base_layer_fallback_eligible.
++const char *ff_mediacodec_dec_dv_route(const AVCodecContext *avctx);
++int ff_mediacodec_dec_dv_base_layer_fallback_eligible(const AVCodecContext *avctx);
++
+ #endif /* AVCODEC_MEDIACODECDEC_COMMON_H */

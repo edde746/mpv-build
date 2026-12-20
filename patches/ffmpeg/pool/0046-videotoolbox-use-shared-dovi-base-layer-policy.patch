@@ -1,0 +1,36 @@
+Subject: [PATCH] videotoolbox: use shared Dolby Vision base-layer fallback policy
+
+Delegate VideoToolbox's Dolby Vision configuration lookup and compatible
+base-layer eligibility check to ff_dovi_get_conf() and
+ff_dovi_has_compatible_base_layer() in dovi_convert.{h,c}, sharing one
+policy with MediaCodec while preserving existing Apple behavior.
+
+diff --git a/libavcodec/videotoolbox.c b/libavcodec/videotoolbox.c
+index d2c10f9..800d59e 100644
+--- a/libavcodec/videotoolbox.c
++++ b/libavcodec/videotoolbox.c
+@@ -854,12 +854,7 @@ static CFDictionaryRef videotoolbox_buffer_attributes_create(int width,
+ 
+ static const AVDOVIDecoderConfigurationRecord *videotoolbox_dovi_get_conf(AVCodecContext *avctx)
+ {
+-    const AVPacketSideData *sd = ff_get_coded_side_data(avctx, AV_PKT_DATA_DOVI_CONF);
+-
+-    if (!sd || sd->size < sizeof(AVDOVIDecoderConfigurationRecord))
+-        return NULL;
+-
+-    return (const AVDOVIDecoderConfigurationRecord *)sd->data;
++    return ff_dovi_get_conf(avctx);
+ }
+ 
+ static int videotoolbox_dovi_needs_p81_conversion(const AVDOVIDecoderConfigurationRecord *dovi);
+@@ -904,9 +899,7 @@ static int videotoolbox_dovi_is_hlg(const AVDOVIDecoderConfigurationRecord *dovi
+ 
+ static int videotoolbox_dovi_has_hdr_compatible_base(const AVDOVIDecoderConfigurationRecord *dovi)
+ {
+-    return dovi && (dovi->dv_profile == 8 ||
+-           (dovi->dv_profile == 7 && dovi->rpu_present_flag &&
+-            dovi->bl_present_flag));
++    return ff_dovi_has_compatible_base_layer(dovi);
+ }
+ 
+ static void videotoolbox_dovi_tag_output_attachments(AVCodecContext *avctx,

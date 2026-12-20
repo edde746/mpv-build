@@ -1,0 +1,118 @@
+Subject: [PATCH] dovi: share base-layer fallback policy between VideoToolbox and MediaCodec
+
+Both hardware Dolby Vision decode paths (VideoToolbox on Apple and MediaCodec
+on Android) need the same rule for whether a Dolby Vision stream has a
+compatible HEVC base layer to fall back to when a Dolby Vision decoder is
+unavailable, disabled, or fails, and whether that base layer requires
+stripping enhancement-layer and RPU NAL units:
+
+- Profile 8 (with base layer): backward-compatible HDR10/HLG/SDR base layer,
+  preserved as-is when single-layer (or stripped if an EL flag is present).
+- Profile 7 (with RPU and base layer): compatible HDR10 base layer, must
+  strip UNSPEC62/UNSPEC63 NALs on plain HEVC.
+- Profile 5 (IPT/ICtCp base layer), other profiles, missing config, or no
+  base layer: ineligible.
+
+Place the policy and side-data lookup beside ff_dovi_convert_p7_rpu_to_p81()
+in dovi_convert.{h,c} (built only under CONFIG_MEDIACODEC and
+CONFIG_VIDEOTOOLBOX) so both platforms share one source of truth.
+
+diff --git a/libavcodec/dovi_convert.c b/libavcodec/dovi_convert.c
+index 33e2744..784b131 100644
+--- a/libavcodec/dovi_convert.c
++++ b/libavcodec/dovi_convert.c
+@@ -28,8 +28,43 @@
+ #include "libavutil/log.h"
+ #include "libavutil/mem.h"
+ 
++#include "packet.h"
+ #include "dovi_convert.h"
+ 
++const AVDOVIDecoderConfigurationRecord *ff_dovi_get_conf(const AVCodecContext *avctx)
++{
++    const AVPacketSideData *sd;
++
++    if (!avctx)
++        return NULL;
++    sd = av_packet_side_data_get(avctx->coded_side_data,
++                                 avctx->nb_coded_side_data,
++                                 AV_PKT_DATA_DOVI_CONF);
++    if (!sd || sd->size < sizeof(AVDOVIDecoderConfigurationRecord))
++        return NULL;
++    return (const AVDOVIDecoderConfigurationRecord *)sd->data;
++}
++
++// --- dovi base-layer policy
++
++FFDoviBaseLayerFallback ff_dovi_base_layer_fallback(
++    const AVDOVIDecoderConfigurationRecord *dovi)
++{
++    if (!dovi || !dovi->bl_present_flag)
++        return FF_DOVI_FALLBACK_NONE;
++
++    if (dovi->dv_profile == 8)
++        return dovi->el_present_flag ? FF_DOVI_FALLBACK_BASE_LAYER_STRIP
++                                     : FF_DOVI_FALLBACK_BASE_LAYER;
++
++    if (dovi->dv_profile == 7 && dovi->rpu_present_flag)
++        return FF_DOVI_FALLBACK_BASE_LAYER_STRIP;
++
++    return FF_DOVI_FALLBACK_NONE;
++}
++
++// --- end dovi base-layer policy
++
+ // --- dovi p7 conversion core
+ 
+ #if CONFIG_LIBDOVI
+diff --git a/libavcodec/dovi_convert.h b/libavcodec/dovi_convert.h
+index 3517718..e30c578 100644
+--- a/libavcodec/dovi_convert.h
++++ b/libavcodec/dovi_convert.h
+@@ -24,6 +24,46 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ 
++#include "libavutil/dovi_meta.h"
++#include "avcodec.h"
++
++/**
++ * How a hardware decoder may fall back to a Dolby Vision stream's plain HEVC
++ * base layer when a Dolby Vision decoder is unavailable, disabled, or fails.
++ */
++typedef enum FFDoviBaseLayerFallback {
++    /** No compatible HEVC base-layer fallback (non-DV, profile 5, or no base layer). */
++    FF_DOVI_FALLBACK_NONE = 0,
++    /** Compatible HEVC base layer usable as-is (single-layer profile 8). */
++    FF_DOVI_FALLBACK_BASE_LAYER,
++    /** Compatible HEVC base layer whose EL/RPU NALs must be stripped (profile 7). */
++    FF_DOVI_FALLBACK_BASE_LAYER_STRIP,
++} FFDoviBaseLayerFallback;
++
++/**
++ * Read the stream's Dolby Vision configuration record from avctx's coded side
++ * data, or NULL when absent or truncated.
++ */
++const AVDOVIDecoderConfigurationRecord *ff_dovi_get_conf(const AVCodecContext *avctx);
++
++/**
++ * Shared base-layer fallback policy for VideoToolbox and MediaCodec:
++ * - Profile 8 with a base layer is backward-compatible (HDR10/HLG/SDR) and
++ *   preserved as-is when single-layer (or stripped if an EL flag is present).
++ * - Profile 7 with an RPU and base layer has a compatible HDR10 base layer
++ *   whose EL/RPU NALs (UNSPEC62/UNSPEC63) must be stripped on plain HEVC.
++ * - Profile 5 (IPT/ICtCp base layer), other profiles, missing config, or
++ *   streams without a base layer are ineligible.
++ */
++FFDoviBaseLayerFallback ff_dovi_base_layer_fallback(
++    const AVDOVIDecoderConfigurationRecord *dovi);
++
++static inline int ff_dovi_has_compatible_base_layer(
++    const AVDOVIDecoderConfigurationRecord *dovi)
++{
++    return ff_dovi_base_layer_fallback(dovi) != FF_DOVI_FALLBACK_NONE;
++}
++
+ /**
+  * Rewrite a Dolby Vision profile 7 RPU NAL as its profile 8.1 equivalent,
+  * through libdovi's compatibility mode 2 (mapping curves set to no-op), for
