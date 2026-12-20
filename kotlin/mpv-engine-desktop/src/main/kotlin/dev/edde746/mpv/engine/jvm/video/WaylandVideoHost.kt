@@ -20,6 +20,7 @@ import dev.edde746.mpv.engine.HardwareDecoder
 import dev.edde746.mpv.engine.jvm.WaylandSession
 import dev.edde746.mpv.engine.jvm.core.MpvCore
 import dev.edde746.mpv.engine.jvm.video.hdr.HdrToneMapping
+import dev.edde746.mpv.engine.jvm.video.hdr.PixelRatio
 import dev.edde746.mpv.engine.jvm.video.hdr.parseSourceHdrMetadata
 import dev.edde746.mpv.engine.jvm.video.hdr.planeRect
 import dev.edde746.mpv.engine.jvm.video.hdr.toHdrMetadata
@@ -184,9 +185,13 @@ internal class WaylandVideoHost(private val log: EngineLog) : VideoHost {
         val size = coordinates.size
         if (size.width <= 0 || size.height <= 0) return
         val at = coordinates.positionInWindow()
-        // Compose lays out in the window's pixels, its surface's units times its (fractional) scale.
+        // Compose lays out in the window's pixels: its surface's units times its (fractional) scale, each axis rounded.
         val scale = w.windowState.dpiScale.toDouble()
-        val r = planeRect(x = floor(at.x).toInt(), y = floor(at.y).toInt(), width = size.width, height = size.height, scale = scale)
+        val window = w.windowState.sizePx
+        val r = planeRect(
+            x = floor(at.x).toInt(), y = floor(at.y).toInt(), width = size.width, height = size.height,
+            scaleX = PixelRatio.ofWindow(window.width, scale), scaleY = PixelRatio.ofWindow(window.height, scale),
+        )
         p.setRect(r.x, r.y, r.width, r.height, scale)
         p.setVisible(true)
     }

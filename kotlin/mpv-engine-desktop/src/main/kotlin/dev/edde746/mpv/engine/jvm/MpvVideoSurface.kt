@@ -3,6 +3,7 @@ package dev.edde746.mpv.engine.jvm
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import dev.composedcomp.DirectCompositionWindowScope
 
@@ -11,15 +12,18 @@ import dev.composedcomp.DirectCompositionWindowScope
  * the engine plays into (`runDirectCompositionWindow`'s scope):
  *
  * - Windows: mpv renders into a native child window covering the window's client area, under the whole Compose layer.
- * - Linux (Wayland): mpv renders into a Wayland subsurface under the window's surface, over this element's bounds; the
- *   element is black until mpv's first frame.
+ * - Linux (Wayland): mpv renders into a Wayland subsurface under the window's surface, over this element's bounds.
  *
- * The element clears what Compose drew under it, so the video shows through it and under everything drawn after it.
- * The engine starts mpv once this has been composed. The video lives on the window: [MpvPlayerEngine.release] the
- * engine, and on Linux let [MpvPlayerEngine.awaitReleased] answer, before the window closes.
+ * The element clears what Compose drew under it, so the video shows through it and under everything drawn after it; it
+ * is black until the video can show (Windows: the child window exists and fills the window; Linux: mpv's first frame).
+ * The engine starts mpv once this has been composed; after [MpvPlayerEngine.release] it attaches nothing. The video
+ * lives on the window: close the window only once [MpvPlayerEngine.awaitReleased] answers [ReleaseOutcome.RELEASED].
  */
 @Composable
 public fun MpvVideoSurface(engine: MpvPlayerEngine, window: DirectCompositionWindowScope, modifier: Modifier = Modifier) {
-    LaunchedEffect(engine, window) { engine.attach(window) }
-    engine.host.Content(window, modifier.fillMaxSize())
+    // Another engine or window is another video: none of the last one's effects carry over.
+    key(engine, window) {
+        LaunchedEffect(Unit) { engine.attach(window) }
+        engine.host.Content(window, modifier.fillMaxSize())
+    }
 }

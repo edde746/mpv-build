@@ -194,9 +194,20 @@ public class MpvPlayerEngine internal constructor(
 
     private val thread = Thread(::run, "mpv").apply { isDaemon = true; start() }
 
-    /** Called by [MpvVideoSurface] on the window's UI thread. */
+    /** Guards [detached]: an attach runs whole before [release] begins, or not at all. */
+    private val attachLock = Any()
+    /** [release] began: the host takes no window from then on. */
+    private var detached = false
+
+    /**
+     * Called by [MpvVideoSurface] on the window's UI thread. Does nothing once [release] began, so the host never makes
+     * native resources on a window whose engine is letting go of it.
+     */
     internal fun attach(window: DirectCompositionWindowScope) {
-        host.attach(window) { post(block = ::onHostReady) }
+        synchronized(attachLock) {
+            if (detached) return
+            host.attach(window) { post(block = ::onHostReady) }
+        }
     }
 
     /** Starts mpv for a [host] that needs no window (the libmpv tests' `vo=null`); [attach] does it for the UI. */
@@ -544,6 +555,7 @@ public class MpvPlayerEngine internal constructor(
 
     override fun release() {
         listener = null
+        synchronized(attachLock) { detached = true }
         post(block = ::shutdown)
     }
 
@@ -932,6 +944,8 @@ public class MpvPlayerEngine internal constructor(
         stopped = true
         released = true
         listener = null
+        // mpv's own shutdown comes without a release: no attach after it either.
+        synchronized(attachLock) { detached = true }
         val c = core
         synchronized(coreLock) { core = null }
         if (c == null) {

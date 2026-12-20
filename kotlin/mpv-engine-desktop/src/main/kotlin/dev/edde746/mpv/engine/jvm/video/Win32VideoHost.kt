@@ -3,6 +3,9 @@ package dev.edde746.mpv.engine.jvm.video
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -47,6 +50,8 @@ internal class Win32VideoHost(private val windowClass: String, private val log: 
     private var destroyed = false
     /** The pump thread didn't end ([destroyChild]): its child window is left in the window for good. Mpv's thread. */
     private var childLeft = false
+    /** The child exists and fills the window (UI thread): the video element stops drawing black. */
+    private var childShown by mutableStateOf(false)
 
     @OptIn(UnsafeNativeHandleApi::class)
     override fun attach(window: DirectCompositionWindowScope, onReady: () -> Unit) {
@@ -68,6 +73,11 @@ internal class Win32VideoHost(private val windowClass: String, private val log: 
                 0L
             }
             pumpThreadId = Win32.currentThreadId()
+            if (child != 0L) {
+                hwnd = child
+                // At once, on the thread that owns it: the child fills the window before the video shows through.
+                fit(async = false)
+            }
             created.complete(child)
             if (child == 0L) return@Thread
             Win32.pump { msg ->
@@ -78,9 +88,10 @@ internal class Win32VideoHost(private val windowClass: String, private val log: 
             }
         }, "mpv-video-host").apply { isDaemon = true; start() }
         created.thenAccept { child ->
-            hwnd = child
-            fit()
-            holdExemption()
+            if (child != 0L) {
+                holdExemption()
+                window.runOnUiThread { childShown = true }
+            }
             onReady()
         }
     }
@@ -174,21 +185,26 @@ internal class Win32VideoHost(private val windowClass: String, private val log: 
         }
     }
 
-    private fun fit() {
+    /** The child over the window's client area: [async] from any thread but the pump's, which owns the child. */
+    private fun fit(async: Boolean = true) {
         val child = hwnd
         if (child == 0L) return
         val client = Win32.clientRect(parentHwnd)
         Win32.setPos(
             child, 0, 0, client.width.coerceAtLeast(1), client.height.coerceAtLeast(1),
-            Win32.SWP_NOZORDER or Win32.SWP_NOACTIVATE or Win32.SWP_ASYNCWINDOWPOS,
+            Win32.SWP_NOZORDER or Win32.SWP_NOACTIVATE or (if (async) Win32.SWP_ASYNCWINDOWPOS else 0),
         )
     }
 
-    /** Clears what Compose drew under it, so the child window shows through; refits the child as the window resizes. */
+    /**
+     * Black until the child window exists and fills the window (never the desktop behind the window, at the start or
+     * when the child can't be made); then it clears what Compose drew under it, so the child shows through. Refits the
+     * child as the window resizes.
+     */
     @Composable
     override fun Content(window: DirectCompositionWindowScope, modifier: Modifier) {
         LaunchedEffect(window) { snapshotFlow { window.windowState.sizePx }.collect { fit() } }
-        Box(modifier.drawBehind { drawRect(Color.Transparent, blendMode = BlendMode.Clear) })
+        Box(modifier.drawBehind { if (childShown) drawRect(Color.Transparent, blendMode = BlendMode.Clear) else drawRect(Color.Black) })
     }
 
     private companion object {
