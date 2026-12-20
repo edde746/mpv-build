@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks the Kotlin engine as a consumer gets it, before a release: a JVM app and an Android app that depend on the
-# published modules from <repo> alone (dev.edde746 resolves only there) besides Maven Central and Google.
+# published modules from <repo> alone (dev.edde746 resolves only there, but the desktop engine's window host,
+# compose-dcomp, from https://maven.edde746.dev/) besides Maven Central and Google.
 #
 #   - no two modules' Gradle metadata name a file alike: Gradle hands a consumer each file under that name, so two
 #     modules' jars of one name collide in any flat folder (an app's lib/, say);

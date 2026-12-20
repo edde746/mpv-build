@@ -14,12 +14,10 @@ public enum class ReleaseOutcome {
     /**
      * The teardown gave up on a native call that never returned (a video driver's, typically): the video output, and
      * mpv's core unless it was already destroyed, are left alive, and may still draw into the window. The window's
-     * native side must outlive them, for the rest of the process; log it.
-     * - Wayland ([WaylandWindow]): the window stays displayable and showing. Never `dispose()` it, nor `hide()` /
-     *   `setVisible(false)`, nor remove its peer (`removeNotify()`): each destroys the `wl_surface` the video plane is
-     *   attached to. Cover the video with the app's own UI, or minimize the window (`extendedState = Frame.ICONIFIED`,
-     *   which keeps the surface; Wayland lets only the user restore it), or end the process.
-     * - Windows: never `dispose()` the window. Hiding it is fine (AWT keeps its native window), or end the process.
+     * native side must outlive them, for the rest of the process; log it. Never close the window
+     * (`DirectCompositionWindowState.close()`): its teardown destroys the HWND or `wl_surface` the video output is
+     * attached to. Cover the video with the app's own UI, or minimize the window (`placementMode =
+     * WindowPlacementMode.Minimized`; Wayland lets only the user restore it), or end the process.
      */
     ABANDONED,
 }

@@ -3,42 +3,41 @@ package dev.edde746.mpv.engine.jvm.video
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.positionInWindow
+import dev.composedcomp.DirectCompositionWindowScope
+import dev.composedcomp.UnsafeNativeHandleApi
 import dev.edde746.mpv.engine.EngineLog
 import dev.edde746.mpv.engine.HardwareDecoder
 import dev.edde746.mpv.engine.jvm.WaylandSession
-import dev.edde746.mpv.engine.jvm.WaylandWindow
 import dev.edde746.mpv.engine.jvm.core.MpvCore
 import dev.edde746.mpv.engine.jvm.video.hdr.HdrToneMapping
 import dev.edde746.mpv.engine.jvm.video.hdr.parseSourceHdrMetadata
 import dev.edde746.mpv.engine.jvm.video.hdr.planeRect
 import dev.edde746.mpv.engine.jvm.video.hdr.toHdrMetadata
-import java.awt.Rectangle
-import java.awt.Window
+import java.lang.foreign.MemorySegment
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import javax.swing.SwingUtilities
 import kotlin.math.floor
-import kotlinx.coroutines.delay
 
 /**
- * Linux in a Wayland session: `vo=libmpv` rendering into a [VideoPlane] under the [WaylandWindow], the only way video
- * shows on Linux. The video composable is transparent (black until mpv's first frame) and places the plane over its
- * own bounds, and the window clears its background there. The plane's colour management follows the app's HDR
+ * Linux (Wayland): `vo=libmpv` rendering into a [VideoPlane] under the compose-dcomp window's surface, on the window's
+ * Wayland connection. The video composable places the plane over its own bounds and clears what Compose drew there, so
+ * the plane shows through; it is black until the plane's first frame. The window commits for the plane when it asks
+ * ([DirectCompositionWindowScope.requestCommit]) and tells it of each commit
+ * ([DirectCompositionWindowScope.addOnFramePresentedListener]). The plane's colour management follows the app's HDR
  * permission ([setHdrOutput]), the tone-mapping choice ([setToneMapping]) and the source's `video-params`.
  */
 internal class WaylandVideoHost(private val log: EngineLog) : VideoHost {
-    @Volatile private var window: WaylandWindow? = null
+    @Volatile private var window: DirectCompositionWindowScope? = null
     @Volatile private var plane: VideoPlane? = null
     @Volatile private var planeError: String? = null
     @Volatile private var bound = false
@@ -47,23 +46,31 @@ internal class WaylandVideoHost(private val log: EngineLog) : VideoHost {
     @Volatile private var detached = false
     @Volatile private var hdrAllowed = false
     @Volatile private var toneMapping = HdrToneMapping.COMPOSITOR
-    private val parentPainted: () -> Unit = { plane?.parentFrame() }
+    /** The window's commits reaching the plane ([attach]); closed with the plane. */
+    @Volatile private var commits: AutoCloseable? = null
+
+    /** The plane shows a frame (UI thread, after a window commit): the composable stops drawing black. */
+    private var showsFrame by mutableStateOf(false)
 
     /** The video's latest layout (UI thread), for a plane that starts after it ([attach]). */
     private var laidOut: LayoutCoordinates? = null
 
-    override fun attach(window: Window, onReady: () -> Unit): Boolean {
-        if (this.window != null) return true
-        val frame = window as? WaylandWindow
-            ?: error("video in a Wayland session shows under the app's WaylandWindow, not a ${window.javaClass.name}")
-        val parent = WaylandSession.surface(frame) ?: return false
-        this.window = frame
+    @OptIn(UnsafeNativeHandleApi::class)
+    override fun attach(window: DirectCompositionWindowScope, onReady: () -> Unit) {
+        if (this.window != null) return
+        this.window = window
         try {
-            plane = VideoPlane.create(WaylandSession.display(), parent, frame::requestCommit, log).also {
+            val display = MemorySegment.ofAddress(window.nativeDisplayHandle)
+            val parent = MemorySegment.ofAddress(window.nativeSurfaceHandle)
+            plane = VideoPlane.create(display, parent, window::requestCommit, log).also {
                 it.setHdrAllowed(hdrAllowed)
                 it.setToneMapping(toneMapping)
             }
-            frame.onPaint(parentPainted)
+            commits = window.addOnFramePresentedListener {
+                val p = plane ?: return@addOnFramePresentedListener
+                p.parentFrame()
+                showsFrame = p.firstFramePresented
+            }
             // The video's bounds may have been laid out before the plane existed, with no layout since.
             laidOut?.takeIf { it.isAttached }?.let(::place)
         } catch (t: Throwable) {
@@ -71,7 +78,6 @@ internal class WaylandVideoHost(private val log: EngineLog) : VideoHost {
             planeError = t.message ?: t.toString()
         }
         onReady()
-        return true
     }
 
     override fun options(): Map<String, String> = linkedMapOf(
@@ -124,10 +130,8 @@ internal class WaylandVideoHost(private val log: EngineLog) : VideoHost {
     private fun destroyPlane(): Boolean {
         val p = plane ?: return true
         plane = null
-        window?.let { w ->
-            w.removeOnPaint(parentPainted)
-            SwingUtilities.invokeLater { w.videoHole = null }
-        }
+        commits?.close()
+        commits = null
         return p.destroy()
     }
 
@@ -156,52 +160,40 @@ internal class WaylandVideoHost(private val log: EngineLog) : VideoHost {
     override fun stats(): Map<String, Any?> = plane?.stats() ?: mapOf("error" to planeError)
 
     @Composable
-    override fun Content(modifier: Modifier) {
-        var firstFrame by remember { mutableStateOf(false) }
-        LaunchedEffect(Unit) {
-            while (plane?.firstFramePresented != true) delay(FIRST_FRAME_POLL_MS)
-            firstFrame = true
-        }
+    override fun Content(window: DirectCompositionWindowScope, modifier: Modifier) {
         DisposableEffect(Unit) {
-            onDispose {
-                plane?.setVisible(false)
-                window?.videoHole = null
-            }
+            onDispose { plane?.setVisible(false) }
         }
         Box(
             modifier
                 .onGloballyPositioned(::place)
-                .drawBehind { if (!firstFrame) drawRect(Color.Black) },
+                .drawBehind {
+                    if (showsFrame) drawRect(Color.Transparent, blendMode = BlendMode.Clear) else drawRect(Color.Black)
+                },
         )
     }
 
     /**
-     * The plane over the video's bounds, in the window's surface units (on the UI thread, before the window's commit),
-     * and the window's hole there, in AWT's units. The plane sizes its buffer itself ([VideoPlane.setRect]).
+     * The plane over the video's bounds, in the window's surface units (on the UI thread, before the window's commit).
+     * The plane sizes its buffer itself ([VideoPlane.setRect]).
      */
     private fun place(coordinates: LayoutCoordinates) {
         laidOut = coordinates
         val w = window ?: return
         val p = plane ?: return
-        val scale = w.graphicsConfiguration.defaultTransform.scaleX
-        val panel = SwingUtilities.convertPoint(w.compose, 0, 0, w)
-        val at = coordinates.positionInRoot()
         val size = coordinates.size
         if (size.width <= 0 || size.height <= 0) return
-        val x = floor(panel.x * scale + at.x).toInt()
-        val y = floor(panel.y * scale + at.y).toInt()
-        val surfaceScale = w.surfaceScale()
-        val r = planeRect(x = x, y = y, width = size.width, height = size.height, scale = surfaceScale)
-        p.setRect(r.x, r.y, r.width, r.height, surfaceScale)
+        val at = coordinates.positionInWindow()
+        // Compose lays out in the window's pixels, its surface's units times its (fractional) scale.
+        val scale = w.windowState.dpiScale.toDouble()
+        val r = planeRect(x = floor(at.x).toInt(), y = floor(at.y).toInt(), width = size.width, height = size.height, scale = scale)
+        p.setRect(r.x, r.y, r.width, r.height, scale)
         p.setVisible(true)
-        val hole = planeRect(x = x, y = y, width = size.width, height = size.height, scale = scale)
-        w.videoHole = Rectangle(hole.x, hole.y, hole.width, hole.height)
     }
 
     private companion object {
         const val TAG = "WaylandVideoHost"
         const val UNBIND_TIMEOUT_SECONDS = 10L
-        const val FIRST_FRAME_POLL_MS = 50L
 
         /** The video output's options: the plane's, whatever a mpv.conf says. */
         val PLANE_OUTPUT = setOf("vo", "gpu-context", "gpu-api")

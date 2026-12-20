@@ -1,23 +1,17 @@
 package dev.edde746.mpv.engine.jvm.video
 
-import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.graphics.Color
+import dev.composedcomp.DirectCompositionWindowScope
 import dev.edde746.mpv.engine.HardwareDecoder
 import dev.edde746.mpv.engine.jvm.MpvEngineOptions
-import dev.edde746.mpv.engine.jvm.WaylandSession
 import dev.edde746.mpv.engine.jvm.core.MpvCore
-import java.awt.Component
-import java.awt.Container
-import java.awt.Window
 
 /**
  * Where mpv's video goes on this OS. The engine drives it from its mpv thread; the UI side comes from
  * [Content] and [attach].
  *
- * Order: [attach] (UI, once the window shows) → `onReady` → [options] → mpv_initialize → [bind] → `onVideoReady` →
+ * Order: [attach] (UI thread) → `onReady` → [options] → mpv_initialize → [bind] → `onVideoReady` →
  * loadfile … [unbind] → [awaitUnbound] → mpv_terminate_destroy, which never runs while the host still uses the core.
  *
  * The hooks after [Content] let a host take part in the playback (an output that decides HDR itself, a host with its
@@ -25,10 +19,10 @@ import java.awt.Window
  */
 internal interface VideoHost {
     /**
-     * Hooks the host into [window] (UI thread). Returns false while the window's canvas does not exist yet, so the
-     * caller retries; after returning true it calls [onReady] (any thread) once [options] can be read. Idempotent.
+     * Hooks the host into [window] (its UI thread), then calls [onReady] (any thread) once [options] can be read.
+     * Idempotent.
      */
-    fun attach(window: Window, onReady: () -> Unit): Boolean
+    fun attach(window: DirectCompositionWindowScope, onReady: () -> Unit)
 
     /** mpv options the host needs before mpv_initialize (`vo`, `wid`, …). */
     fun options(): Map<String, String>
@@ -65,9 +59,9 @@ internal interface VideoHost {
      */
     fun close(): Boolean
 
-    /** The Compose element standing for the video: transparent where the video shows through it. */
+    /** The Compose element standing for the video in [window]: transparent where the video shows through it. */
     @Composable
-    fun Content(modifier: Modifier)
+    fun Content(window: DirectCompositionWindowScope, modifier: Modifier)
 
     /** mpv reports the source's `video-params` (its JSON; null while there is no video), on the mpv thread. */
     fun videoParams(json: String?) {}
@@ -94,59 +88,14 @@ internal interface VideoHost {
     fun stats(): Map<String, Any?> = emptyMap()
 
     companion object {
-        /**
-         * The host of this OS: Windows' child window, Linux's video plane in a Wayland session (AWT on JetBrains
-         * Runtime's WLToolkit); Linux without one gets a host whose every playback fails saying why
-         * ([UnsupportedVideoHost.X11_SESSION]).
-         */
+        /** The host of this OS: Windows' child window, Linux's video plane (Wayland). */
         fun forCurrentOs(options: MpvEngineOptions): VideoHost {
             val os = System.getProperty("os.name")
             return when {
                 os.startsWith("Windows") -> Win32VideoHost(options.windowClassName, options.log)
-                os.startsWith("Linux") ->
-                    if (WaylandSession.active) WaylandVideoHost(options.log) else UnsupportedVideoHost(UnsupportedVideoHost.X11_SESSION)
+                os.startsWith("Linux") -> WaylandVideoHost(options.log)
                 else -> error("No desktop video host for $os (macOS uses the native Swift player)")
             }
         }
     }
-}
-
-/** A system the engine shows no video on: the app runs, but every playback fails with [reason]. */
-internal class UnsupportedVideoHost(private val reason: String) : VideoHost {
-    override fun attach(window: Window, onReady: () -> Unit): Boolean {
-        onReady()
-        return true
-    }
-
-    override fun options(): Map<String, String> = linkedMapOf("vo" to "null")
-
-    override val hardwareDecoder = HardwareDecoder.LINUX
-
-    override fun bind(core: MpvCore, onVideoReady: (error: String?) -> Unit) = onVideoReady(reason)
-
-    override val carriesHdr = false
-
-    override fun unbind(core: MpvCore) = Unit
-
-    override fun awaitUnbound() = true
-
-    override fun close() = true
-
-    @Composable
-    override fun Content(modifier: Modifier) = Box(modifier.drawBehind { drawRect(Color.Black) })
-
-    companion object {
-        /** The message an X11 session's playback fails with. */
-        const val X11_SESSION = "Video needs a Wayland session. This looks like an X11 session; log in under Wayland, " +
-            "or run X11 applications through XWayland instead."
-    }
-}
-
-private fun Class<*>.isNamed(name: String) = generateSequence(this) { it.superclass }.any { it.name == name }
-
-/** First component in [root]'s tree whose class (or a superclass) is [className]. */
-internal fun findComponent(root: Component, className: String): Component? {
-    if (root.javaClass.isNamed(className)) return root
-    if (root is Container) for (child in root.components) findComponent(child, className)?.let { return it }
-    return null
 }

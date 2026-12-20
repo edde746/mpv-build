@@ -1,10 +1,14 @@
 package dev.edde746.mpv.engine.jvm
 
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import dev.composedcomp.DirectCompositionWindowScope
 import dev.edde746.mpv.engine.EngineError
 import dev.edde746.mpv.engine.HardwareDecoder
 import dev.edde746.mpv.engine.LoadRequest
 import dev.edde746.mpv.engine.PlaybackOptions
-import dev.edde746.mpv.engine.jvm.video.UnsupportedVideoHost
+import dev.edde746.mpv.engine.jvm.core.MpvCore
+import dev.edde746.mpv.engine.jvm.video.VideoHost
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
@@ -26,7 +30,7 @@ class MpvPlayerEngineLoadFailureTest {
     }
 
     private fun loadError(): EngineError {
-        val engine = MpvPlayerEngine(MpvEngineOptions.DEFAULT, UnsupportedVideoHost("no video in this test"))
+        val engine = MpvPlayerEngine(MpvEngineOptions.DEFAULT, NoVideoHost)
         try {
             val errors = LinkedBlockingQueue<EngineError>()
             engine.setListener { state -> state.error?.let(errors::add) }
@@ -37,5 +41,25 @@ class MpvPlayerEngineLoadFailureTest {
             engine.release()
             engine.awaitReleased(10.seconds)
         }
+    }
+
+    /** A host without video: mpv never starts here, as its library doesn't load. */
+    private object NoVideoHost : VideoHost {
+        override val hardwareDecoder = HardwareDecoder.LINUX
+
+        override fun attach(window: DirectCompositionWindowScope, onReady: () -> Unit) = onReady()
+
+        override fun options(): Map<String, String> = mapOf("vo" to "null")
+
+        override fun bind(core: MpvCore, onVideoReady: (error: String?) -> Unit) = onVideoReady("no video in this test")
+
+        override fun unbind(core: MpvCore) = Unit
+
+        override fun awaitUnbound() = true
+
+        override fun close() = true
+
+        @Composable
+        override fun Content(window: DirectCompositionWindowScope, modifier: Modifier) = Unit
     }
 }

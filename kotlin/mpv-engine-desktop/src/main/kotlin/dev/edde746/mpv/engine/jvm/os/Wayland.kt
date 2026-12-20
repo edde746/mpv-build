@@ -11,7 +11,7 @@ import java.lang.invoke.MethodType
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * libwayland-client through FFM: the requests the video plane, Compose's GPU layer and the window's decoration make,
+ * libwayland-client through FFM: the requests the video plane, the compositor's HDR probe and the portal export make,
  * and the events they read.
  *
  * Requests go through `wl_proxy_marshal_array_flags` (one downcall for every request, arguments as a `wl_argument`
@@ -34,6 +34,8 @@ internal object Wl {
     private val createWrapper = lib.fn("wl_proxy_create_wrapper", PTR, PTR)
     private val wrapperDestroy = lib.fn("wl_proxy_wrapper_destroy", null, PTR)
     private val setQueue = lib.fn("wl_proxy_set_queue", null, PTR, PTR)
+    private val connect = lib.fn("wl_display_connect", PTR, PTR)
+    private val disconnect = lib.fn("wl_display_disconnect", null, PTR)
     private val createQueue = lib.fn("wl_display_create_queue", PTR, PTR)
     private val destroyQueue = lib.fn("wl_event_queue_destroy", null, PTR)
     private val roundtripQueue = lib.fn("wl_display_roundtrip_queue", I32, PTR, PTR)
@@ -57,6 +59,13 @@ internal object Wl {
     fun interfaceName(iface: MemorySegment): String = iface.reinterpret(8).get(PTR, 0).utf8().orEmpty()
 
     // ---- queues ------------------------------------------------------------------------------------------------------
+
+    /** A connection of this process's own to the session's compositor (`WAYLAND_DISPLAY`); NULL without one. */
+    fun connect(): MemorySegment = connect.call(MemorySegment.NULL) as MemorySegment
+
+    fun disconnect(display: MemorySegment) {
+        disconnect.call(display)
+    }
 
     fun createQueue(display: MemorySegment): MemorySegment = createQueue.call(display) as MemorySegment
 
@@ -362,17 +371,6 @@ internal object Protocols {
             ),
         ),
         Def("wp_image_description_reference_v1", 1, listOf(Msg("destroy", ""))),
-        Def(
-            "org_kde_kwin_server_decoration_palette_manager", 1,
-            listOf(Msg("create", "no", listOf("org_kde_kwin_server_decoration_palette", "wl_surface"))),
-        ),
-        Def("org_kde_kwin_server_decoration_palette", 1, listOf(Msg("set_palette", "s"), Msg("release", ""))),
-        Def(
-            "org_kde_kwin_server_decoration_manager", 1,
-            listOf(Msg("create", "no", listOf("org_kde_kwin_server_decoration", "wl_surface"))),
-            listOf(Msg("default_mode", "u")),
-        ),
-        Def("org_kde_kwin_server_decoration", 1, listOf(Msg("release", ""), Msg("request_mode", "u")), listOf(Msg("mode", "u"))),
         Def("zxdg_exporter_v2", 1, listOf(Msg("destroy", ""), Msg("export_toplevel", "no", listOf("zxdg_exported_v2", "wl_surface")))),
         Def("zxdg_exported_v2", 1, listOf(Msg("destroy", "")), listOf(Msg("handle", "s"))),
     )

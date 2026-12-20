@@ -124,70 +124,61 @@ The app passes in what is its own:
 - **JDK 25 or later** (the FFM API). The JVM must let the library call native
   code: start it with `--enable-native-access=ALL-UNNAMED` (or the module's
   name on the module path). Without it, `MpvPlayerEngine(...)` and
-  `desktopAudioPlayer(...)` throw at construction, naming the flag. On Windows
-  the engine needs no `--add-exports`; on Linux see below.
-- **Compose Multiplatform 1.13.0 exactly** (Skiko 0.156.1). The video hosts
-  read Compose's Skiko canvas, whose internals change between releases, so the
-  module declares Compose `strictly`: a build that resolves another version
-  fails at dependency resolution instead of at playback. Its
-  `org.jetbrains.compose.runtime:runtime-desktop` and `runtime-saveable-desktop`
-  are jars without classes named like `androidx.compose.runtime`'s: a
-  distribution that lays every jar into one folder (`installDist`) excludes
-  them.
-- **Windows:** set the system property `compose.interop.blending=true` before
-  Compose starts: mpv renders into a child window under Compose's
-  DirectComposition layer, and Compose's transparent pixels show the video.
-- **Linux:** a Wayland session on JetBrains Runtime 25; see [Linux](#linux)
-  below.
+  `desktopAudioPlayer(...)` throw at construction, naming the flag.
+- **A compose-dcomp window.** The engine plays into a
+  [compose-dcomp](https://github.com/edde746/compose-dcomp) window
+  (`dev.edde746:compose-dcomp-host` 0.2.0, which the module depends on, with
+  the Compose Multiplatform it is built for, 1.13.0): no AWT. The app runs
+  its UI with `runDirectCompositionWindow` and follows compose-dcomp's own
+  requirements (its shims first on the runtime class path, its native library).
+  Its `org.jetbrains.compose.runtime:runtime-desktop` and
+  `runtime-saveable-desktop` are jars without classes named like
+  `androidx.compose.runtime`'s: a distribution that lays every jar into one
+  folder (`installDist`) excludes them.
+- **Windows** 10 or 11, and **Linux** in a Wayland session; see
+  [Video](#video) below. There is no X11 support: compose-dcomp needs Wayland.
 
-#### Linux
+#### Video
 
-The desktop engine shows video on Linux in a Wayland session only, natively:
-AWT runs on JetBrains Runtime's Wayland toolkit, the app's window is a
-`WaylandWindow`, and mpv renders through EGL into a Wayland subsurface below it
-(zero-copy VAAPI decoding; HDR described to the compositor through
-color-management-v1).
+`MpvVideoSurface(engine, window, modifier)` is the video of `engine` in
+`window`, the `DirectCompositionWindowScope` the app's content runs in. Place
+it under the player controls; it clears what Compose drew under it, so the
+video shows through it and under everything drawn after it. The engine starts
+mpv once it has been composed.
 
-- **Runtime:** JetBrains Runtime 25 with its Wayland toolkit (verified on
-  25.0.4.1, b623.69).
-- **JVM flags:** `--enable-native-access=ALL-UNNAMED`,
-  `--add-exports=java.desktop/sun.awt=ALL-UNNAMED` and
-  `--add-exports=java.desktop/sun.awt.wl=ALL-UNNAMED`. No
-  `-Dawt.toolkit.name` (the engine picks the toolkit), and never
-  `-Dsun.java2d.uiScale` (the window would shrink at fractional scales).
-- **Compose and Skiko:** exactly Compose Multiplatform 1.13.0 (the module
-  depends on it `strictly`) with its Skiko 0.156.1: the window draws through
-  Compose's experimental `RenderSettings.SwingGraphics` and a Skiko internal.
-- **Start:** call `WaylandSession.useNativeToolkit()` first thing in `main`,
-  before anything touches AWT. In a Wayland session it checks everything above
-  and throws an `IllegalStateException` naming each missing piece (the runtime
-  and its version, each flag, the Compose/Skiko pin); outside Linux, or without
-  `WAYLAND_DISPLAY`, it does nothing.
-- **Window:** while `WaylandSession.active`, the app's window is a
-  `WaylandWindow` (a `JFrame` holding a `ComposePanel`; `setContent { … }`),
-  the window `MpvVideoSurface(engine, window)` is given. Dispose it only once
-  the engine let go (`release()`, then `awaitReleased` answering `RELEASED`;
-  see Releasing), since the video plane lives under its surface. Its title bar
-  takes the app's theme with
-  `WaylandSession.useChrome(dark)` where KWin offers its decoration palette
-  (kmp-kit's `DesktopWindow.useChrome` covers Windows and X11).
-- **Portal dialogs:** `WaylandSession.portalParent(window)` is the window's
-  `parent_window` for an XDG desktop portal dialog (`wayland:<handle>`, through
+- **Windows:** mpv (`vo=gpu-next`, d3d11) renders into a disabled child window
+  of the compose-dcomp window, covering its client area, under the window's
+  DirectComposition visuals; all input goes to Compose. HDR passthrough as
+  mpv decides it (`target-colorspace-hint`).
+- **Linux:** mpv renders through EGL into a Wayland subsurface below the
+  window's surface, over the video element's bounds, on the window's own
+  connection (zero-copy VAAPI decoding; HDR described to the compositor through
+  color-management-v1). The element is black until mpv's first frame. The
+  window commits for the plane through `requestCommit()` and tells it of each
+  commit through `addOnFramePresentedListener`.
+- **Close the window only once the engine let go** (`release()`, then
+  `awaitReleased` answering `RELEASED`; see [Releasing](#releasing)): the
+  video lives on the window's HWND or `wl_surface`.
+- **Linux system:** a compositor with `wl_subcompositor` and `wp_viewporter`,
+  and EGL with an OpenGL ES 3 context (`libwayland-client.so.0`,
+  `libwayland-egl.so.1`, `libEGL.so.1`). HDR also needs `wp_color_manager_v1`
+  (parametric descriptions, the perceptual intent, BT.2020, PQ or HLG) and a
+  10-bit or fp16 EGL config. Without a hardware OpenGL renderer mpv draws in
+  software, at a high CPU cost.
+
+`WaylandSession` holds what the compositor offers besides a playback:
+
+- `WaylandSession.compositorDescribesHdr`: whether the compositor can show an
+  HDR video plane, asked once on a connection of its own (no window needed);
+  false off Linux.
+- `WaylandSession.portalParent(window)`: the window's `parent_window` for an
+  XDG desktop portal dialog (`wayland:<handle>`, through
   xdg-foreign-unstable-v2), so a file chooser opens attached and modal to it;
-  pass it as kmp-kit's `FileDialogs(portalParent = …)` (kit's
-  `DesktopWindow.portalParent` covers X11). Null while the window isn't
-  showing, where the compositor has no `zxdg_exporter_v2`, or when the AWT
-  event thread or the compositor doesn't answer within a second (the dialog
-  then opens unattached). Any thread: the window is exported on the AWT event
-  thread; the export ends as the window hides or is disposed.
-- **System:** a compositor with `wl_subcompositor` and `wp_viewporter`, and EGL
-  with an OpenGL ES 3 context (`libwayland-client.so.0`,
-  `libwayland-egl.so.1`, `libEGL.so.1`). HDR also needs
-  `wp_color_manager_v1` (parametric descriptions, the perceptual intent,
-  BT.2020, PQ or HLG) and a 10-bit or fp16 EGL config. Without a hardware
-  OpenGL renderer, Compose and mpv draw in software, at a high CPU cost.
-- **X11 only:** in an X11 session the app runs (in a `ComposeWindow`) but shows
-  no video: every playback fails with "Video needs a Wayland session…".
+  pass it as kmp-kit's `FileDialogs(portalParent = …)`. The window is exported
+  at the first call and stays so while it lasts. Null off Linux, once the
+  window has closed, where the compositor has no `zxdg_exporter_v2`, or when it
+  doesn't answer within a second (the dialog then opens unattached). Any
+  thread, while the window runs.
 
 #### libmpv
 
@@ -248,17 +239,15 @@ changes.
 release ended (`ReleaseOutcome`):
 
 - `RELEASED`: mpv's core is destroyed and the video output let go of the
-  window. Dispose the window now.
+  window. The window may close now.
 - `ABANDONED`: a native call (a video driver's, typically) never returned, so
   the video output, and maybe mpv's core, are left alive on the window. The
   window's native side must outlive them for the rest of the process; log it.
-  - Linux (Wayland): keep the window displayable and showing. Never
-    `dispose()` it, nor `hide()` / `setVisible(false)`, nor remove its peer:
-    each destroys the `wl_surface` the video plane is attached to. Cover the
-    video with the app's own UI, or minimize the window
-    (`extendedState = Frame.ICONIFIED` keeps the surface; only the user can
-    restore it), or end the process.
-  - Windows: never `dispose()` it. Hiding it is fine, or end the process.
+  Never close the window (`DirectCompositionWindowState.close()`): its
+  teardown destroys the HWND or `wl_surface` the video output is attached to.
+  Cover the video with the app's own UI, or minimize the window
+  (`placementMode = WindowPlacementMode.Minimized`; on Wayland only the user
+  can restore it), or end the process.
 - `PENDING`: not finished within `timeout` (mpv's own teardown can wait on the
   network). Wait again, or treat the window as for `ABANDONED`.
 
@@ -347,7 +336,8 @@ builds a JVM app (`installDist`, `run`), an Android app (an APK at compileSdk
 programs and a macOS framework exporting `mpv-engine-core`, which
 `consumer-check/apple/swift/` is type-checked against (the API as Swift code
 calls it), all against the staged publication, with only Maven Central and
-Google besides, and fails when two modules' Gradle metadata name a file alike
+Google besides (and compose-dcomp from `https://maven.edde746.dev/`, which the
+desktop engine depends on), and fails when two modules' Gradle metadata name a file alike
 (two jars of one name in an app's `lib/`).
 
 ### What CI covers

@@ -25,13 +25,10 @@ kotlin {
 
 dependencies {
     api(project(":mpv-engine-core"))
-    // The video hosts reach into Compose's Skiko layer (its canvas's native handle on Windows; on Linux Skiko's
-    // SkiaSwingLayer render delegate and Compose's Swing rendering settings), whose internals change between releases:
-    // the engine works with this Compose Multiplatform and no other.
-    api(libs.compose.foundation) {
-        version { strictly(libs.versions.compose.multiplatform.get()) }
-    }
-    implementation(libs.kotlinx.coroutines.swing)
+    // The video goes under a compose-dcomp window: its HWND on Windows, its wl_surface on Linux. compose-dcomp brings
+    // the Compose Multiplatform it is built for.
+    api(libs.compose.dcomp.host)
+    api(libs.compose.foundation)
     testImplementation(kotlin("test-junit"))
 }
 
@@ -65,3 +62,4 @@ tasks.register<Test>("libmpvTest") {
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
     }
 }
+

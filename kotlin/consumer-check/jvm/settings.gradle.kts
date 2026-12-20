@@ -1,4 +1,5 @@
-// A desktop app on the published desktop engine (run.sh): dev.edde746 from the staged repository only.
+// A desktop app on the published desktop engine (run.sh): dev.edde746 from the staged repository only, but the window
+// host the engine depends on (compose-dcomp), which comes from dev.edde746's Maven repository.
 pluginManagement {
     repositories {
         mavenCentral()
@@ -14,7 +15,14 @@ dependencyResolutionManagement {
     repositories {
         exclusiveContent {
             forRepository { maven { url = uri(providers.gradleProperty("stagingRepo").get()) } }
-            filter { includeGroup("dev.edde746") }
+            filter { includeModuleByRegex("""dev\.edde746""", "(?!compose-dcomp-).*") }
+        }
+        exclusiveContent {
+            forRepository { maven("https://maven.edde746.dev/") }
+            filter {
+                includeModule("dev.edde746", "compose-dcomp-host")
+                includeModule("dev.edde746", "compose-dcomp-shims")
+            }
         }
         mavenCentral()
         google()
