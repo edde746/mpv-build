@@ -2,6 +2,7 @@ package dev.edde746.mpv.engine.jvm
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import dev.composedcomp.DirectCompositionWindowScope
 import dev.edde746.mpv.engine.AudioChannels
 import dev.edde746.mpv.engine.Downmix
 import dev.edde746.mpv.engine.EngineError
@@ -19,7 +20,6 @@ import dev.edde746.mpv.engine.jvm.video.VideoHost
 import com.sun.net.httpserver.HttpServer
 import com.sun.net.httpserver.HttpsConfigurator
 import com.sun.net.httpserver.HttpsServer
-import java.awt.Window
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.nio.file.Path
@@ -812,10 +812,7 @@ class MpvPlayerEngineTest {
         override val hardwareDecoder = HardwareDecoder.LINUX
         @Volatile var onVideoReady: ((String?) -> Unit)? = null
 
-        override fun attach(window: Window, onReady: () -> Unit): Boolean {
-            onReady()
-            return true
-        }
+        override fun attach(window: DirectCompositionWindowScope, onReady: () -> Unit) = onReady()
 
         override fun options(): Map<String, String> {
             failure?.let(::error)
@@ -834,7 +831,7 @@ class MpvPlayerEngineTest {
         override fun close() = true
 
         @Composable
-        override fun Content(modifier: Modifier) = Unit
+        override fun Content(window: DirectCompositionWindowScope, modifier: Modifier) = Unit
     }
 
     private companion object {

@@ -6,12 +6,10 @@ import java.lang.foreign.MemorySegment
 import java.lang.foreign.SymbolLookup
 import java.lang.foreign.ValueLayout
 import java.lang.invoke.MethodHandle
-import java.lang.invoke.MethodHandles
-import java.lang.invoke.MethodType
 
 /**
- * The EGL, wayland-egl and GLES calls the Wayland video plane and Compose's GPU layer make. Every GL call runs on the
- * thread whose context is current.
+ * The EGL, wayland-egl and GLES calls the Wayland video plane makes. Every GL call runs on the thread whose context is
+ * current.
  */
 internal object Egl {
     const val PLATFORM_WAYLAND = 0x31D8
@@ -20,7 +18,6 @@ internal object Egl {
     const val GREEN_SIZE = 0x3023
     const val BLUE_SIZE = 0x3022
     const val ALPHA_SIZE = 0x3021
-    const val STENCIL_SIZE = 0x3026
     const val SURFACE_TYPE = 0x3033
     const val WINDOW_BIT = 0x0004
     const val RENDERABLE_TYPE = 0x3040
@@ -64,22 +61,6 @@ internal object Egl {
 
     /** `eglGetProcAddress`, for mpv's GL loader (any thread). */
     fun procAddress(name: MemorySegment): MemorySegment = getProcAddress.call(name) as MemorySegment
-
-    /** [procAddress] as Skia's `GrGLGetProc` (`void* (*)(void* ctx, const char* name)`), for its OpenGL interface. */
-    val skiaGetProc: MemorySegment by lazy {
-        linker.upcallStub(
-            MethodHandles.lookup().findStatic(
-                Egl::class.java, "skiaProc",
-                MethodType.methodType(MemorySegment::class.java, MemorySegment::class.java, MemorySegment::class.java),
-            ),
-            FunctionDescriptor.of(PTR, PTR, PTR),
-            Arena.global(),
-        )
-    }
-
-    @JvmStatic
-    @Suppress("unused") // the upcall's target
-    private fun skiaProc(ctx: MemorySegment, name: MemorySegment): MemorySegment = upcall(MemorySegment.NULL) { procAddress(name) }
 
     fun error(): Int = getError.call() as Int
 

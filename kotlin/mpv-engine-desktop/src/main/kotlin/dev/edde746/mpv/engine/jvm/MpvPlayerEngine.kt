@@ -1,5 +1,6 @@
 package dev.edde746.mpv.engine.jvm
 
+import dev.composedcomp.DirectCompositionWindowScope
 import dev.edde746.mpv.engine.AudioChannels
 import dev.edde746.mpv.engine.AudioState
 import dev.edde746.mpv.engine.AudioStateReconciler
@@ -38,7 +39,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import java.awt.Window
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
 import java.nio.file.Files
@@ -104,7 +104,7 @@ public class MpvPlayerEngine internal constructor(
     private var core: MpvCore? = null
     private var stopped = false
     private var videoReady = false
-    /** Why mpv or its video output can't work (no core, no canvas, a host that failed): each [load] fails with it. */
+    /** Why mpv or its video output can't work (no core, a video host that failed): each [load] fails with it. */
     private var videoFailure: EngineError? = null
     /** A load waiting for the video output ([onVideoReady]). */
     private var pendingLoad: Load? = null
@@ -194,20 +194,14 @@ public class MpvPlayerEngine internal constructor(
 
     private val thread = Thread(::run, "mpv").apply { isDaemon = true; start() }
 
-    /** Called by [MpvVideoSurface] on the UI thread until it returns true (the window's canvas exists). */
-    internal fun attach(window: Window): Boolean = host.attach(window) { post(block = ::onHostReady) }
+    /** Called by [MpvVideoSurface] on the window's UI thread. */
+    internal fun attach(window: DirectCompositionWindowScope) {
+        host.attach(window) { post(block = ::onHostReady) }
+    }
 
     /** Starts mpv for a [host] that needs no window (the libmpv tests' `vo=null`); [attach] does it for the UI. */
     internal fun startWithoutWindow() {
         post(block = ::onHostReady)
-    }
-
-    /**
-     * [MpvVideoSurface] found no canvas for the video in its window within [waited] (Skiko's components changed): the
-     * playback fails with that error instead of waiting forever.
-     */
-    internal fun attachTimedOut(waited: Duration) {
-        post { if (core == null) failVideo("video host: the window's canvas wasn't found within $waited") }
     }
 
     override fun load(request: LoadRequest): Long {

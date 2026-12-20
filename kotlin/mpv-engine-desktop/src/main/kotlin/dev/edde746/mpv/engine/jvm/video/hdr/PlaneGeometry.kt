@@ -45,8 +45,9 @@ internal fun planeRect(
 /**
  * The pixels per surface unit of the plane's buffer: the output's own scale [outputScale] (the compositor's preferred
  * scale for the plane, fractional ones included: 1.15 at 115 %) where it is under the window's [surfaceScale] (the
- * toolkit's whole scale, 2 there, at which mpv would render three times the pixels the output shows); [surfaceScale]
- * without one. Never above [surfaceScale], which is all the window's own content has, nor below 1.
+ * scale the window draws at, which may be a whole one, 2 there, at which mpv would render three times the pixels the
+ * output shows); [surfaceScale] without one. Never above [surfaceScale], which is all the window's own content has, nor
+ * below 1.
  */
 internal fun bufferScale(surfaceScale: Double, outputScale: Double?): Double {
     val surface = usable(surfaceScale)

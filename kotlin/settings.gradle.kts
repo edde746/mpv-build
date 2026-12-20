@@ -43,6 +43,14 @@ dependencyResolutionManagement {
             }
             filter { includeModule("dev.edde746", "mpv-android") }
         }
+        // The desktop engine's window host (compose-dcomp) from dev.edde746's Maven repository.
+        exclusiveContent {
+            forRepository { maven("https://maven.edde746.dev/") }
+            filter {
+                includeModule("dev.edde746", "compose-dcomp-host")
+                includeModule("dev.edde746", "compose-dcomp-shims")
+            }
+        }
     }
 }
 

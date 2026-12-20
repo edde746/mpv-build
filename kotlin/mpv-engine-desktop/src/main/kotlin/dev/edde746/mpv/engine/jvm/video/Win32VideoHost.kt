@@ -2,29 +2,31 @@ package dev.edde746.mpv.engine.jvm.video
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Color
+import dev.composedcomp.DirectCompositionWindowScope
+import dev.composedcomp.UnsafeNativeHandleApi
 import dev.edde746.mpv.engine.EngineLog
 import dev.edde746.mpv.engine.HardwareDecoder
 import dev.edde746.mpv.engine.jvm.core.MpvCore
 import dev.edde746.mpv.engine.jvm.os.Dxgi
 import dev.edde746.mpv.engine.jvm.os.Win32
-import java.awt.Component
-import java.awt.Window
-import java.awt.event.ComponentAdapter
-import java.awt.event.ComponentEvent
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 /**
- * Windows: mpv (`vo=gpu-next`, d3d11) renders into a disabled child of the Skiko canvas HWND, and Compose draws
- * above it through Skiko's DirectComposition swapchain (`compose.interop.blending=true`, set by the app before Compose
- * starts), so transparent Compose pixels show the video. The child's own window class paints it black until mpv's first
- * frame (a system control such as `STATIC` paints the system's light grey). `WS_DISABLED` sends all mouse input over the
- * video to the canvas (Compose); mpv never sees input.
+ * Windows: mpv (`vo=gpu-next`, d3d11) renders into a disabled child of the compose-dcomp window, whose DirectComposition
+ * visuals (Compose, with alpha) sit above every child window, so transparent Compose pixels show the video. The child's
+ * own window class paints it black until mpv's first frame (a system control such as `STATIC` paints the system's light
+ * grey). `WS_DISABLED` sends all mouse input over the video to the window (Compose); mpv never sees input.
  *
- * The child lives on its own thread with its own message pump: AWT never pumps windows it did not create, and
- * DestroyWindow must run on the creating thread. It is sized from the canvas client rect rather than Compose bounds,
- * which come out 1 px short at 150 % scaling.
+ * The child lives on its own thread with its own message pump, so mpv's window messages never wait on the UI thread,
+ * and DestroyWindow must run on the creating thread. It fills the window's client area, refitted as the window's size
+ * changes.
  *
  * While a host's child window exists the process is exempt from Windows power throttling (EcoQoS and ignored timer
  * resolution). Without that, a window behind others with nothing audible (muted, or no audio device) played 4K60 HDR10
@@ -35,30 +37,22 @@ import java.util.concurrent.TimeUnit
  */
 internal class Win32VideoHost(private val windowClass: String, private val log: EngineLog) : VideoHost {
     @Volatile private var hwnd = 0L
-    @Volatile private var canvasHwnd = 0L
+    @Volatile private var parentHwnd = 0L
     @Volatile private var pumpThreadId = 0
     private var pump: Thread? = null
     /** Completes on the pump thread once its child exists (0 if creation failed); its message queue exists by then. */
     private var created: CompletableFuture<Long>? = null
-    private var canvas: Component? = null
     /** Guarded by [Companion]: this host counts in [exemptHosts]; [destroyed] once its child is gone or going. */
     private var exempting = false
     private var destroyed = false
-    /** The pump thread didn't end ([destroyChild]): its child window is left over the canvas for good. Mpv's thread. */
+    /** The pump thread didn't end ([destroyChild]): its child window is left in the window for good. Mpv's thread. */
     private var childLeft = false
-    private val fitOnResize = object : ComponentAdapter() {
-        override fun componentResized(e: ComponentEvent) = fit()
-    }
 
-    override fun attach(window: Window, onReady: () -> Unit): Boolean {
-        if (canvas != null) return true
-        // Skiko's HardwareLayer is the heavyweight canvas (the HWND DirectComposition presents to); it is
-        // Kotlin-internal, so its public getContentHandle() is called reflectively.
-        val layer = findComponent(window, "org.jetbrains.skiko.HardwareLayer") ?: return false
-        val parent = layer.javaClass.getMethod("getContentHandle").invoke(layer) as Long
-        if (parent == 0L) return false
-        canvas = layer
-        canvasHwnd = parent
+    @OptIn(UnsafeNativeHandleApi::class)
+    override fun attach(window: DirectCompositionWindowScope, onReady: () -> Unit) {
+        if (parentHwnd != 0L) return
+        val parent = window.hwnd
+        parentHwnd = parent
         val created = CompletableFuture<Long>().also { this.created = it }
         pump = Thread({
             val child = try {
@@ -89,8 +83,6 @@ internal class Win32VideoHost(private val windowClass: String, private val log: 
             holdExemption()
             onReady()
         }
-        layer.addComponentListener(fitOnResize)
-        return true
     }
 
     override val hardwareDecoder = HardwareDecoder.WINDOWS
@@ -147,7 +139,6 @@ internal class Win32VideoHost(private val windowClass: String, private val log: 
 
     /** True once the child window and its pump thread are gone; false when the thread didn't end, now or before. */
     private fun destroyChild(): Boolean {
-        canvas?.removeComponentListener(fitOnResize)
         synchronized(Companion) { destroyed = true }
         val thread = pump ?: return !childLeft
         // A close right after attach can come before the pump thread has its child, or before [hwnd] is set from it:
@@ -157,7 +148,7 @@ internal class Win32VideoHost(private val windowClass: String, private val log: 
         else if (child != 0L && !Win32.postThreadMessage(pumpThreadId, DESTROY)) log.e(TAG) { "could not post DESTROY to the video host thread" }
         thread.join(3000)
         childLeft = thread.isAlive
-        if (childLeft) log.e(TAG) { "video host thread didn't end within 3 s: its child window is left over the canvas" }
+        if (childLeft) log.e(TAG) { "video host thread didn't end within 3 s: its child window is left in the window" }
         created = null
         hwnd = 0L
         pump = null
@@ -186,15 +177,19 @@ internal class Win32VideoHost(private val windowClass: String, private val log: 
     private fun fit() {
         val child = hwnd
         if (child == 0L) return
-        val client = Win32.clientRect(canvasHwnd)
+        val client = Win32.clientRect(parentHwnd)
         Win32.setPos(
             child, 0, 0, client.width.coerceAtLeast(1), client.height.coerceAtLeast(1),
             Win32.SWP_NOZORDER or Win32.SWP_NOACTIVATE or Win32.SWP_ASYNCWINDOWPOS,
         )
     }
 
+    /** Clears what Compose drew under it, so the child window shows through; refits the child as the window resizes. */
     @Composable
-    override fun Content(modifier: Modifier) = Box(modifier)
+    override fun Content(window: DirectCompositionWindowScope, modifier: Modifier) {
+        LaunchedEffect(window) { snapshotFlow { window.windowState.sizePx }.collect { fit() } }
+        Box(modifier.drawBehind { drawRect(Color.Transparent, blendMode = BlendMode.Clear) })
+    }
 
     private companion object {
         const val TAG = "Win32VideoHost"
