@@ -382,8 +382,10 @@ yet (`kotlin/published.sh`):
    (`.github/workflows/libraries.yml`) passed on its push to `main`; then it
    checks the pinned Android libraries against the commit
    (`scripts/keys.py verify --platform-group android`) and the published
-   `mpv-android` and `mpv-subtitle-fonts` of their versions, if any, against
-   the pinned AAR's sha256 and the module's fonts (`kotlin/published.sh`), then
+   `mpv-android` and `mpv-subtitle-fonts` of their versions, if any: each must
+   be complete (listed in its `maven-metadata.xml`, every artifact with its
+   checksums and signature) and hold the pinned AAR's sha256 or the module's
+   fonts (`kotlin/published.sh`); then
    it builds and tests, stages the publication and runs the consumer check.
 2. `publish` runs in the `release` environment once a maintainer approves it:
    `./gradlew publishAllPublicationsToPagesRepository` signs every module and

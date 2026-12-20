@@ -46,8 +46,10 @@ entries="$(unzip -Z1 "$apk")"
 for abi in arm64-v8a armeabi-v7a x86 x86_64; do
   grep -qx "lib/$abi/libmpv.so" <<< "$entries" || { echo "$apk has no lib/$abi/libmpv.so" >&2; exit 1; }
 done
-grep -q '^assets/mpv-engine/subtitle-fonts/.*\.ttf$' <<< "$entries" ||
-  { echo "$apk has no subtitle fonts in assets/mpv-engine/subtitle-fonts/" >&2; exit 1; }
+for font in go-noto-current-regular.ttf go-noto-kurrent-hangul.ttf OFL.txt; do
+  grep -qx "assets/mpv-engine/subtitle-fonts/$font" <<< "$entries" ||
+    { echo "$apk has no assets/mpv-engine/subtitle-fonts/$font" >&2; exit 1; }
+done
 if [[ "$(uname -s)" == Darwin ]]; then
   "$kotlin/gradlew" -p "$here/apple" "${args[@]}" linkDebugExecutableMacosArm64 linkDebugExecutableMacosX64 \
     linkDebugExecutableIosSimulatorArm64 linkDebugFrameworkMacosArm64
