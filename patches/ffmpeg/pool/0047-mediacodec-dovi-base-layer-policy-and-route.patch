@@ -5,8 +5,9 @@ ff_dovi_get_conf() and ff_dovi_base_layer_fallback() helpers:
 
 - Always run dolby_vision_override() for HEVC so `dolby_vision=0` strips
   profile 7 EL/RPU NALs regardless of `dv_p7_mode` (previously skipped when
-  `dv_p7_mode` was not `strip`), and also strips profile 7 when no DV decoder
-  is available on the device while preserving profile 8's base layer intact.
+  `dv_p7_mode` was not `strip`), and also enforces the shared stripping
+  policy whenever no DV decoder is selected while preserving single-layer
+  profile 8's base layer intact.
 - Retry once as plain "video/hevc" inside mediacodec_decode_init() when
   opening a "video/dolby-vision" decoder fails on a stream with a compatible
   base layer (profile 7 or 8, never profile 5), mirroring VideoToolbox's
@@ -84,7 +85,7 @@ index efee9d7..e6ecb3b 100644
 +
  #endif /* AVCODEC_MEDIACODEC_H */
 diff --git a/libavcodec/mediacodecdec.c b/libavcodec/mediacodecdec.c
-index 3aa61a9..01f1e6e 100644
+index 3aa61a9..f5ede17 100644
 --- a/libavcodec/mediacodecdec.c
 +++ b/libavcodec/mediacodecdec.c
 @@ -70,6 +70,9 @@ typedef struct MediaCodecH264DecContext {
@@ -97,7 +98,7 @@ index 3aa61a9..01f1e6e 100644
      // Native DV decoders on MediaTek-class chipsets wedge when they also
      // receive HDR10+ SEI (xbmc#24584, androidx/media#3085).
      int dv_strip_hdr10plus;
-@@ -432,15 +435,17 @@ static void dolby_vision_override(AVCodecContext *avctx, FFAMediaFormat *format,
+@@ -432,44 +435,41 @@ static void dolby_vision_override(AVCodecContext *avctx, FFAMediaFormat *format,
  {
      static const char dv_mime[] = "video/dolby-vision";
      MediaCodecH264DecContext *s = avctx->priv_data;
@@ -119,9 +120,10 @@ index 3aa61a9..01f1e6e 100644
 +    fallback = ff_dovi_base_layer_fallback(cfg);
 +
      if (!cfg->rpu_present_flag)
-         return;
+-        return;
++        goto base_layer;
      level = cfg->dv_level > 0 ? 1 << (cfg->dv_level - 1) : 0;
-@@ -448,28 +453,23 @@ static void dolby_vision_override(AVCodecContext *avctx, FFAMediaFormat *format,
+ 
      /* MediaCodecInfo.CodecProfileLevel: DolbyVisionProfile* == 1 << dv_profile,
       * DolbyVisionLevel* == 1 << (dv_level - 1). */
      if (!cfg->el_present_flag) {

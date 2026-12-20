@@ -1,17 +1,16 @@
-Subject: [PATCH] vd_lavc: fall back MediaCodec Dolby Vision to plain HEVC base layer
+Subject: [PATCH] vd_lavc: fall back MediaCodec Dolby Vision to plain HEVC while probing
 
 When an Android MediaCodec Dolby Vision decoder (profile 7 or 8, never
-profile 5) hits asynchronous/runtime decode errors (e.g. MediaTek Codec2
-ERROR_INSUFFICIENT_RESOURCE / error_1100 after start()) or stalls silently,
-retry the same MediaCodec hwdec method once with per-AVCodecContext
+profile 5) hits asynchronous decode errors (e.g. MediaTek Codec2
+ERROR_INSUFFICIENT_RESOURCE / error_1100 right after start()) or stalls
+silently during initial probing (before the first decoded frame), retry
+the same MediaCodec hwdec method once with per-AVCodecContext
 `dolby_vision=0` before advancing to mediacodec-copy or software decoding:
 
-- Unified recovery invariant (fallback_with_replay): every fallback either
-  preserves and replays the complete packet sequence (sent_packets plus any
-  unsent requeue_packets tail from a previous fallback) without resetting
-  the decoder, or requests an exact refresh seek to a valid keyframe when
-  complete replay is unavailable (mid-stream fallback, sent_packets
-  overflow, or software_fallback > 32).
+- Scoped strictly to pre-first-frame probing (hw_probing == true), using
+  vd_lavc's existing sent_packets/requeue_packets replay machinery and
+  preserving any unsent requeue_packets tail on cascaded probing failures.
+  Leaves unrelated codecs and mid-stream fallback behavior untouched.
 - Never mutates session-wide vd-lavc-o, so track switches (e.g. to profile 5)
   and subsequent files stay unaffected.
 - Relies on FFmpeg's shared Dolby Vision base-layer policy via
@@ -20,28 +19,17 @@ retry the same MediaCodec hwdec method once with per-AVCodecContext
   FFmpeg's mediacodec_decode_init()).
 - Exposes read-only `hwdec-dv-route` ("dv-decoder", "dv-decoder-p81",
   "base-layer", or "none" once settled on a non-DV/software decoder,
-  matching hwdec-current's "no" convention so DV -> non-DV track switches
-  always emit a change), notified on MPV_EVENT_VIDEO_RECONFIG.
-- Exposes `hwdec-dv-fallback` command (VDCTRL_FALLBACK_DV_BASE_LAYER) so
-  the embedder's silent-stall watchdog can trigger the same per-decoder
-  base-layer retry before falling back to software decoding; skips
-  mp_output_chain_reset_harder() when packet replay is installed (since
-  track->dec is a child filter of vo_chain->filter) and returns
-  CONTROL_FALSE if the retry fell through to mediacodec-copy or software.
+  matching hwdec-current's "no" convention) on MPV_EVENT_VIDEO_RECONFIG.
+- Exposes `hwdec-dv-fallback` command (VDCTRL_FALLBACK_DV_BASE_LAYER) for
+  probing silent-stall recovery without resetting the output chain or
+  mutating vd-lavc-o, returning CONTROL_FALSE if the retry fell through to
+  mediacodec-copy or software.
 
 diff --git a/filters/f_decoder_wrapper.c b/filters/f_decoder_wrapper.c
-index f4817c2..87fb94b 100644
+index f4817c2..3387d91 100644
 --- a/filters/f_decoder_wrapper.c
 +++ b/filters/f_decoder_wrapper.c
-@@ -19,6 +19,7 @@
- #include <stdio.h>
- #include <stdlib.h>
- #include <stdbool.h>
-+#include <stdatomic.h>
- #include <math.h>
- #include <assert.h>
- 
-@@ -241,12 +242,18 @@ struct priv {
+@@ -241,6 +241,7 @@ struct priv {
  
      // --- Protected by cache_lock.
      char *cur_hwdec;
@@ -49,18 +37,7 @@ index f4817c2..87fb94b 100644
      bool try_spdif;
      bool attached_picture;
      bool pts_reset;
-     int attempt_framedrops; // try dropping this many frames
-     int dropped_frames; // total frames dropped: exact from a decoder that
-                         // counts its own, else probably
-+
-+    // Decoder-thread last seen DV route, and cross-thread change/seek flags.
-+    const char *last_dv_route;
-+    atomic_bool dv_route_changed;
-+    atomic_bool need_refresh_seek;
- };
- 
- static int decoder_list_help(struct mp_log *log, const m_option_t *opt,
-@@ -279,8 +286,11 @@ static int update_cached_values(struct priv *p)
+@@ -279,8 +280,11 @@ static int update_cached_values(struct priv *p)
      mp_mutex_lock(&p->cache_lock);
  
      p->cur_hwdec = NULL;
@@ -73,15 +50,7 @@ index f4817c2..87fb94b 100644
  
      mp_mutex_unlock(&p->cache_lock);
      return res;
-@@ -350,6 +360,7 @@ static void decf_reset(struct mp_filter *f)
-     mp_mutex_unlock(&p->cache_lock);
- 
-     p->coverart_returned = 0;
-+    atomic_store_explicit(&p->need_refresh_seek, false, memory_order_relaxed);
- 
-     for (int n = 0; n < p->num_reverse_queue; n++)
-         mp_frame_unref(&p->reverse_queue[n]);
-@@ -371,6 +382,12 @@ int mp_decoder_wrapper_control(struct mp_decoder_wrapper *d,
+@@ -371,6 +375,12 @@ int mp_decoder_wrapper_control(struct mp_decoder_wrapper *d,
          mp_mutex_lock(&p->cache_lock);
          *(char **)arg = p->cur_hwdec;
          mp_mutex_unlock(&p->cache_lock);
@@ -94,111 +63,22 @@ index f4817c2..87fb94b 100644
      } else {
          if (p->decoder && p->decoder->control)
              res = p->decoder->control(p->decoder->f, cmd, arg);
-@@ -380,6 +397,31 @@ int mp_decoder_wrapper_control(struct mp_decoder_wrapper *d,
-     return res;
- }
- 
-+bool mp_decoder_wrapper_take_dv_route_changed(struct mp_decoder_wrapper *d)
-+{
-+    struct priv *p = d->f->priv;
-+    if (!atomic_load_explicit(&p->dv_route_changed, memory_order_relaxed))
-+        return false;
-+    return atomic_exchange_explicit(&p->dv_route_changed, false,
-+                                    memory_order_acq_rel);
-+}
-+
-+bool mp_decoder_wrapper_take_refresh_seek(struct mp_decoder_wrapper *d)
-+{
-+    struct priv *p = d->f->priv;
-+    if (!atomic_load_explicit(&p->need_refresh_seek, memory_order_relaxed))
-+        return false;
-+    return atomic_exchange_explicit(&p->need_refresh_seek, false,
-+                                    memory_order_acq_rel);
-+}
-+
-+static void on_decoder_refresh_seek(void *opaque)
-+{
-+    struct priv *p = opaque;
-+    atomic_store_explicit(&p->need_refresh_seek, true, memory_order_release);
-+    mp_filter_wakeup(p->public.f);
-+}
-+
- static void decf_destroy(struct mp_filter *f)
- {
-     struct priv *p = f->priv;
-@@ -471,6 +513,8 @@ static bool reinit_decoder(struct priv *p)
- 
-         p->decoder = driver->create(p->decf, p->codec, sel->decoder);
-         if (p->decoder) {
-+            p->decoder->request_refresh_seek = on_decoder_refresh_seek;
-+            p->decoder->request_refresh_seek_ctx = p;
-             p->codec->decoder = talloc_strdup(p, sel->decoder);
-             p->codec->decoder_desc = talloc_strdup(p, sel->desc && sel->desc[0] ? sel->desc : NULL);
-             MP_VERBOSE(p, "Selected decoder: %s", sel->decoder);
-@@ -737,6 +781,21 @@ static bool process_decoded_frame(struct priv *p, struct mp_frame *frame)
-     if (frame->type == MP_FRAME_VIDEO) {
-         struct mp_image *mpi = frame->data;
- 
-+        if (p->decoder && p->decoder->control) {
-+            const char *dv_route = NULL;
-+            if (p->decoder->control(p->decoder->f, VDCTRL_GET_DV_ROUTE,
-+                                    &dv_route) != CONTROL_TRUE)
-+                dv_route = NULL;
-+            bool same = (dv_route == p->last_dv_route) ||
-+                        (dv_route && p->last_dv_route &&
-+                         strcmp(dv_route, p->last_dv_route) == 0);
-+            if (!same) {
-+                p->last_dv_route = dv_route;
-+                atomic_store_explicit(&p->dv_route_changed, true,
-+                                      memory_order_release);
-+            }
-+        }
-+
-         crazy_video_pts_stuff(p, mpi);
- 
-         struct demux_packet *ccpkt = new_demux_packet_from_buf(p->public.f->packet_pool,
 diff --git a/filters/f_decoder_wrapper.h b/filters/f_decoder_wrapper.h
-index 216dc52..42e83f4 100644
+index 216dc52..d4293da 100644
 --- a/filters/f_decoder_wrapper.h
 +++ b/filters/f_decoder_wrapper.h
 @@ -79,7 +79,9 @@ struct vd_framedrop_stats {
  
  enum dec_ctrl {
      VDCTRL_FORCE_HWDEC_FALLBACK, // force software decoding fallback
-+    VDCTRL_FALLBACK_DV_BASE_LAYER, // retry MediaCodec on plain HEVC base layer
++    VDCTRL_FALLBACK_DV_BASE_LAYER, // retry MediaCodec on plain HEVC base layer while probing
      VDCTRL_GET_HWDEC,
 +    VDCTRL_GET_DV_ROUTE,
      VDCTRL_REINIT,
      VDCTRL_GET_BFRAMES,
      // framedrop mode: 0=none, 1=standard, 2=hrseek
-@@ -102,12 +104,25 @@ void mp_decoder_wrapper_get_video_dec_params(struct mp_decoder_wrapper *d,
- 
- bool mp_decoder_wrapper_reinit(struct mp_decoder_wrapper *d);
- 
-+// True once when the decoder's live Dolby Vision route changed (e.g. a
-+// mid-stream fallback to plain HEVC without an image parameter change).
-+bool mp_decoder_wrapper_take_dv_route_changed(struct mp_decoder_wrapper *d);
-+
-+// True once when an automatic decoder fallback could not replay a complete
-+// packet sequence and requires the player to queue an exact refresh seek.
-+bool mp_decoder_wrapper_take_refresh_seek(struct mp_decoder_wrapper *d);
-+
- struct mp_decoder {
-     // Bidirectional filter; takes MP_FRAME_PACKET for input.
-     struct mp_filter *f;
- 
-     // Can be set by decoder impl. on init for "special" functionality.
-     int (*control)(struct mp_filter *f, enum dec_ctrl cmd, void *arg);
-+
-+    // Invoked by the decoder when an automatic fallback cannot replay a
-+    // complete packet sequence and needs the player to queue an exact seek.
-+    void (*request_refresh_seek)(void *ctx);
-+    void *request_refresh_seek_ctx;
- };
- 
- struct mp_decoder_fns {
 diff --git a/player/command.c b/player/command.c
-index bbebb3d..7b6ddb9 100644
+index bbebb3d..081f669 100644
 --- a/player/command.c
 +++ b/player/command.c
 @@ -2328,6 +2328,22 @@ static int mp_property_hwdec_current(void *ctx, struct m_property *prop,
@@ -241,7 +121,7 @@ index bbebb3d..7b6ddb9 100644
        "window-id", "track-list", "current-tracks", "vo-format-rejected"),
      E(MPV_EVENT_AUDIO_RECONFIG, "audio-format", "audio-codec", "audio-bitrate",
        "samplerate", "channels", "audio", "volume", "volume-gain", "mute",
-@@ -6758,6 +6775,40 @@ static void cmd_drop_buffers(void *p)
+@@ -6758,6 +6775,23 @@ static void cmd_drop_buffers(void *p)
          demux_flush(mpctx->demuxer);
  }
  
@@ -251,38 +131,21 @@ index bbebb3d..7b6ddb9 100644
 +    struct MPContext *mpctx = cmd->mpctx;
 +    struct track *track = mpctx->current_track[0][STREAM_VIDEO];
 +    struct mp_decoder_wrapper *dec = track ? track->dec : NULL;
-+    bool need_seek = true;
 +
 +    if (!dec || mp_decoder_wrapper_control(dec, VDCTRL_FALLBACK_DV_BASE_LAYER,
-+                                           &need_seek) != CONTROL_OK) {
++                                           NULL) != CONTROL_OK) {
 +        cmd->success = false;
 +        return;
 +    }
 +
 +    mp_notify(mpctx, MPV_EVENT_VIDEO_RECONFIG, NULL);
-+    if (need_seek) {
-+        // No complete packet replay is available: reset the output chain and
-+        // queue an exact refresh seek to the preceding keyframe.
-+        if (mpctx->vo_chain)
-+            mp_output_chain_reset_harder(mpctx->vo_chain->filter);
-+        double last_pts = mpctx->video_pts;
-+        if (last_pts != MP_NOPTS_VALUE)
-+            queue_seek(mpctx, MPSEEK_ABSOLUTE, last_pts, MPSEEK_EXACT, 0);
-+        else
-+            queue_seek(mpctx, MPSEEK_RELATIVE, 0.0, MPSEEK_EXACT, 0);
-+    } else {
-+        // Complete packet replay is installed in vd_lavc; do not call
-+        // mp_output_chain_reset_harder() here because track->dec is a child
-+        // filter of vo_chain->filter and resetting it would flush the
-+        // replayed packets.
-+        mp_wakeup_core(mpctx);
-+    }
++    mp_wakeup_core(mpctx);
 +}
 +
  static void cmd_ao_reload(void *p)
  {
      struct mp_cmd_ctx *cmd = p;
-@@ -7573,6 +7624,7 @@ const struct mp_cmd_def mp_cmds[] = {
+@@ -7573,6 +7607,7 @@ const struct mp_cmd_def mp_cmds[] = {
      { "ab-loop", cmd_ab_loop },
  
      { "drop-buffers", cmd_drop_buffers, },
@@ -290,64 +153,8 @@ index bbebb3d..7b6ddb9 100644
  
      { "af", cmd_filter, { {"operation", OPT_STRING(v.s)},
                            {"value", OPT_STRING(v.s)}, },
-diff --git a/player/video.c b/player/video.c
-index 1815141..81a3870 100644
---- a/player/video.c
-+++ b/player/video.c
-@@ -1124,6 +1124,24 @@ static void apply_video_crop(struct MPContext *mpctx, struct vo *vo)
-     }
- }
- 
-+static bool check_for_refresh_seek(struct MPContext *mpctx)
-+{
-+    struct vo_chain *vo_c = mpctx->vo_chain;
-+
-+    if (!vo_c || !vo_c->track || !vo_c->track->dec)
-+        return false;
-+    if (!mp_decoder_wrapper_take_refresh_seek(vo_c->track->dec))
-+        return false;
-+
-+    mp_notify(mpctx, MPV_EVENT_VIDEO_RECONFIG, NULL);
-+    double last_pts = mpctx->video_pts;
-+    if (last_pts != MP_NOPTS_VALUE)
-+        queue_seek(mpctx, MPSEEK_ABSOLUTE, last_pts, MPSEEK_EXACT, 0);
-+    else
-+        queue_seek(mpctx, MPSEEK_RELATIVE, 0.0, MPSEEK_EXACT, 0);
-+    return true;
-+}
-+
- void write_video(struct MPContext *mpctx)
- {
-     struct MPOpts *opts = mpctx->opts;
-@@ -1134,11 +1152,15 @@ void write_video(struct MPContext *mpctx)
-     struct vo_chain *vo_c = mpctx->vo_chain;
-     struct vo *vo = vo_c->vo;
- 
--    if (vo_c->filter->reconfig_happened) {
-+    if (vo_c->filter->reconfig_happened ||
-+        (track && track->dec && mp_decoder_wrapper_take_dv_route_changed(track->dec))) {
-         mp_notify(mpctx, MPV_EVENT_VIDEO_RECONFIG, NULL);
-         vo_c->filter->reconfig_happened = false;
-     }
- 
-+    if (check_for_refresh_seek(mpctx))
-+        return;
-+
-     // Actual playback starts when both audio and video are ready.
-     if (mpctx->video_status == STATUS_READY)
-         return;
-@@ -1151,6 +1173,9 @@ void write_video(struct MPContext *mpctx)
-     MP_TRACE(mpctx, "video_output_image: r=%d/eof=%d/st=%s\n", r, logical_eof,
-              mp_status_str(mpctx->video_status));
- 
-+    if (check_for_refresh_seek(mpctx))
-+        return;
-+
-     if (r < 0)
-         goto error;
- 
 diff --git a/video/decode/vd_lavc.c b/video/decode/vd_lavc.c
-index c21b069..081a4e0 100644
+index c21b069..c09a9f8 100644
 --- a/video/decode/vd_lavc.c
 +++ b/video/decode/vd_lavc.c
 @@ -231,9 +231,16 @@ typedef struct lavc_ctx {
@@ -358,8 +165,8 @@ index c21b069..081a4e0 100644
      struct demux_packet **sent_packets;
      int num_sent_packets;
  
-+    // Per-decoder MediaCodec Dolby Vision base-layer fallback state (scoped to
-+    // the current reinit cycle, never mutating vd-lavc-o).
++    // Per-decoder MediaCodec Dolby Vision base-layer fallback state (probing
++    // only, scoped to the current reinit cycle, never mutating vd-lavc-o).
 +    bool mediacodec_dv_fallback;
 +    bool mediacodec_dv_fallback_eligible;
 +    const char *hwdec_dv_route;
@@ -367,11 +174,21 @@ index c21b069..081a4e0 100644
      struct demux_packet **requeue_packets;
      int num_requeue_packets;
  
-@@ -679,6 +686,20 @@ static void force_fallback(struct mp_filter *vd)
+@@ -675,16 +682,40 @@ static int hwdec_opt_help(struct mp_log *log, const m_option_t *opt,
+     return M_OPT_EXIT;
+ }
+ 
+-static void force_fallback(struct mp_filter *vd)
++// Returns true when this attempt tried a hardware decoder and false when it
++// fell through to software, so callers looping on !ctx->avctx always reach
++// software decoding and then terminate.
++static bool force_fallback(struct mp_filter *vd)
  {
      vd_ffmpeg_ctx *ctx = vd->priv;
  
-+    if (ctx->mediacodec_dv_fallback_eligible && ctx->num_attempted_hwdecs > 0) {
++    if (ctx->hw_probing && ctx->mediacodec_dv_fallback_eligible &&
++        ctx->num_attempted_hwdecs > 0)
++    {
 +        ctx->mediacodec_dv_fallback_eligible = false;
 +        ctx->mediacodec_dv_fallback = true;
 +        bstr prev = ctx->attempted_hwdecs[ctx->num_attempted_hwdecs - 1];
@@ -381,14 +198,27 @@ index c21b069..081a4e0 100644
 +        ctx->num_attempted_hwdecs--;
 +        uninit_avctx(vd);
 +        select_and_set_hwdec(vd);
++        bool tried_hwdec = ctx->use_hwdec;
 +        init_avctx(vd);
-+        return;
++        return tried_hwdec;
 +    }
 +
      uninit_avctx(vd);
      int lev = ctx->hwdec_notified ? MSGL_WARN : MSGL_V;
-     mp_msg(vd->log, lev, "Attempting next decoding method after failure of %.*s.\n",
-@@ -702,6 +723,9 @@ static void reinit(struct mp_filter *vd)
+-    mp_msg(vd->log, lev, "Attempting next decoding method after failure of %.*s.\n",
+-           BSTR_P(ctx->attempted_hwdecs[ctx->num_attempted_hwdecs - 1]));
++    if (ctx->num_attempted_hwdecs > 0) {
++        mp_msg(vd->log, lev, "Attempting next decoding method after failure of %.*s.\n",
++               BSTR_P(ctx->attempted_hwdecs[ctx->num_attempted_hwdecs - 1]));
++    }
+     select_and_set_hwdec(vd);
++    bool tried_hwdec = ctx->use_hwdec;
+     init_avctx(vd);
++    return tried_hwdec;
+ }
+ 
+ static void reinit(struct mp_filter *vd)
+@@ -702,15 +733,17 @@ static void reinit(struct mp_filter *vd)
      TA_FREEP(&ctx->attempted_hwdecs);
      ctx->num_attempted_hwdecs = 0;
      ctx->hwdec_notified = false;
@@ -398,7 +228,18 @@ index c21b069..081a4e0 100644
  
      select_and_set_hwdec(vd);
  
-@@ -741,6 +765,8 @@ static void init_avctx(struct mp_filter *vd)
+     bool use_hwdec = ctx->use_hwdec;
+     init_avctx(vd);
+     if (!ctx->avctx && use_hwdec) {
+-        do {
+-            force_fallback(vd);
+-        } while (!ctx->avctx);
++        while (force_fallback(vd) && !ctx->avctx)
++            ;
+     }
+ }
+ 
+@@ -741,6 +774,8 @@ static void init_avctx(struct mp_filter *vd)
  
      ctx->hwdec_failed = false;
      ctx->hwdec_request_reinit = false;
@@ -407,7 +248,7 @@ index c21b069..081a4e0 100644
      ctx->avctx = avcodec_alloc_context3(lavc_codec);
      AVCodecContext *avctx = ctx->avctx;
      if (!ctx->avctx)
-@@ -849,6 +875,11 @@ static void init_avctx(struct mp_filter *vd)
+@@ -849,6 +884,11 @@ static void init_avctx(struct mp_filter *vd)
  
      mp_set_avopts(vd->log, avctx, lavc_param->avopts);
  
@@ -419,7 +260,7 @@ index c21b069..081a4e0 100644
      // The MediaCodec operating rate, on a decoder that has the option; it
      // wins over a vd-lavc-o entry because it is the value the player keeps
      // current at runtime (see update_operating_rate).
-@@ -881,6 +912,11 @@ static void init_avctx(struct mp_filter *vd)
+@@ -881,6 +921,11 @@ static void init_avctx(struct mp_filter *vd)
      if (avcodec_open2(avctx, lavc_codec, NULL) < 0)
          goto error;
  
@@ -431,7 +272,7 @@ index c21b069..081a4e0 100644
      // A MediaCodec decoder blocks the caller while its hardware is busy,
      // which on this thread starves audio and the video output alike. Ask it
      // to answer EAGAIN instead and to wake this filter once asking again can
-@@ -944,6 +980,7 @@ static void flush_all(struct mp_filter *vd)
+@@ -944,6 +989,7 @@ static void flush_all(struct mp_filter *vd)
      for (int n = 0; n < ctx->num_sent_packets; n++)
          talloc_free(ctx->sent_packets[n]);
      ctx->num_sent_packets = 0;
@@ -439,7 +280,7 @@ index c21b069..081a4e0 100644
  
      for (int n = 0; n < ctx->num_requeue_packets; n++)
          talloc_free(ctx->requeue_packets[n]);
-@@ -973,6 +1010,7 @@ static void uninit_avctx(struct mp_filter *vd)
+@@ -973,6 +1019,7 @@ static void uninit_avctx(struct mp_filter *vd)
      ctx->hwdec_fail_count = 0;
      ctx->max_delay_queue = 0;
      ctx->hw_probing = false;
@@ -447,7 +288,7 @@ index c21b069..081a4e0 100644
      ctx->hwdec = (struct hwdec_info){0};
      ctx->use_hwdec = false;
  }
-@@ -1266,11 +1304,13 @@ static int send_packet(struct mp_filter *vd, struct demux_packet *pkt)
+@@ -1266,11 +1313,13 @@ static int send_packet(struct mp_filter *vd, struct demux_packet *pkt)
      if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF)
          return ret;
  
@@ -466,37 +307,54 @@ index c21b069..081a4e0 100644
      }
  
      if (ret < 0)
-@@ -1357,36 +1397,71 @@ static int decode_frame(struct mp_filter *vd)
+@@ -1357,6 +1406,38 @@ static int decode_frame(struct mp_filter *vd)
      return ret;
  }
  
--static int receive_frame(struct mp_filter *vd, struct mp_frame *out_frame)
-+// Unified recovery invariant: every fallback either preserves and replays
-+// the complete packet sequence (sent_packets plus any unsent requeue_packets
-+// tail from an earlier fallback) or reports *need_seek_out = true so the
-+// player queues an exact refresh seek to a valid keyframe.
-+static bool fallback_with_replay(struct mp_filter *vd, bool *need_seek_out)
++// Stashes sent_packets plus any unsent requeue_packets tail, runs
++// force_fallback() until a decoder opens (always reaching software), and
++// re-installs the packet queue for replay. Returns false only if even
++// software decoding failed to open.
++static bool run_fallback_preserving_replay(struct mp_filter *vd)
++{
++    vd_ffmpeg_ctx *ctx = vd->priv;
++    struct demux_packet **pkts = ctx->sent_packets;
++    int num_pkts = ctx->num_sent_packets;
++    ctx->sent_packets = NULL;
++    ctx->num_sent_packets = 0;
++
++    for (int n = 0; n < ctx->num_requeue_packets; n++)
++        MP_TARRAY_APPEND(ctx, pkts, num_pkts, ctx->requeue_packets[n]);
++    TA_FREEP(&ctx->requeue_packets);
++    ctx->num_requeue_packets = 0;
++
++    while (force_fallback(vd) && !ctx->avctx)
++        ;
++
++    if (!ctx->avctx) {
++        for (int n = 0; n < num_pkts; n++)
++            talloc_free(pkts[n]);
++        talloc_free(pkts);
++        return false;
++    }
++
++    ctx->requeue_packets = pkts;
++    ctx->num_requeue_packets = num_pkts;
++    return true;
++}
++
+ static int receive_frame(struct mp_filter *vd, struct mp_frame *out_frame)
  {
      vd_ffmpeg_ctx *ctx = vd->priv;
--
--    int ret = decode_frame(vd);
--
--    if (ctx->hwdec_failed) {
--        // Failed hardware decoding? Try the next one, and eventually software.
+@@ -1365,28 +1446,8 @@ static int receive_frame(struct mp_filter *vd, struct mp_frame *out_frame)
+ 
+     if (ctx->hwdec_failed) {
+         // Failed hardware decoding? Try the next one, and eventually software.
 -        struct demux_packet **pkts = ctx->sent_packets;
 -        int num_pkts = ctx->num_sent_packets;
-+    bool can_replay = ctx->hw_probing &&
-+                      ctx->hwdec_opts->software_fallback <= 32 &&
-+                      !ctx->sent_packets_overflow;
-+    struct demux_packet **pkts = NULL;
-+    int num_pkts = 0;
-+
-+    if (can_replay) {
-+        pkts = ctx->sent_packets;
-+        num_pkts = ctx->num_sent_packets;
-         ctx->sent_packets = NULL;
-         ctx->num_sent_packets = 0;
- 
+-        ctx->sent_packets = NULL;
+-        ctx->num_sent_packets = 0;
+-
 -        /*
 -         * We repeatedly force_fallback until we get an avctx, because there are
 -         * certain hwdecs that are really full decoders, and so if these fail,
@@ -510,56 +368,16 @@ index c21b069..081a4e0 100644
 -        do {
 -            force_fallback(vd);
 -        } while (!ctx->avctx);
-+        // Preserve any unsent tail if a previous fallback was still replaying.
-+        for (int n = 0; n < ctx->num_requeue_packets; n++)
-+            MP_TARRAY_APPEND(ctx, pkts, num_pkts, ctx->requeue_packets[n]);
-+        TA_FREEP(&ctx->requeue_packets);
-+        ctx->num_requeue_packets = 0;
-+    }
- 
-+    bool had_hwdec;
-+    do {
-+        had_hwdec = ctx->use_hwdec;
-+        force_fallback(vd);
-+    } while (!ctx->avctx && had_hwdec);
-+
-+    if (!ctx->avctx) {
-+        for (int n = 0; n < num_pkts; n++)
-+            talloc_free(pkts[n]);
-+        talloc_free(pkts);
-+        if (need_seek_out)
-+            *need_seek_out = true;
-+        return false;
-+    }
-+
-+    if (can_replay) {
-         ctx->requeue_packets = pkts;
-         ctx->num_requeue_packets = num_pkts;
-+    }
-+    if (need_seek_out)
-+        *need_seek_out = !can_replay;
-+    return true;
-+}
- 
-+static int receive_frame(struct mp_filter *vd, struct mp_frame *out_frame)
-+{
-+    vd_ffmpeg_ctx *ctx = vd->priv;
-+
-+    int ret = decode_frame(vd);
-+
-+    if (ctx->hwdec_failed) {
-+        // Failed hardware decoding? Try the next one, and eventually software.
-+        bool need_seek = false;
-+        if (!fallback_with_replay(vd, &need_seek))
+-
+-        ctx->requeue_packets = pkts;
+-        ctx->num_requeue_packets = num_pkts;
+-
++        if (!run_fallback_preserving_replay(vd))
 +            return AVERROR_EOF;
-+        if (need_seek && ctx->public.request_refresh_seek) {
-+            ctx->public.request_refresh_seek(ctx->public.request_refresh_seek_ctx);
-+            return AVERROR(EAGAIN);
-+        }
          return 0; // force retry
      }
  
-@@ -1481,12 +1556,46 @@ static int control(struct mp_filter *vd, enum dec_ctrl cmd, void *arg)
+@@ -1481,12 +1542,46 @@ static int control(struct mp_filter *vd, enum dec_ctrl cmd, void *arg)
          *(char **)arg = ctx->use_hwdec ? ctx->hwdec.method_name : NULL;
          return CONTROL_TRUE;
      }
@@ -572,26 +390,26 @@ index c21b069..081a4e0 100644
 +    }
      case VDCTRL_FORCE_HWDEC_FALLBACK:
          if (ctx->use_hwdec) {
-+            // Output-format rejection needs a different hwdec/format, not a
-+            // plain-HEVC retry on the same MediaCodec zero-copy path.
 +            ctx->mediacodec_dv_fallback_eligible = false;
              force_fallback(vd);
              return ctx->avctx ? CONTROL_OK : CONTROL_ERROR;
          }
          return CONTROL_FALSE;
 +    case VDCTRL_FALLBACK_DV_BASE_LAYER: {
-+        if (!ctx->use_hwdec || !ctx->mediacodec_dv_fallback_eligible)
++        // Probing-only silent-stall recovery: requires a complete buffered
++        // packet sequence so the replacement decoder restarts from packet 0
++        // without mid-stream VO frame retention or seeking.
++        if (!ctx->use_hwdec || !ctx->mediacodec_dv_fallback_eligible ||
++            !ctx->hw_probing || ctx->sent_packets_overflow ||
++            ctx->hwdec_opts->software_fallback > 32)
 +            return CONTROL_FALSE;
 +
 +        bool was_copying = ctx->hwdec.copying;
-+        bool need_seek = true;
-+        if (!fallback_with_replay(vd, &need_seek))
++        if (!run_fallback_preserving_replay(vd))
 +            return CONTROL_ERROR;
 +
 +        ctx->state.eof_returned = false;
 +        ctx->state.packets_sent = false;
-+        if (arg)
-+            *(bool *)arg = need_seek;
 +
 +        // Report CONTROL_OK only when the plain-HEVC retry stayed on the same
 +        // hardware decode mode. If it fell through to mediacodec-copy or
