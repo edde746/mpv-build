@@ -949,7 +949,9 @@ public class MpvPlayerEngine internal constructor(
         val c = core
         synchronized(coreLock) { core = null }
         if (c == null) {
-            finishRelease(host.close())
+            val closed = host.close()
+            host.released()
+            finishRelease(closed)
             return
         }
         // Nothing plays on while the host lets go, however long that takes (a Linux window that doesn't draw).
@@ -962,6 +964,7 @@ public class MpvPlayerEngine internal constructor(
                 // Never under a render context still on the core: libmpv needs it freed first.
                 if (host.awaitUnbound()) {
                     c.terminateDestroy()
+                    host.released()
                     destroyed = closed
                 }
             } finally {

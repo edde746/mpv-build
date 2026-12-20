@@ -16,7 +16,8 @@ import dev.composedcomp.DirectCompositionWindowScope
  *
  * The element clears what Compose drew under it, so the video shows through it and under everything drawn after it; it
  * is black until the video can show (Windows: the child window exists and fills the window; Linux: mpv's first frame).
- * The engine starts mpv once this has been composed; after [MpvPlayerEngine.release] it attaches nothing. The video
+ * The engine starts mpv once this has been composed; after [MpvPlayerEngine.release] it attaches nothing. An engine
+ * plays into one window, the first it is shown in, for its whole life: another window takes another engine. The video
  * lives on the window: close the window only once [MpvPlayerEngine.awaitReleased] answers [ReleaseOutcome.RELEASED].
  */
 @Composable

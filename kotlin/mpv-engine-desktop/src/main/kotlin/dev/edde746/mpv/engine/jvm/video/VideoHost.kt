@@ -12,7 +12,8 @@ import dev.edde746.mpv.engine.jvm.core.MpvCore
  * [Content] and [attach].
  *
  * Order: [attach] (UI thread) → `onReady` → [options] → mpv_initialize → [bind] → `onVideoReady` →
- * loadfile … [unbind] → [awaitUnbound] → mpv_terminate_destroy, which never runs while the host still uses the core.
+ * loadfile … [unbind] → [close] → [awaitUnbound] → mpv_terminate_destroy, which never runs while the host still uses
+ * the core → [released]. Without a core: [close] → [released].
  *
  * The hooks after [Content] let a host take part in the playback (an output that decides HDR itself, a host with its
  * own frame timing); each does nothing by default.
@@ -58,6 +59,9 @@ internal interface VideoHost {
      * (a thread stuck in a native call): the window must then outlive them.
      */
     fun close(): Boolean
+
+    /** mpv let go of the video output for good (terminated, or never started), any thread. Not after a teardown abandoned. */
+    fun released() {}
 
     /** The Compose element standing for the video in [window]: transparent where the video shows through it. */
     @Composable

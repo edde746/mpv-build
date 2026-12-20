@@ -2,6 +2,7 @@ package dev.edde746.mpv.engine.jvm.video
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -19,7 +20,6 @@ import dev.edde746.mpv.engine.jvm.core.MpvCore
 import dev.edde746.mpv.engine.jvm.os.Dxgi
 import dev.edde746.mpv.engine.jvm.os.Win32
 import java.util.concurrent.CompletableFuture
-import java.util.concurrent.TimeUnit
 
 /**
  * Windows: mpv (`vo=gpu-next`, d3d11) renders into a disabled child of the compose-dcomp window, whose DirectComposition
@@ -29,7 +29,11 @@ import java.util.concurrent.TimeUnit
  *
  * The child lives on its own thread with its own message pump, so mpv's window messages never wait on the UI thread,
  * and DestroyWindow must run on the creating thread. It fills the window's client area, refitted as the window's size
- * changes.
+ * changes. The video element is black until the child exists and fills the window, then transparent over it.
+ *
+ * Teardown order ([ChildLife]): mpv terminates first, with its window still there; the child then paints its own black
+ * and goes when the video element leaves composition, or at once when the element isn't composed. Nothing on the
+ * engine's side waits on the UI thread, and the element is never a transparent hole without the child under it.
  *
  * While a host's child window exists the process is exempt from Windows power throttling (EcoQoS and ignored timer
  * resolution). Without that, a window behind others with nothing audible (muted, or no audio device) played 4K60 HDR10
@@ -42,15 +46,10 @@ internal class Win32VideoHost(private val windowClass: String, private val log: 
     @Volatile private var hwnd = 0L
     @Volatile private var parentHwnd = 0L
     @Volatile private var pumpThreadId = 0
-    private var pump: Thread? = null
-    /** Completes on the pump thread once its child exists (0 if creation failed); its message queue exists by then. */
-    private var created: CompletableFuture<Long>? = null
-    /** Guarded by [Companion]: this host counts in [exemptHosts]; [destroyed] once its child is gone or going. */
-    private var exempting = false
-    private var destroyed = false
-    /** The pump thread didn't end ([destroyChild]): its child window is left in the window for good. Mpv's thread. */
-    private var childLeft = false
-    /** The child exists and fills the window (UI thread): the video element stops drawing black. */
+    /** Completes on the pump thread once its child exists and was fitted (0 if creation failed). */
+    @Volatile private var created: CompletableFuture<Long>? = null
+    private val life = ChildLife()
+    /** The element may be transparent (UI thread): [ChildLife.showable] as the UI thread last read it. */
     private var childShown by mutableStateOf(false)
 
     @OptIn(UnsafeNativeHandleApi::class)
@@ -59,7 +58,7 @@ internal class Win32VideoHost(private val windowClass: String, private val log: 
         val parent = window.hwnd
         parentHwnd = parent
         val created = CompletableFuture<Long>().also { this.created = it }
-        pump = Thread({
+        Thread({
             val child = try {
                 register(windowClass)
                 Win32.createChild(
@@ -76,24 +75,30 @@ internal class Win32VideoHost(private val windowClass: String, private val log: 
             if (child != 0L) {
                 hwnd = child
                 // At once, on the thread that owns it: the child fills the window before the video shows through.
-                fit(async = false)
+                val fitted = fit(async = false)
+                if (!fitted) log.e(TAG) { "could not size the video host window (SetWindowPos): the video stays black" }
+                if (life.created(fitted)) window.runOnUiThread { childShown = life.showable() }
+                holdExemption()
             }
             created.complete(child)
+            onReady()
             if (child == 0L) return@Thread
             Win32.pump { msg ->
-                if (msg != DESTROY) return@pump false
-                Win32.hide(child)
-                Win32.destroy(child)
-                true
+                when (msg) {
+                    REPAINT -> {
+                        Win32.repaint(child)
+                        false
+                    }
+                    DESTROY -> {
+                        Win32.hide(child)
+                        Win32.destroy(child)
+                        true
+                    }
+                    else -> false
+                }
             }
+            releaseExemption()
         }, "mpv-video-host").apply { isDaemon = true; start() }
-        created.thenAccept { child ->
-            if (child != 0L) {
-                holdExemption()
-                window.runOnUiThread { childShown = true }
-            }
-            onReady()
-        }
     }
 
     override val hardwareDecoder = HardwareDecoder.WINDOWS
@@ -138,40 +143,30 @@ internal class Win32VideoHost(private val windowClass: String, private val log: 
 
     override fun bind(core: MpvCore, onVideoReady: (error: String?) -> Unit) = onVideoReady(null)
 
-    /** Dispose order: the event loop has stopped; destroy the host window, then mpv terminates. */
-    override fun unbind(core: MpvCore) {
-        destroyChild()
-    }
+    /** mpv still renders into the child until it terminates ([released]). */
+    override fun unbind(core: MpvCore) = Unit
 
-    /** mpv renders into the child window on its own thread: nothing of the core is left here once [unbind] returns. */
+    /** mpv renders into the child window on its own thread: nothing of the core is held here. */
     override fun awaitUnbound() = true
 
-    override fun close(): Boolean = destroyChild()
+    /** The child outlives the engine's release while the video element shows it ([released]). */
+    override fun close() = true
 
-    /** True once the child window and its pump thread are gone; false when the thread didn't end, now or before. */
-    private fun destroyChild(): Boolean {
-        synchronized(Companion) { destroyed = true }
-        val thread = pump ?: return !childLeft
-        // A close right after attach can come before the pump thread has its child, or before [hwnd] is set from it:
-        // wait for the creation itself, then post DESTROY whenever a child exists, so the pump always gets to end.
-        val child = runCatching { created?.get(3, TimeUnit.SECONDS) }.getOrNull()
-        if (child == null) log.e(TAG) { "video host window creation didn't finish within 3 s: the child may outlive its player" }
-        else if (child != 0L && !Win32.postThreadMessage(pumpThreadId, DESTROY)) log.e(TAG) { "could not post DESTROY to the video host thread" }
-        thread.join(3000)
-        childLeft = thread.isAlive
-        if (childLeft) log.e(TAG) { "video host thread didn't end within 3 s: its child window is left in the window" }
-        created = null
-        hwnd = 0L
-        pump = null
-        releaseExemption()
-        return !childLeft
+    /** mpv let go of the child: it goes now if the element isn't composed, else it paints its black until it leaves. */
+    override fun released() {
+        if (life.released()) post(DESTROY) else post(REPAINT)
+    }
+
+    /** [msg] to the pump thread, once its child exists; nothing without one. Any thread, never waiting. */
+    private fun post(msg: Int) {
+        created?.thenAccept { child ->
+            if (child != 0L && !Win32.postThreadMessage(pumpThreadId, msg)) log.e(TAG) { "could not post message $msg to the video host thread" }
+        }
     }
 
     /** Counts this host among those keeping the process exempt from power throttling; the first one asks Windows. */
     private fun holdExemption() {
         synchronized(Companion) {
-            if (exempting || destroyed) return
-            exempting = true
             if (exemptHosts++ == 0 && !Win32.exemptFromPowerThrottling(true)) log.w(TAG) { "power throttling exemption failed" }
         }
     }
@@ -179,18 +174,16 @@ internal class Win32VideoHost(private val windowClass: String, private val log: 
     /** This host no longer counts; the last one hands the decision back to Windows. */
     private fun releaseExemption() {
         synchronized(Companion) {
-            if (!exempting) return
-            exempting = false
             if (--exemptHosts == 0) Win32.exemptFromPowerThrottling(false)
         }
     }
 
     /** The child over the window's client area: [async] from any thread but the pump's, which owns the child. */
-    private fun fit(async: Boolean = true) {
+    private fun fit(async: Boolean = true): Boolean {
         val child = hwnd
-        if (child == 0L) return
+        if (child == 0L) return false
         val client = Win32.clientRect(parentHwnd)
-        Win32.setPos(
+        return Win32.setPos(
             child, 0, 0, client.width.coerceAtLeast(1), client.height.coerceAtLeast(1),
             Win32.SWP_NOZORDER or Win32.SWP_NOACTIVATE or (if (async) Win32.SWP_ASYNCWINDOWPOS else 0),
         )
@@ -198,11 +191,16 @@ internal class Win32VideoHost(private val windowClass: String, private val log: 
 
     /**
      * Black until the child window exists and fills the window (never the desktop behind the window, at the start or
-     * when the child can't be made); then it clears what Compose drew under it, so the child shows through. Refits the
-     * child as the window resizes.
+     * when the child can't be made or sized); then it clears what Compose drew under it, so the child shows through.
+     * Refits the child as the window resizes; leaving composition after the engine let go destroys the child.
      */
     @Composable
     override fun Content(window: DirectCompositionWindowScope, modifier: Modifier) {
+        DisposableEffect(Unit) {
+            life.composed()
+            childShown = life.showable()
+            onDispose { if (life.disposed()) post(DESTROY) }
+        }
         LaunchedEffect(window) { snapshotFlow { window.windowState.sizePx }.collect { fit() } }
         Box(modifier.drawBehind { if (childShown) drawRect(Color.Transparent, blendMode = BlendMode.Clear) else drawRect(Color.Black) })
     }
@@ -210,6 +208,7 @@ internal class Win32VideoHost(private val windowClass: String, private val log: 
     private companion object {
         const val TAG = "Win32VideoHost"
         const val DESTROY = Win32.WM_APP + 1
+        const val REPAINT = Win32.WM_APP + 2
 
         /** The hosts whose child window exists ([holdExemption]); guarded by this object. */
         var exemptHosts = 0

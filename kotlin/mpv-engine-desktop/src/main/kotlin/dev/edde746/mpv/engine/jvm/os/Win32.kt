@@ -50,6 +50,7 @@ internal object Win32 {
     private val dispatchMessageW = user32.fn("DispatchMessageW", I64, PTR)
     private val postThreadMessageW = user32.fn("PostThreadMessageW", I32, I32, I32, I64, I64)
     private val getClientRect = user32.fn("GetClientRect", I32, PTR, PTR)
+    private val invalidateRect = user32.fn("InvalidateRect", I32, PTR, PTR, I32)
     private val getCurrentThreadId = kernel32.fn("GetCurrentThreadId", I32)
     private val getModuleHandleW = kernel32.fn("GetModuleHandleW", PTR, PTR)
     private val getCurrentProcess = kernel32.fn("GetCurrentProcess", PTR)
@@ -102,6 +103,9 @@ internal object Win32 {
     }
 
     fun hide(hwnd: Long) { showWindow.call(ptr(hwnd), SW_HIDE) }
+
+    /** Has [hwnd] painted again whole, its background erased (its class's brush). */
+    fun repaint(hwnd: Long): Boolean = (invalidateRect.call(ptr(hwnd), MemorySegment.NULL, 1) as Int) != 0
     fun destroy(hwnd: Long): Boolean = (destroyWindow.call(ptr(hwnd)) as Int) != 0
 
     fun setPos(hwnd: Long, x: Int, y: Int, w: Int, h: Int, flags: Int): Boolean =
