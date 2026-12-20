@@ -13,7 +13,7 @@ repository's libmpv, and of the Android library they run on:
 The package is `dev.edde746.mpv.engine` (`.jvm`, `.android` for the platform
 modules). Every module's version is `mpvEngine.version` in
 `kotlin/gradle.properties`. They are published to the Maven repository
-https://edde746.github.io/maven/ ([edde746/maven](https://github.com/edde746/maven)),
+https://maven.edde746.dev/ ([edde746/maven](https://github.com/edde746/maven)),
 under the GPL-3.0 like the rest of this repository: an app that ships them is
 bound by its terms.
 
@@ -31,7 +31,7 @@ libmpv handle.
 dependencyResolutionManagement {
     repositories {
         exclusiveContent {
-            forRepository { maven("https://edde746.github.io/maven/") }
+            forRepository { maven("https://maven.edde746.dev/") }
             filter { includeGroup("dev.edde746") }
         }
         google()       // Android and Compose dependencies
@@ -362,9 +362,10 @@ device tests run only by hand, as above.
 
 ## Publishing
 
-A tag `kotlin/v<version>` publishes every module, `mpv-android` included, to
-[edde746/maven](https://github.com/edde746/maven), which GitHub Pages serves at
-https://edde746.github.io/maven/ (`.github/workflows/publish-kotlin.yml`):
+A tag `kotlin/v<version>` publishes every module, `mpv-android` included, to the
+Cloudflare R2 Maven repository served at https://maven.edde746.dev/ (via
+[edde746/maven](https://github.com/edde746/maven)'s actions,
+`.github/workflows/publish-kotlin.yml`):
 
 1. `verify` checks that the tag's version is `mpvEngine.version`, that `main`
    holds the tagged commit and that the Libraries workflow
@@ -373,11 +374,12 @@ https://edde746.github.io/maven/ (`.github/workflows/publish-kotlin.yml`):
    (`scripts/keys.py verify --platform-group android`), builds and tests,
    stages the publication and runs the consumer check.
 2. `publish` runs in the `release` environment once a maintainer approves it:
-   `./gradlew publishAllPublicationsToPagesRepository` signs every module and
-   publishes it into a checkout of edde746/maven, which the job pushes as the
-   commit `dev.edde746 mpv-build kotlin <version>`; it fails rather than
-   replace a file a published version holds. Pages serves it a minute or two
-   later. No javadoc jars are published: only Maven Central asks for them.
+   it pulls existing `maven-metadata.xml` files from R2, runs
+   `./gradlew publishAllPublicationsToMavenRepository` to sign every module and
+   merge the version into `maven-metadata.xml`, and uploads the new files to R2
+   with `If-None-Match: *` so it fails rather than replace a file a published
+   version holds. No javadoc jars are published: only Maven Central asks for
+   them.
 
 So: merge to `main`, wait for the Libraries workflow to pass, then push the tag
 on that commit. A dispatch of the workflow runs `verify` alone.
@@ -394,12 +396,12 @@ today:
 
 - **Environment `release`** (Settings, Environments): a required reviewer,
   deployment branches and tags limited to the tag patterns `kotlin/v*` and
-  `gradle-plugin/v*`, and the secrets `MAVEN_REPO_DEPLOY_KEY` (the private
-  half of edde746/maven's write deploy key), `SIGNING_KEY` (the
-  ASCII-armoured private key) and `SIGNING_KEY_PASSWORD`, which no other
-  workflow can read. With a single maintainer, the reviewer approves their own
-  deployment: the approval is a pause before the publish, not a second person's
-  check.
+  `gradle-plugin/v*`, and the secrets `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`,
+  `R2_SECRET_ACCESS_KEY` (bucket-scoped R2 API token for the `maven` bucket),
+  `SIGNING_KEY` (the ASCII-armoured private key) and `SIGNING_KEY_PASSWORD`,
+  which no other workflow can read. With a single maintainer, the reviewer
+  approves their own deployment: the approval is a pause before the publish,
+  not a second person's check.
 - **Tag ruleset** on `kotlin/v*` and `gradle-plugin/v*`: only maintainers may
   create them, and nobody else may update or delete them. The repository
   admin's bypass of the ruleset also covers updating and deleting release
@@ -429,7 +431,7 @@ against its sha256 and extracts it into `build/mpv/<variant>/`, for
 pluginManagement {
     repositories {
         exclusiveContent {
-            forRepository { maven("https://edde746.github.io/maven/") }
+            forRepository { maven("https://maven.edde746.dev/") }
             filter {
                 includeGroup("dev.edde746")
                 includeGroup("dev.edde746.mpv-artifacts")

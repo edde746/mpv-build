@@ -54,14 +54,14 @@ Consumer notes (pkg-config, AVPlayer passthrough, spatial audio, MpvEngine):
 repository on the AAR's release URL; the key, sha256 and release come from
 `artifacts.json`. Each Kotlin engine release also publishes the AAR its commit
 pins, unchanged, as `dev.edde746:mpv-android:<version>` to
-https://edde746.github.io/maven/.
+https://maven.edde746.dev/.
 Setup, API and helpers: [docs/android.md](docs/android.md).
 
 **Kotlin engine.** `dev.edde746:mpv-engine-desktop` (Windows, Linux) and
 `dev.edde746:mpv-engine-android` play media with these binaries; both bring
 the multiplatform `dev.edde746:mpv-engine-core`, and the Android engine brings
 `dev.edde746:mpv-android`. Consumers compile with Kotlin 2.4 and resolve
-`dev.edde746` from https://edde746.github.io/maven/, the rest from
+`dev.edde746` from https://maven.edde746.dev/, the rest from
 `mavenCentral()` and `google()`. Setup, requirements and
 tests: [docs/kotlin.md](docs/kotlin.md).
 
