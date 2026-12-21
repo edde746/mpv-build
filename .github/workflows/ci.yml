@@ -268,6 +268,10 @@ jobs:
       - name: Test AVFoundation passthrough fallback
         run: bash scripts/test_ao_avfoundation_fallback.sh
 
+      # A real, muted AVSampleBufferAudioRenderer; nothing waits for a clock.
+      - name: Test AVFoundation PCM clock
+        run: bash scripts/test_ao_avfoundation_pcm_clock.sh
+
       # The Swift side exactly as libmpv's tvOS slice compiles it, against the
       # pinned SpatialAudioBridge; only the Rust core is left to publish.
       - name: Compile the spatial bridge for tvOS
