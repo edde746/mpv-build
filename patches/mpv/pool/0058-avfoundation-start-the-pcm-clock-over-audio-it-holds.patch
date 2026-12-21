@@ -1,0 +1,150 @@
+ao_avfoundation: start the PCM clock over audio the renderer holds
+
+On an Apple TV whose audio goes to HDMI (a 32-channel route that refuses
+ao_audiounit's channel layout query, -10879, so PCM falls back to this
+output), playback froze after forward seeks and stayed frozen until the
+next seek or a pause and play (plezy#3384). The reporter's debug log has
+five freezes, in 5.1 and in stereo, of two shapes. After a burst of
+seeks, mpv's clock ran on for 1.84 to 1.92 s after the last start (the
+1.7 s the renderer takes at once, plus the video output's lead) and then
+stood for 7 to 32 s: the renderer took its first audio and never asked
+for more. After an automatic flush, which the observer answered with
+stop() and start(), the clock ran about 1.5 s past what was pulled at
+the restart before it stood. The renderer flushed itself within 330 ms
+of many starts on that route, and in two of the three freezes that
+ended in a pause, 3 to 4 ms after that pause's setRate:0, which its
+header says a plain pause never causes.
+
+For a pull output mpv's clock is wall time over what feed() handed over,
+so a renderer that holds audio and plays none reads as playing for as
+long as that audio lasts, then as stuck with a full buffer; no underrun
+is reported.
+
+Every clock command went out unanchored, and start() set the rate to 1
+over an empty renderer (delaysRateChangeUntilHasSufficientMediaData is
+off), so the clock ran before the renderer had any audio, or its format.
+The synchronizer updates its timebase asynchronously, and in a seek
+burst a stop came as soon as 48 ms after a start. The automatic
+flush was answered with a stop and a start: two rate changes of its
+own, and the header names a rate change as something the renderer may
+flush on.
+
+start() now reads the first audio while the clock stands and starts the
+clock at its timestamp with setRate:time:, then asks for more. stop()
+stops the clock before it flushes. An automatic flush or output
+reconfiguration of a running sink is answered as the header says: a
+flush serialized with feed(), and audio again from the clock's current
+time, with the rate left alone. mpv's clock then counts only audio fed
+after the flush. A paused or stopped sink stops as before.
+
+The field stall did not reproduce off the device: the iOS and tvOS
+simulators never flushed automatically, and 90 rounds of seek bursts
+(start, resets 0 to 180 ms apart, start, some with forced 1, 0, 2 rate
+cycles) never stalled, before or after this patch.
+test_ao_avfoundation_pcm_clock.sh checks what changed against a real
+renderer (macOS, and the tvOS and iOS simulators): the first audio is
+read at rate 0 and the clock then runs, and an automatic flush of a
+playing sink changes no rate (it made two) and feeds again from now.
+
+diff --git a/audio/out/ao_avfoundation.m b/audio/out/ao_avfoundation.m
+index f583a8b..911ebec 100644
+--- a/audio/out/ao_avfoundation.m
++++ b/audio/out/ao_avfoundation.m
+@@ -880,6 +880,23 @@ finish:
+     if (sample_buffer) CFRelease(sample_buffer);
+ }
+ 
++// Ask the renderer for audio again. On p->queue.
++static void pcm_arm_feeding(struct ao *ao)
++{
++    struct priv *p = ao->priv;
++
++#if TARGET_OS_OSX
++    // With no bound there is nothing to gate, so arm exactly as before.
++    if (p->pcm_lookahead_ns) {
++        pcm_set_feeding(ao, true);
++        return;
++    }
++#endif
++    [p->renderer requestMediaDataWhenReadyOnQueue:p->queue usingBlock:^{
++        feed(ao);
++    }];
++}
++
+ static void start(struct ao *ao)
+ {
+     struct priv *p = ao->priv;
+@@ -906,18 +923,17 @@ static void start(struct ao *ao)
+     void (^pcm_start_block)(void) = ^{
+         p->pcm_started = true;
+         p->pcm_paused = false;
+-        p->end_time_av = -1;
+-        [p->synchronizer setRate:1];
+-#if TARGET_OS_OSX
+-        // With no bound there is nothing to gate, so arm exactly as before.
+-        if (p->pcm_lookahead_ns) {
+-            pcm_set_feeding(ao, true);
+-            return;
+-        }
+-#endif
+-        [p->renderer requestMediaDataWhenReadyOnQueue:p->queue usingBlock:^{
+-            feed(ao);
+-        }];
++        // The clock never runs over an empty renderer: the first audio goes
++        // in while it stands, and it starts at that audio's timestamp. The
++        // synchronizer applies a rate asynchronously, so the time goes with
++        // the rate in one request.
++        CMTime start_time = [p->synchronizer currentTime];
++        p->end_time_av = CMTimeGetNanoseconds(start_time);
++        feed(ao);
++        [p->synchronizer setRate:1 time:start_time];
++        // feed() ends the sink at EOF; the clock still plays what it holds.
++        if (p->pcm_started)
++            pcm_arm_feeding(ao);
+     };
+     if (dispatch_get_specific(&avfoundation_queue_key) == p)
+         pcm_start_block();
+@@ -937,8 +953,10 @@ static void stop(struct ao *ao)
+             return;
+         }
+         [p->renderer stopRequestingMediaData];
+-        [p->renderer flush];
++        // The clock stops before the renderer empties, as start() fills it
++        // before the clock runs.
+         [p->synchronizer setRate:0];
++        [p->renderer flush];
+         p->pcm_started = false;
+ #if TARGET_OS_OSX
+         // A frozen clock never drains the queue, so leave nothing scheduled;
+@@ -1076,16 +1094,22 @@ static int control(struct ao *ao, enum aocontrol cmd, void *arg)
+     MP_WARN(ao, "restarting due to system notification; this will cause desync\n");
+     MP_VERBOSE(ao, "notification name: %s\n", name);
+     talloc_free(name);
+-    // Start again only a sink the core has running. One it paused, or that
+-    // reached EOF, has nothing to read: feed() would enqueue nothing, so the
+-    // renderer would stay ready and call it again at once, spinning a core
+-    // until playback resumed. A paused sink starts again on resume
+-    // (set_pause()), a stopped one when the core starts it.
++    // A running sink is fed again from the clock's current time, and the rate
++    // is left alone: the clock keeps running through an automatic flush, and
++    // a rate change is one more thing the renderer may flush on (the header).
++    // The flush is the one the header asks for, serialized with feed().
++    // A sink the core paused, or that reached EOF, has nothing to read: fed,
++    // the renderer would stay ready and call feed() again at once, spinning a
++    // core until playback resumed. It stops; a paused sink starts again on
++    // resume (set_pause()), a stopped one when the core starts it.
+     void (^restart_block)(void) = ^{
+-        bool running = p->pcm_started && !p->pcm_paused;
+-        stop(ao);
+-        if (running)
+-            start(ao);
++        if (p->pcm_started && !p->pcm_paused) {
++            [p->renderer flush];
++            p->end_time_av = -1;
++            pcm_arm_feeding(ao);
++        } else {
++            stop(ao);
++        }
+     };
+     if (dispatch_get_specific(&avfoundation_queue_key) == p)
+         restart_block();

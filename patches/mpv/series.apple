@@ -72,3 +72,7 @@
 # In media mode a redraw while paused (a sub-pos change) shows its subtitles
 # at once: the OSD layer left a sample stamped where the stopped clock stood.
 0057-avfoundation-show-a-paused-redraws-subtitles-at-once.patch
+# The PCM sink starts its clock over audio the renderer already holds, and
+# answers an automatic flush without a rate change (plezy#3384;
+# test_ao_avfoundation_pcm_clock.sh).
+0058-avfoundation-start-the-pcm-clock-over-audio-it-holds.patch
