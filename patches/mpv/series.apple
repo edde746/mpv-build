@@ -76,3 +76,7 @@
 # answers an automatic flush without a rate change (plezy#3384;
 # test_ao_avfoundation_pcm_clock.sh).
 0058-avfoundation-start-the-pcm-clock-over-audio-it-holds.patch
+# The PCM sink runs a clock the system stopped under it, skips the reset of a
+# stopped sink, and logs the clock and renderer at its observers (plezy#3384;
+# test_ao_avfoundation_pcm_clock.sh).
+0059-avfoundation-run-a-pcm-clock-the-system-stopped.patch

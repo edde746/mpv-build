@@ -1,8 +1,10 @@
 // Behavioral test for the clock of ao_avfoundation's PCM sink
-// (patches/mpv/pool/0058-avfoundation-start-the-pcm-clock-over-audio-it-holds.patch):
+// (patches/mpv/pool/0058-avfoundation-start-the-pcm-clock-over-audio-it-holds.patch,
+// 0059-avfoundation-run-a-pcm-clock-the-system-stopped.patch):
 // start() puts the first audio in the renderer before the synchronizer runs,
-// and an automatic flush of a playing sink feeds the renderer again without
-// touching the synchronizer's rate. It drives the driver the way mpv does,
+// an automatic flush of a playing sink feeds the renderer again without
+// touching the synchronizer's rate, a clock stopped under a playing sink runs
+// again, and a reset after EOF still stops the clock. It drives the driver the way mpv does,
 // against a real, muted AVSampleBufferAudioRenderer. The renderer takes audio
 // whether or not an output device plays it, so nothing here waits for the
 // clock to move. Run scripts/test_ao_avfoundation_pcm_clock.sh, which builds it
@@ -26,10 +28,12 @@ static float read_rate[4096];
 static int64_t read_lead_ns[4096];
 static dispatch_semaphore_t read_signal;
 static _Atomic int rate_changes;
+// The decoder's audio ends at the next read.
+static _Atomic bool at_eof;
 int64_t mp_time_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 void ao_request_reload(struct ao *ao) { abort(); }
 void ao_request_pcm_fallback(struct ao *ao) { abort(); }
-void ao_stop_streaming(struct ao *ao) { abort(); }
+void ao_stop_streaming(struct ao *ao) {}
 void ao_set_end_time_ns(struct ao *ao, int64_t out_time_ns) { abort(); }
 bool af_fmt_is_spdif(int format) { return false; }
 int af_fmt_to_bytes(int format) { return 4; }
@@ -80,7 +84,7 @@ int ao_read_data(struct ao *ao, void **data, int samples, int64_t out_time_ns,
     }
     reads = n + 1;
     dispatch_semaphore_signal(read_signal);
-    *eof = false;
+    *eof = at_eof;
     return samples;
 }
 
@@ -186,6 +190,23 @@ static void *run(void *unused)
         audio_out_avfoundation.start(ao);
         CHECK(reads > before && read_rate[before] == 0 && p->synchronizer.rate == 1,
               "a start after a reset fills the renderer before the clock runs");
+
+        // The system stops the clock of the playing sink (an interruption):
+        // the renderer would sit on what it holds, so the clock runs again.
+        [p->synchronizer setRate:0];
+        CHECK(p->synchronizer.rate == 1, "a clock stopped under a playing sink runs again");
+        before = reads;
+        CHECK(read_after(before, INT64_MAX), "and the renderer asks for more");
+
+        // A sink at EOF still plays what the renderer holds, and the reset of
+        // the next seek stops that clock.
+        audio_out_avfoundation.reset(ao);
+        at_eof = true;
+        audio_out_avfoundation.start(ao);
+        at_eof = false;
+        CHECK(!p->pcm_started && p->synchronizer.rate == 1, "a sink that reaches EOF plays out its audio");
+        audio_out_avfoundation.reset(ao);
+        CHECK(p->synchronizer.rate == 0, "and a reset after EOF stops the clock");
 
         [[NSNotificationCenter defaultCenter] removeObserver:observer];
         audio_out_avfoundation.uninit(ao);
