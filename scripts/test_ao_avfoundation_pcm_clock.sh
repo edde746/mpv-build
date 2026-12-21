@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Behavioral test for the clock of ao_avfoundation's PCM sink
-# (patches/mpv/pool/0058-avfoundation-start-the-pcm-clock-over-audio-it-holds.patch):
+# (patches/mpv/pool/0058-avfoundation-start-the-pcm-clock-over-audio-it-holds.patch,
+# 0059-avfoundation-log-the-pcm-clock-and-fence-its-observer.patch):
 # test_ao_avfoundation_pcm_clock.m includes the patched audio/out/ao_avfoundation.m
 # and drives its PCM sink against a real, muted AVSampleBufferAudioRenderer.
 # macOS only.

@@ -76,10 +76,11 @@
 # answers an automatic flush without a rate change (plezy#3384;
 # test_ao_avfoundation_pcm_clock.sh).
 0058-avfoundation-start-the-pcm-clock-over-audio-it-holds.patch
-# The PCM sink runs a clock the system stopped under it, skips the reset of a
-# stopped sink, and logs the clock and renderer at its observers (plezy#3384;
+# The PCM sink logs its clock and renderer at every rate change and
+# automatic flush, its observer's late notifications find no freed AO, and
+# the reset of a stopped sink does nothing (plezy#3384;
 # test_ao_avfoundation_pcm_clock.sh).
-0059-avfoundation-run-a-pcm-clock-the-system-stopped.patch
+0059-avfoundation-log-the-pcm-clock-and-fence-its-observer.patch
 # ao_audiounit reads the route's channel layout only for surround, so a
 # stereo grant opens on a route without one (plezy#3384;
 # test_ao_audiounit_no_layout.sh).

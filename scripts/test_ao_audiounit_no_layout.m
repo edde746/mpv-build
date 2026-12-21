@@ -17,26 +17,31 @@
 #include <stdlib.h>
 #include <string.h>
 
-// The route under test: no layout for the output scope.
-static bool route_has_layout;
+// The route under test: a 5.1 layout, none (what the Apple TV's ARC route
+// answers), or one whose size reads but whose contents fail.
+static enum { LAYOUT, NO_LAYOUT, UNREADABLE_LAYOUT } route;
 static OSStatus test_get_property_info(AudioUnit unit, AudioUnitPropertyID id, AudioUnitScope scope,
                                        AudioUnitElement element, UInt32 *size, Boolean *writable)
 {
-    if (id == kAudioUnitProperty_AudioChannelLayout && !route_has_layout)
+    if (id != kAudioUnitProperty_AudioChannelLayout)
+        return AudioUnitGetPropertyInfo(unit, id, scope, element, size, writable);
+    if (route == NO_LAYOUT)
         return kAudioUnitErr_InvalidProperty;
-    return AudioUnitGetPropertyInfo(unit, id, scope, element, size, writable);
+    *size = sizeof(AudioChannelLayout);
+    return noErr;
 }
 static OSStatus test_get_property(AudioUnit unit, AudioUnitPropertyID id, AudioUnitScope scope,
                                   AudioUnitElement element, void *data, UInt32 *size)
 {
-    if (id == kAudioUnitProperty_AudioChannelLayout && route_has_layout) {
-        // A 5.1 route, as a receiver reports one.
-        AudioChannelLayout *layout = data;
-        memset(layout, 0, *size);
-        layout->mChannelLayoutTag = kAudioChannelLayoutTag_MPEG_5_1_A;
-        return noErr;
-    }
-    return AudioUnitGetProperty(unit, id, scope, element, data, size);
+    if (id != kAudioUnitProperty_AudioChannelLayout)
+        return AudioUnitGetProperty(unit, id, scope, element, data, size);
+    if (route == UNREADABLE_LAYOUT)
+        return kAudioUnitErr_InvalidPropertyValue;
+    // A 5.1 route, as a receiver reports one.
+    AudioChannelLayout *layout = data;
+    memset(layout, 0, *size);
+    layout->mChannelLayoutTag = kAudioChannelLayoutTag_MPEG_5_1_A;
+    return noErr;
 }
 
 #define AudioUnitGetPropertyInfo test_get_property_info
@@ -89,10 +94,10 @@ static NSInteger granted_channels(id self, SEL cmd) { return granted; }
 
 // 5.1 float at 48 kHz, as the decoder hands it over, on a route that grants
 // `channels` and has a layout or none.
-static int open_51(struct ao *ao, NSInteger channels, bool layout)
+static int open_51(struct ao *ao, NSInteger channels, int layout)
 {
     granted = channels;
-    route_has_layout = layout;
+    route = layout;
     memset(ao, 0, sizeof(*ao));
     ao->priv = calloc(1, sizeof(struct priv));
     ao->format = AF_FORMAT_FLOAT;
@@ -112,16 +117,23 @@ int main(void)
     class_replaceMethod([AVAudioSession class], @selector(outputNumberOfChannels),
                         (IMP)granted_channels, "q@:");
 
-    int ret = open_51(&ao, 2, false);
+    int ret = open_51(&ao, 2, NO_LAYOUT);
     CHECK(ret >= 0, "a stereo grant opens on a route without a channel layout");
     CHECK(ret < 0 || (ao.channels.num == 2 && filled.num == 2), "in stereo (%d channels)", ao.channels.num);
 
-    ret = open_51(&ao, 6, false);
+    ret = open_51(&ao, 6, NO_LAYOUT);
     CHECK(ret < 0, "a surround grant without a layout does not open on guessed channels");
 
-    ret = open_51(&ao, 6, true);
+    ret = open_51(&ao, 6, LAYOUT);
     CHECK(ret >= 0 && ao.channels.num == 6, "a surround grant with a layout opens in surround (%d channels)",
           ao.channels.num);
+
+    // ta_free() is free() here, so freeing it twice aborts.
+    ret = open_51(&ao, 6, UNREADABLE_LAYOUT);
+    CHECK(ret < 0, "a layout that fails to read fails the open, freed once");
+
+    ret = open_51(&ao, 0, NO_LAYOUT);
+    CHECK(ret < 0, "a grant of no channels (the session's error) still needs a layout");
 
     printf(failures ? "%d FAILED\n" : "all passed\n", failures);
     return failures ? 1 : 0;

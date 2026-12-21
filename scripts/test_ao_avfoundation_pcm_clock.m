@@ -1,10 +1,11 @@
 // Behavioral test for the clock of ao_avfoundation's PCM sink
 // (patches/mpv/pool/0058-avfoundation-start-the-pcm-clock-over-audio-it-holds.patch,
-// 0059-avfoundation-run-a-pcm-clock-the-system-stopped.patch):
+// 0059-avfoundation-log-the-pcm-clock-and-fence-its-observer.patch):
 // start() puts the first audio in the renderer before the synchronizer runs,
 // an automatic flush of a playing sink feeds the renderer again without
-// touching the synchronizer's rate, a clock stopped under a playing sink runs
-// again, and a reset after EOF still stops the clock. It drives the driver the way mpv does,
+// touching the synchronizer's rate, a clock stopped from outside is left to
+// the player, a reset after EOF still stops the clock, and a notification
+// that reaches the observer after uninit() finds no AO. It drives the driver the way mpv does,
 // against a real, muted AVSampleBufferAudioRenderer. The renderer takes audio
 // whether or not an output device plays it, so nothing here waits for the
 // clock to move. Run scripts/test_ao_avfoundation_pcm_clock.sh, which builds it
@@ -88,6 +89,19 @@ int ao_read_data(struct ao *ao, void **data, int samples, int64_t out_time_ns,
     return samples;
 }
 
+// The system notification handlers run on the driver's queue, after the
+// call that posted them.
+static void drain(struct priv *p)
+{
+    dispatch_sync(p->queue, ^{});
+}
+
+static _Atomic int late_calls;
+static void late_handler(struct ao *ao, NSNotification *notification)
+{
+    late_calls++;
+}
+
 static int failures;
 #define CHECK(cond, ...) do { \
     if (!(cond)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } \
@@ -163,6 +177,7 @@ static void *run(void *unused)
         [[NSNotificationCenter defaultCenter]
             postNotificationName:AVSampleBufferAudioRendererWasFlushedAutomaticallyNotification
                           object:p->renderer];
+        drain(p);
         CHECK(rate_changes == changes, "an automatic flush leaves the clock's rate alone (%d changes)",
               rate_changes - changes);
         CHECK(p->synchronizer.rate == 1 && p->pcm_started, "the sink still runs");
@@ -175,6 +190,7 @@ static void *run(void *unused)
         [[NSNotificationCenter defaultCenter]
             postNotificationName:AVSampleBufferAudioRendererWasFlushedAutomaticallyNotification
                           object:p->renderer];
+        drain(p);
         CHECK(!p->pcm_started && p->synchronizer.rate == 0, "a paused sink stops at an automatic flush");
         before = reads;
         audio_out_avfoundation.set_pause(ao, false);
@@ -191,12 +207,15 @@ static void *run(void *unused)
         CHECK(reads > before && read_rate[before] == 0 && p->synchronizer.rate == 1,
               "a start after a reset fills the renderer before the clock runs");
 
-        // The system stops the clock of the playing sink (an interruption):
-        // the renderer would sit on what it holds, so the clock runs again.
+        // The clock stops without the driver asking (an interruption the
+        // player has not paused for yet): the output leaves it to the player,
+        // whose pause and resume run it again.
         [p->synchronizer setRate:0];
-        CHECK(p->synchronizer.rate == 1, "a clock stopped under a playing sink runs again");
-        before = reads;
-        CHECK(read_after(before, INT64_MAX), "and the renderer asks for more");
+        drain(p);
+        CHECK(p->synchronizer.rate == 0 && p->pcm_started, "a clock stopped from outside stays stopped");
+        audio_out_avfoundation.set_pause(ao, true);
+        audio_out_avfoundation.set_pause(ao, false);
+        CHECK(p->synchronizer.rate == 1, "until the player resumes it");
 
         // A sink at EOF still plays what the renderer holds, and the reset of
         // the next seek stops that clock.
@@ -209,7 +228,17 @@ static void *run(void *unused)
         CHECK(p->synchronizer.rate == 0, "and a reset after EOF stops the clock");
 
         [[NSNotificationCenter defaultCenter] removeObserver:observer];
+        AVObserver *late = [p->observer retain];
         audio_out_avfoundation.uninit(ao);
+        // ao_uninit() frees the AO as soon as uninit() returns. Work that
+        // reaches the observer's queue after that finds no AO.
+        ao->priv = NULL;
+        [late observe:@"test_ao_avfoundation_pcm_clock late" object:nil handler:late_handler];
+        [[NSNotificationCenter defaultCenter] postNotificationName:@"test_ao_avfoundation_pcm_clock late"
+                                                            object:nil];
+        [late invalidate];
+        CHECK(late_calls == 0, "a notification after uninit() finds no AO (%d handled)", (int)late_calls);
+        [late release];
     }
     return NULL;
 }
