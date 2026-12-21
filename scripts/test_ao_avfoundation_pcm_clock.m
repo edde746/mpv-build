@@ -137,7 +137,7 @@ static void *run(void *unused)
         if (!ao)
             return NULL;
         struct priv *p = ao->priv;
-        // Posted inside setRate:, on the thread that sets the rate, so every
+        // Posted inside setRate: on macOS, on the thread that sets the rate, so every
         // change the driver makes during a call is counted when it returns.
         id observer = [[NSNotificationCenter defaultCenter]
             addObserverForName:AVSampleBufferRenderSynchronizerRateDidChangeNotification

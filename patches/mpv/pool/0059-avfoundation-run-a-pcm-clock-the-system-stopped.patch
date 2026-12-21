@@ -4,9 +4,10 @@ The synchronizer's rate can change without the driver asking (its header
 names an interruption), and nothing watched for that: a clock stopped
 under a sink the core has playing stands over the audio the renderer
 holds, and the renderer, full, never asks for more. A rate observer now
-runs such a clock again. The driver's own changes reach it from inside
-setRate:, on the queue, so stop() ends the sink before it stops the
-clock.
+runs such a clock again. The driver's own changes mostly reach it from
+inside setRate:, on the queue, so stop() ends the sink before it stops
+the clock. On an Apple TV the notification of a stop() came once inside
+the next start() instead, which sets the rate with its time right after.
 
 stop() returns at once when start() has not run since the last stop():
 every seek resets the output, however many come before a start, and
@@ -23,7 +24,7 @@ driver under a playing sink is 1 again when the call returns (it stayed
 0 before), and a reset after EOF stops the clock.
 
 diff --git a/audio/out/ao_avfoundation.m b/audio/out/ao_avfoundation.m
-index 911ebec..96ed5c1 100644
+index 911ebec..f709e6f 100644
 --- a/audio/out/ao_avfoundation.m
 +++ b/audio/out/ao_avfoundation.m
 @@ -40,6 +40,7 @@
@@ -110,7 +111,7 @@ index 911ebec..96ed5c1 100644
          if (p->pcm_started && !p->pcm_paused) {
              [p->renderer flush];
              p->end_time_av = -1;
-@@ -1116,6 +1144,26 @@ static int control(struct ao *ao, enum aocontrol cmd, void *arg)
+@@ -1116,6 +1144,27 @@ static int control(struct ao *ao, enum aocontrol cmd, void *arg)
      else
          dispatch_sync(p->queue, restart_block);
  }
@@ -119,9 +120,10 @@ index 911ebec..96ed5c1 100644
 +    // The rate also changes without the driver asking (the header names an
 +    // interruption). A clock stopped under a sink the core has playing stands
 +    // over the audio the renderer holds, and the renderer, full, never asks
-+    // for more: it runs again. The driver's own changes come here from inside
-+    // setRate:, on p->queue, after the sink's state already says what they
-+    // are for.
++    // for more: it runs again. The driver's own changes mostly come here from
++    // inside setRate:, on p->queue, after the sink's state already says what
++    // they are for. One can come late, inside the next start() (seen on an
++    // Apple TV); start() sets the rate with its time right after.
 +    void (^rate_block)(void) = ^{
 +        pcm_log_state(ao);
 +        if (p->pcm_started && !p->pcm_paused && p->synchronizer.rate == 0) {
@@ -137,7 +139,7 @@ index 911ebec..96ed5c1 100644
  @end
  
  @implementation AVPLoader
-@@ -1395,6 +1443,7 @@ static int init(struct ao *ao)
+@@ -1395,6 +1444,7 @@ static int init(struct ao *ao)
      }
  #endif
      [center addObserver:p->observer selector:@selector(handleRestartNotification:) name:AVSampleBufferAudioRendererWasFlushedAutomaticallyNotification object:p->renderer];
@@ -145,7 +147,7 @@ index 911ebec..96ed5c1 100644
  
      return CONTROL_OK;
  
-@@ -1464,13 +1513,14 @@ static void uninit(struct ao *ao)
+@@ -1464,13 +1514,14 @@ static void uninit(struct ao *ao)
              p->feed_timer = NULL;
          }
  #endif
