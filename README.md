@@ -242,7 +242,7 @@ header says what it covers. "PR" is `ci.yml`, "main" is `publish.yml`.
 | `platforms/windows/test_pin_packages.py` (python3) | `pin_packages.py` rewrites winbuild's packages onto the pins | PR |
 | `test_ao_avfoundation_fallback.sh` | AVPlayer sink: PCM fallback, no-resource-request log, clock anchor; the test drives the clock and feed ticks (macOS) | PR |
 | `test_ao_avfoundation_pcm_clock.sh` | PCM sink: the clock starts over audio the renderer holds, an automatic flush feeds again without a rate change, a clock stopped from outside runs again, a reset after EOF stops it (patches 0058, 0059; macOS) | PR |
-| `test_ao_audiounit_no_layout.sh` | AudioUnit output: a route without a channel layout opens in stereo (patch 0060; macOS, as Mac Catalyst) | PR |
+| `test_ao_audiounit_no_layout.sh` | AudioUnit output: on a route without a channel layout a stereo grant opens and a surround grant still fails (patch 0060; macOS, as Mac Catalyst) | PR |
 | `test_ao_compressed_audio_option.sh` | the compressed-audio option contract (patch 0019) | main |
 | `test_ao_pcm_lookahead.sh` | bounded PCM lookahead (patch 0015) | main |
 | `test_ao_probe_refusal.sh` | the compressed-audio loader refuses reads past the write head | main |

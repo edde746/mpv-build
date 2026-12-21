@@ -1,14 +1,17 @@
 // Behavioral test for ao_audiounit on a route without a channel layout
-// (patches/mpv/pool/0060-audiounit-play-stereo-on-a-route-without-a-layout.patch):
+// (patches/mpv/pool/0060-audiounit-read-the-channel-layout-only-for-surround.patch):
 // an Apple TV's HDMI route to a TV and on over ARC to a sound bar answers
 // RemoteIO's kAudioUnitProperty_AudioChannelLayout with
-// kAudioUnitErr_InvalidProperty (plezy#3384). The output still opens there, in
-// stereo, rather than failing over to another driver. It opens a real RemoteIO
-// unit (Mac Catalyst) and makes only that one property query fail. Run
-// scripts/test_ao_audiounit_no_layout.sh, which builds it against the patched
-// mpv source.
+// kAudioUnitErr_InvalidProperty (plezy#3384). Where the session grants stereo
+// the output opens there, as stereo needs no layout; where it grants more it
+// still fails, so surround goes to a driver that labels its channels rather
+// than to guessed ones. It opens a real RemoteIO unit (Mac Catalyst or a
+// simulator), fails only that property query and sets the channel count the
+// session grants. Run scripts/test_ao_audiounit_no_layout.sh, which builds it
+// against the patched mpv source.
 
 #include <AudioToolbox/AudioToolbox.h>
+#include <objc/runtime.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -80,38 +83,45 @@ static int failures;
     if (!(cond)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } \
 } while (0)
 
-// 5.1 float at 48 kHz, as the decoder hands it over.
-static int open_51(struct ao *ao)
+// The channel count the session grants.
+static NSInteger granted;
+static NSInteger granted_channels(id self, SEL cmd) { return granted; }
+
+// 5.1 float at 48 kHz, as the decoder hands it over, on a route that grants
+// `channels` and has a layout or none.
+static int open_51(struct ao *ao, NSInteger channels, bool layout)
 {
+    granted = channels;
+    route_has_layout = layout;
     memset(ao, 0, sizeof(*ao));
     ao->priv = calloc(1, sizeof(struct priv));
     ao->format = AF_FORMAT_FLOAT;
     ao->samplerate = 48000;
     ao->channels = (struct mp_chmap)MP_CHMAP_INIT_STEREO;
     ao->channels.num = 6;
-    return audio_out_audiounit.init(ao);
+    int ret = audio_out_audiounit.init(ao);
+    if (ret >= 0)
+        audio_out_audiounit.uninit(ao);
+    free(ao->priv);
+    return ret;
 }
 
 int main(void)
 {
     struct ao ao;
+    class_replaceMethod([AVAudioSession class], @selector(outputNumberOfChannels),
+                        (IMP)granted_channels, "q@:");
 
-    route_has_layout = false;
-    int ret = open_51(&ao);
-    CHECK(ret >= 0, "the output opens on a route without a channel layout");
-    if (ret >= 0) {
-        CHECK(ao.channels.num == 2 && filled.num == 2,
-              "in stereo (%d channels)", ao.channels.num);
-        audio_out_audiounit.uninit(&ao);
-    }
-    free(ao.priv);
+    int ret = open_51(&ao, 2, false);
+    CHECK(ret >= 0, "a stereo grant opens on a route without a channel layout");
+    CHECK(ret < 0 || (ao.channels.num == 2 && filled.num == 2), "in stereo (%d channels)", ao.channels.num);
 
-    route_has_layout = true;
-    ret = open_51(&ao);
-    CHECK(ret >= 0, "the output opens on a route with a layout");
-    if (ret >= 0)
-        audio_out_audiounit.uninit(&ao);
-    free(ao.priv);
+    ret = open_51(&ao, 6, false);
+    CHECK(ret < 0, "a surround grant without a layout does not open on guessed channels");
+
+    ret = open_51(&ao, 6, true);
+    CHECK(ret >= 0 && ao.channels.num == 6, "a surround grant with a layout opens in surround (%d channels)",
+          ao.channels.num);
 
     printf(failures ? "%d FAILED\n" : "all passed\n", failures);
     return failures ? 1 : 0;

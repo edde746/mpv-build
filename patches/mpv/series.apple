@@ -80,6 +80,7 @@
 # stopped sink, and logs the clock and renderer at its observers (plezy#3384;
 # test_ao_avfoundation_pcm_clock.sh).
 0059-avfoundation-run-a-pcm-clock-the-system-stopped.patch
-# ao_audiounit opens in stereo on a route that reports no channel layout
-# (-10879) instead of failing (plezy#3384; test_ao_audiounit_no_layout.sh).
-0060-audiounit-play-stereo-on-a-route-without-a-layout.patch
+# ao_audiounit reads the route's channel layout only for surround, so a
+# stereo grant opens on a route without one (plezy#3384;
+# test_ao_audiounit_no_layout.sh).
+0060-audiounit-read-the-channel-layout-only-for-surround.patch
