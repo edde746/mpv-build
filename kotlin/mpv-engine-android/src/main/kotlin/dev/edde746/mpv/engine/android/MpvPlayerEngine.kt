@@ -1421,8 +1421,11 @@ public class MpvPlayerEngine(
                 // the video (as the Apple engine on iOS), they keep the video's proportions on every screen shape, and
                 // `sub-pos` moves them by shares of the picture: the controls' lift is the part of them over it
                 // (subtitleFrame, from osd-dimensions). The style's margins (and a picture running past the surface,
-                // applyVideoLayout) place them by the screen instead.
-                setOption("sub-scale-with-window", "no")
+                // applyVideoLayout) place them by the screen instead. A TV is always landscape and the screen's shape is
+                // the one subtitles are authored for: sized by the video, a letterboxed film's text shrinks with its
+                // picture, so a TV keeps mpv's sizing by the screen (as the Apple engine on tvOS); `sub-pos` still
+                // places them in the picture.
+                if (!options.tv) setOption("sub-scale-with-window", "no")
                 setOption("sub-use-margins", yesNo(subtitleStyle.useMargins))
                 options.logLevel?.let(::setLogLevel)
                 // The user's mpv.conf after the engine's own options; every later engine write yields to it
