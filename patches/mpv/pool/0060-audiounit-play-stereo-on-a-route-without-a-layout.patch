@@ -1,0 +1,58 @@
+ao_audiounit: play stereo on a route without a channel layout
+
+An Apple TV whose HDMI goes to a TV and on over ARC to a sound bar
+answers RemoteIO's kAudioUnitProperty_AudioChannelLayout on the output
+scope with kAudioUnitErr_InvalidProperty (-10879), and ao_audiounit
+failed to open there, so PCM went to the next driver (plezy#3384). The
+query only names the channels past the first two; without it the
+output is stereo, as ao_coreaudio's is for a device without layouts.
+
+test_ao_audiounit_no_layout.sh opens a real RemoteIO unit (Mac
+Catalyst) whose layout query fails: it opened in stereo, where it
+failed before.
+
+diff --git a/audio/out/ao_audiounit.m b/audio/out/ao_audiounit.m
+index fbbfd6b..20ec3f6 100644
+--- a/audio/out/ao_audiounit.m
++++ b/audio/out/ao_audiounit.m
+@@ -153,22 +153,27 @@ static bool init_audiounit(struct ao *ao)
+ 
+     err = au_get_ary(p->audio_unit, kAudioUnitProperty_AudioChannelLayout, kAudioUnitScope_Output,
+                      0, (void**)&layout, &size);
+-    CHECK_CA_ERROR_L(coreaudio_error_audiounit,
+-                     "unable to retrieve audio unit channel layout");
+-
+-    MP_VERBOSE(ao, "AU channel layout tag: %x (%x)\n", layout->mChannelLayoutTag, layout->mChannelBitmap);
+-
+-    layout = convert_layout(layout, &size);
+-    if (!layout) {
+-        MP_ERR(ao, "unable to convert channel layout to list format\n");
+-        goto coreaudio_error_audiounit;
+-    }
++    // Some HDMI routes have no layout to report (kAudioUnitErr_InvalidProperty).
++    // Then nothing says where a channel past the first two plays, and the
++    // output is stereo, as ao_coreaudio's is for a device without layouts.
++    if (!CHECK_CA_WARN("unable to retrieve audio unit channel layout"))
++        layout = NULL;
++
++    if (layout) {
++        MP_VERBOSE(ao, "AU channel layout tag: %x (%x)\n", layout->mChannelLayoutTag, layout->mChannelBitmap);
++
++        layout = convert_layout(layout, &size);
++        if (!layout) {
++            MP_ERR(ao, "unable to convert channel layout to list format\n");
++            goto coreaudio_error_audiounit;
++        }
+ 
+-    for (UInt32 i = 0; i < layout->mNumberChannelDescriptions; i++) {
+-        MP_VERBOSE(ao, "channel map: %i: %u\n", i, layout->mChannelDescriptions[i].mChannelLabel);
++        for (UInt32 i = 0; i < layout->mNumberChannelDescriptions; i++) {
++            MP_VERBOSE(ao, "channel map: %i: %u\n", i, layout->mChannelDescriptions[i].mChannelLabel);
++        }
+     }
+ 
+-    if (instance.outputNumberOfChannels <= 2) {
++    if (!layout || instance.outputNumberOfChannels <= 2) {
+         ao->channels = (struct mp_chmap)MP_CHMAP_INIT_STEREO;
+         MP_VERBOSE(ao, "using stereo output\n");
+     } else {
