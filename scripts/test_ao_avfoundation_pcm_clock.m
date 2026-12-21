@@ -1,8 +1,11 @@
 // Behavioral test for the clock of ao_avfoundation's PCM sink
-// (patches/mpv/pool/0058-avfoundation-start-the-pcm-clock-over-audio-it-holds.patch):
+// (patches/mpv/pool/0058-avfoundation-start-the-pcm-clock-over-audio-it-holds.patch,
+// 0059-avfoundation-log-the-pcm-clock-and-fence-its-observer.patch):
 // start() puts the first audio in the renderer before the synchronizer runs,
-// and an automatic flush of a playing sink feeds the renderer again without
-// touching the synchronizer's rate. It drives the driver the way mpv does,
+// an automatic flush of a playing sink feeds the renderer again without
+// touching the synchronizer's rate, a clock stopped from outside is left to
+// the player, a reset after EOF still stops the clock, and a notification
+// that reaches the observer after uninit() finds no AO. It drives the driver the way mpv does,
 // against a real, muted AVSampleBufferAudioRenderer. The renderer takes audio
 // whether or not an output device plays it, so nothing here waits for the
 // clock to move. Run scripts/test_ao_avfoundation_pcm_clock.sh, which builds it
@@ -26,10 +29,12 @@ static float read_rate[4096];
 static int64_t read_lead_ns[4096];
 static dispatch_semaphore_t read_signal;
 static _Atomic int rate_changes;
+// The decoder's audio ends at the next read.
+static _Atomic bool at_eof;
 int64_t mp_time_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 void ao_request_reload(struct ao *ao) { abort(); }
 void ao_request_pcm_fallback(struct ao *ao) { abort(); }
-void ao_stop_streaming(struct ao *ao) { abort(); }
+void ao_stop_streaming(struct ao *ao) {}
 void ao_set_end_time_ns(struct ao *ao, int64_t out_time_ns) { abort(); }
 bool af_fmt_is_spdif(int format) { return false; }
 int af_fmt_to_bytes(int format) { return 4; }
@@ -80,8 +85,21 @@ int ao_read_data(struct ao *ao, void **data, int samples, int64_t out_time_ns,
     }
     reads = n + 1;
     dispatch_semaphore_signal(read_signal);
-    *eof = false;
+    *eof = at_eof;
     return samples;
+}
+
+// The system notification handlers run on the driver's queue, after the
+// call that posted them.
+static void drain(struct priv *p)
+{
+    dispatch_sync(p->queue, ^{});
+}
+
+static _Atomic int late_calls;
+static void late_handler(struct ao *ao, NSNotification *notification)
+{
+    late_calls++;
 }
 
 static int failures;
@@ -133,7 +151,7 @@ static void *run(void *unused)
         if (!ao)
             return NULL;
         struct priv *p = ao->priv;
-        // Posted inside setRate:, on the thread that sets the rate, so every
+        // Posted inside setRate: on macOS, on the thread that sets the rate, so every
         // change the driver makes during a call is counted when it returns.
         id observer = [[NSNotificationCenter defaultCenter]
             addObserverForName:AVSampleBufferRenderSynchronizerRateDidChangeNotification
@@ -159,6 +177,7 @@ static void *run(void *unused)
         [[NSNotificationCenter defaultCenter]
             postNotificationName:AVSampleBufferAudioRendererWasFlushedAutomaticallyNotification
                           object:p->renderer];
+        drain(p);
         CHECK(rate_changes == changes, "an automatic flush leaves the clock's rate alone (%d changes)",
               rate_changes - changes);
         CHECK(p->synchronizer.rate == 1 && p->pcm_started, "the sink still runs");
@@ -171,6 +190,7 @@ static void *run(void *unused)
         [[NSNotificationCenter defaultCenter]
             postNotificationName:AVSampleBufferAudioRendererWasFlushedAutomaticallyNotification
                           object:p->renderer];
+        drain(p);
         CHECK(!p->pcm_started && p->synchronizer.rate == 0, "a paused sink stops at an automatic flush");
         before = reads;
         audio_out_avfoundation.set_pause(ao, false);
@@ -187,8 +207,38 @@ static void *run(void *unused)
         CHECK(reads > before && read_rate[before] == 0 && p->synchronizer.rate == 1,
               "a start after a reset fills the renderer before the clock runs");
 
+        // The clock stops without the driver asking (an interruption the
+        // player has not paused for yet): the output leaves it to the player,
+        // whose pause and resume run it again.
+        [p->synchronizer setRate:0];
+        drain(p);
+        CHECK(p->synchronizer.rate == 0 && p->pcm_started, "a clock stopped from outside stays stopped");
+        audio_out_avfoundation.set_pause(ao, true);
+        audio_out_avfoundation.set_pause(ao, false);
+        CHECK(p->synchronizer.rate == 1, "until the player resumes it");
+
+        // A sink at EOF still plays what the renderer holds, and the reset of
+        // the next seek stops that clock.
+        audio_out_avfoundation.reset(ao);
+        at_eof = true;
+        audio_out_avfoundation.start(ao);
+        at_eof = false;
+        CHECK(!p->pcm_started && p->synchronizer.rate == 1, "a sink that reaches EOF plays out its audio");
+        audio_out_avfoundation.reset(ao);
+        CHECK(p->synchronizer.rate == 0, "and a reset after EOF stops the clock");
+
         [[NSNotificationCenter defaultCenter] removeObserver:observer];
+        AVObserver *late = [p->observer retain];
         audio_out_avfoundation.uninit(ao);
+        // ao_uninit() frees the AO as soon as uninit() returns. Work that
+        // reaches the observer's queue after that finds no AO.
+        ao->priv = NULL;
+        [late observe:@"test_ao_avfoundation_pcm_clock late" object:nil handler:late_handler];
+        [[NSNotificationCenter defaultCenter] postNotificationName:@"test_ao_avfoundation_pcm_clock late"
+                                                            object:nil];
+        [late invalidate];
+        CHECK(late_calls == 0, "a notification after uninit() finds no AO (%d handled)", (int)late_calls);
+        [late release];
     }
     return NULL;
 }

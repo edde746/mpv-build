@@ -272,6 +272,10 @@ jobs:
       - name: Test AVFoundation PCM clock
         run: bash scripts/test_ao_avfoundation_pcm_clock.sh
 
+      # A real RemoteIO unit (Mac Catalyst) whose channel layout query fails.
+      - name: Test AudioUnit without a channel layout
+        run: bash scripts/test_ao_audiounit_no_layout.sh
+
       # The Swift side exactly as libmpv's tvOS slice compiles it, against the
       # pinned SpatialAudioBridge; only the Rust core is left to publish.
       - name: Compile the spatial bridge for tvOS
