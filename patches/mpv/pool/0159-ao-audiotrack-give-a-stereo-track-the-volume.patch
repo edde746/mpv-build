@@ -1,0 +1,151 @@
+Subject: [PATCH] ao_audiotrack: give a stereo track the volume
+
+The core scales the samples by volume and mute as the output reads them. A
+PCM AudioTrack holds half a second of samples already read (0121), so a
+mute or a volume change was heard up to that much later.
+
+ao_driver gains an optional set_volume. ao_set_gain hands it the gain up to
+1, and the samples keep only what is above it, so amplification, the
+volume curve and replay gain come out as before. ao_audiotrack answers it
+with AudioTrack.setVolume, which scales what the track holds as well, and
+gives the volume to every replacement track.
+
+Only mono and stereo PCM takes it. AudioFlinger always mixes those itself.
+A track of more channels may get a direct output, where the volume is the
+HAL's to apply: setVolume succeeds even if the HAL ignores it or can only
+mute. Those tracks keep the scaled samples and the delay.
+
+diff --git a/audio/out/ao.c b/audio/out/ao.c
+index 896dd6a..f572a3b 100644
+--- a/audio/out/ao.c
++++ b/audio/out/ao.c
+@@ -618,6 +618,10 @@ void ao_print_devices(struct mpv_global *global, struct mp_log *log,
+ 
+ void ao_set_gain(struct ao *ao, float gain)
+ {
++    // The samples carry only what the device cannot apply: amplification.
++    if (ao->driver_initialized && ao->driver->set_volume &&
++        ao->driver->set_volume(ao, MPMIN(gain, 1.0f)))
++        gain = MPMAX(gain, 1.0f);
+     atomic_store(&ao->gain, gain);
+ }
+ 
+diff --git a/audio/out/ao_audiotrack.c b/audio/out/ao_audiotrack.c
+index 711c0ef..20092c6 100644
+--- a/audio/out/ao_audiotrack.c
++++ b/audio/out/ao_audiotrack.c
+@@ -212,6 +212,7 @@ struct priv {
+     bool ts_reset_pending;     // check the timestamp against the head next fetch
+     int64_t latency_warn_ns;   // rate limit for the delay tripwire
+     int track_frames;          // the PCM track's frameCount, for getLatency()
++    float volume;              // set_volume's, under track_lock; each track gets it
+ 
+     // Accounting/parser state belongs to this generation, under lock. Only
+     // the worker touches the buffers; reset never clears or frees their data.
+@@ -427,6 +428,7 @@ static struct JNIAudioTrack {
+     jmethodID getUnderrunCount;
+     jmethodID getNativeOutputSampleRate;
+     jmethodID getAudioSessionId;
++    jmethodID setVolume;
+     jint STATE_INITIALIZED;
+     jint PLAYSTATE_STOPPED;
+     jint PLAYSTATE_PAUSED;
+@@ -464,6 +466,7 @@ static const struct MPJniField AudioTrack_mapping[] = {
+     {"getRoutedDevice", "()Landroid/media/AudioDeviceInfo;", MP_JNI_METHOD, OFFSET(getRoutedDevice), 0},
+     {"getUnderrunCount", "()I", MP_JNI_METHOD, OFFSET(getUnderrunCount), 0},
+     {"getAudioSessionId", "()I", MP_JNI_METHOD, OFFSET(getAudioSessionId), 1},
++    {"setVolume", "(F)I", MP_JNI_METHOD, OFFSET(setVolume), 0},
+     {"WRITE_BLOCKING", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(WRITE_BLOCKING), 0},
+     {"WRITE_NON_BLOCKING", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(WRITE_NON_BLOCKING), 0},
+     {"STATE_INITIALIZED", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(STATE_INITIALIZED), 1},
+@@ -1025,6 +1028,19 @@ static void AudioTrack_releaseNormalizer(struct ao *ao)
+     MP_JNI_GLOBAL_FREEP(&p->normalizer);
+ }
+ 
++// Give the current track p->volume. track_lock held, or no other thread yet.
++static bool AudioTrack_applyVolume(struct ao *ao)
++{
++    struct priv *p = ao->priv;
++    JNIEnv *env = MP_JNI_GET_ENV(ao);
++    jint ret = MP_JNI_CALL_INT(p->audiotrack, AudioTrack.setVolume, (double)p->volume);
++    if (MP_JNI_EXCEPTION_LOG(ao) < 0 || ret != 0) { // AudioTrack.SUCCESS
++        MP_WARN(ao, "AudioTrack.setVolume failed (%d)\n", (int)ret);
++        return false;
++    }
++    return true;
++}
++
+ static int AudioTrack_New(struct ao *ao)
+ {
+     struct priv *p = ao->priv;
+@@ -1136,6 +1152,8 @@ static int AudioTrack_New(struct ao *ao)
+     if (!p->audiotrack)
+         return -1;
+ 
++    if (p->volume != 1.0f)
++        AudioTrack_applyVolume(ao);
+     AudioTrack_attachNormalizer(ao);
+     return 0;
+ }
+@@ -4140,6 +4158,7 @@ static int init(struct ao *ao)
+         return -1;
+ 
+     p->raw_rate_mult = 1;
++    p->volume = 1.0f;
+ 
+     const bool spdif = af_fmt_is_spdif(ao->format);
+ 
+@@ -4615,6 +4634,28 @@ static bool set_pause(struct ao *ao, bool paused)
+     return true;
+ }
+ 
++// The track holds half a second of PCM, so a volume or mute applied to the
++// samples as they are read is heard that much later; the track's own volume is
++// heard at once. Only for mono and stereo, which AudioFlinger always mixes.
++// More channels may get a direct output, whose volume is the HAL's to apply:
++// setVolume succeeds there even where the HAL ignores it or only mutes, so
++// those samples are scaled as they are read.
++static bool set_volume(struct ao *ao, float volume)
++{
++    struct priv *p = ao->priv;
++    if (!AudioTrack.setVolume || af_fmt_is_spdif(ao->format) || ao->channels.num > 2)
++        return false;
++    mp_mutex_lock(&p->track_lock);
++    const float previous = p->volume;
++    p->volume = volume;
++    // Without a track its replacement is pending and gets the volume.
++    const bool ok = volume == previous || !p->audiotrack || AudioTrack_applyVolume(ao);
++    if (!ok)
++        p->volume = previous;
++    mp_mutex_unlock(&p->track_lock);
++    return ok;
++}
++
+ #define OPT_BASE_STRUCT struct priv
+ 
+ const struct ao_driver audio_out_audiotrack = {
+@@ -4625,6 +4666,7 @@ const struct ao_driver audio_out_audiotrack = {
+     .reset     = stop,
+     .start     = start,
+     .set_pause = set_pause,
++    .set_volume = set_volume,
+     .priv_size = sizeof(struct priv),
+     .priv_defaults = &(const OPT_BASE_STRUCT) {
+         .cfg_pcm_float = 1,
+diff --git a/audio/out/internal.h b/audio/out/internal.h
+index b8c5426..0e7188b 100644
+--- a/audio/out/internal.h
++++ b/audio/out/internal.h
+@@ -174,6 +174,12 @@ struct ao_driver {
+     // push based: return mandatory stream information
+     void (*get_state)(struct ao *ao, struct mp_pcm_state *state);
+ 
++    // Optional. Scale everything the device plays by volume (0 to 1), what it
++    // already holds included. Returns false if it cannot; the core then
++    // scales the samples as they are read or written. Called on the core
++    // thread without locks.
++    bool (*set_volume)(struct ao *ao, float volume);
++
+     // Return the list of devices currently available in the system. Use
+     // ao_device_list_add() to add entries. The selected device will be set as
+     // ao->device (using ao_device_desc.name).

@@ -398,11 +398,32 @@ Folded in, in series order:
     the output size and source crop for each gravity, sample aspects and
     the 8K cap.
 
+* Fixes from the 2026-12 review of the series:
+
+    - Picture in picture draws every item of a frame's list (a second
+      subtitle replaced the first, and both were drawn again every frame),
+      into a copy of a decoded frame, never into the decoder's own buffer: a
+      paused redraw blended the subtitle twice, and it stayed in the picture
+      after leaving picture in picture. Over PQ and HLG subtitle white is
+      reference white (203 nits), not the signal's peak (the "avf hdr osd
+      core" region, test_avf_pip_frame_space_osd.sh).
+    - An uploaded full range frame gets a full range buffer, and BT.601 and
+      P3 primaries are tagged as BT.709 and BT.2020 were.
+    - A crop (Matroska's PixelCrop, --video-crop) is attached as the clean
+      aperture, which the display layer shows and shapes the picture by; the
+      user shaders and the picture in picture canvas take the cropped part.
+    - Every entry point drains an autorelease pool. The VO thread has none of
+      its own, and AVFoundation autoreleased about three objects a frame on
+      it.
+    - An untimed frame waits up to 50 ms for the renderer instead of being
+      dropped at once, a --wid that is no AVSampleBufferDisplayLayer fails
+      the VO instead of crashing, and uninit frees the hwdec device list.
+
 diff --git a/meson.build b/meson.build
-index f6f8e7f..55612b4 100644
+index 50ae24a..a643b35 100644
 --- a/meson.build
 +++ b/meson.build
-@@ -823,6 +823,22 @@ if features['avfoundation']
+@@ -824,6 +824,22 @@ if features['avfoundation']
      sources += files('audio/out/ao_avfoundation.m')
  endif
  
@@ -1427,10 +1448,10 @@ index 0000000..a738e00
 +
 +#endif // HAVE_VULKAN && HAVE_MOLTENVK
 diff --git a/video/out/vo.c b/video/out/vo.c
-index c9cde30..582acbe 100644
+index 36db5a6..e3635b2 100644
 --- a/video/out/vo.c
 +++ b/video/out/vo.c
-@@ -46,6 +46,7 @@
+@@ -47,6 +47,7 @@
  #include "osdep/io.h"
  #include "osdep/threads.h"
  
@@ -1438,7 +1459,7 @@ index c9cde30..582acbe 100644
  extern const struct vo_driver video_out_mediacodec_embed;
  extern const struct vo_driver video_out_x11;
  extern const struct vo_driver video_out_vdpau;
-@@ -69,6 +70,9 @@ extern const struct vo_driver video_out_kitty;
+@@ -70,6 +71,9 @@ extern const struct vo_driver video_out_kitty;
  
  static const struct vo_driver *const video_out_drivers[] =
  {
@@ -1450,10 +1471,10 @@ index c9cde30..582acbe 100644
      &video_out_gpu,
 diff --git a/video/out/vo_avfoundation.m b/video/out/vo_avfoundation.m
 new file mode 100644
-index 0000000..50bf220
+index 0000000..ee77cbe
 --- /dev/null
 +++ b/video/out/vo_avfoundation.m
-@@ -0,0 +1,5162 @@
+@@ -0,0 +1,5379 @@
 +/*
 + * This file is part of mpv.
 + *
@@ -1868,6 +1889,8 @@ index 0000000..50bf220
 +    double next_pts;
 +    CMTimebaseRef timebase;
 +    int64_t next_present_host_ns;
++    // The core gave the frame being drawn a time to be shown at.
++    bool next_timed;
 +    // Latest host stamp given to a video frame; see avf_host_present_ns().
 +    int64_t last_host_present_ns;
 +    int64_t next_media_pts_ns;
@@ -1945,6 +1968,7 @@ index 0000000..50bf220
 +    } perf;
 +
 +    // Compositing mode support
++    struct avf_hdr_osd *hdr_osd;    // hdr_osd_for_frame()
 +    __strong id<MTLDevice> mtlDevice;
 +    __strong CIContext *ciContext;
 +    CVPixelBufferPoolRef outputPool;
@@ -2649,22 +2673,23 @@ index 0000000..50bf220
 +// still produces a frame-sized buffer. Non-square source pixels squeeze the
 +// text exactly as the display layer stretches the frame back out, which is the
 +// convention osd_res_from_image_params() uses for the same job.
-+static struct avf_render_geometry avf_frame_space_geometry(int frame_w, int frame_h,
++//
++// crop is the part of the frame that is presented; the canvas covers only that.
++static struct avf_render_geometry avf_frame_space_geometry(struct mp_rect crop,
 +                                                          int p_w, int p_h)
 +{
-+    if (frame_w <= 0 || frame_h <= 0)
++    int w = crop.x1 - crop.x0, h = crop.y1 - crop.y0;
++    if (w <= 0 || h <= 0)
 +        return (struct avf_render_geometry){0};
 +
-+    struct mp_rect frame = {0, 0, frame_w, frame_h};
-+
 +    return (struct avf_render_geometry){
-+        .w = frame_w,
-+        .h = frame_h,
-+        .src = frame,
-+        .dst = frame,
++        .w = w,
++        .h = h,
++        .src = crop,
++        .dst = {0, 0, w, h},
 +        .osd_res = {
-+            .w = frame_w,
-+            .h = frame_h,
++            .w = w,
++            .h = h,
 +            .display_par = p_w > 0 && p_h > 0 ? p_h / (double)p_w : 1.0,
 +        },
 +    };
@@ -2733,8 +2758,10 @@ index 0000000..50bf220
 +        frame_h = vo->params ? vo->params->h : 0;
 +
 +    if (should_use_frame_space_osd(p)) {
-+        return avf_frame_space_geometry(frame_w, frame_h,
-+                                        vo->params ? vo->params->p_w : 1,
++        struct mp_rect crop = {0, 0, frame_w, frame_h};
++        if (vo->params && mp_image_crop_valid(vo->params))
++            crop = vo->params->crop;
++        return avf_frame_space_geometry(crop, vo->params ? vo->params->p_w : 1,
 +                                        vo->params ? vo->params->p_h : 1);
 +    }
 +
@@ -3077,6 +3104,8 @@ index 0000000..50bf220
 +    dispatch_release(ready);
 +}
 +
++#define AVF_UNTIMED_READY_WAIT_NS MP_TIME_MS_TO_NS(50)
++
 +static bool wait_until_ready_for_more_media_data(struct vo *vo, int64_t present_host_ns)
 +{
 +    struct priv *p = vo->priv;
@@ -3089,15 +3118,20 @@ index 0000000..50bf220
 +        return true;
 +    }
 +
++    // An untimed frame (a redraw) has no deadline to miss, and may be the only
++    // one for a long while. A queue that is full right after a pause makes room
++    // within a frame or two, and a flush leaves the renderer refusing samples
++    // for under a millisecond.
++    //
 +    // A renderer that reports not-ready while the frame's deadline is still
 +    // far away is back-pressure, not a failure: frames arrive up to
 +    // queue-lead-ms ahead of their presentation time, and at high playback
 +    // rates the renderer's queue fills long before frames are due. Pace to
 +    // the drain rate by waiting until shortly before the deadline (#1484).
 +    int64_t start = mp_time_ns();
-+    int64_t give_up = present_host_ns > 0
-+        ? present_host_ns - MP_TIME_MS_TO_NS(4)
-+        : start + MP_TIME_MS_TO_NS(2);
++    int64_t give_up = present_host_ns - MP_TIME_MS_TO_NS(4);
++    if (!p->next_timed)
++        give_up = MPMAX(give_up, start + AVF_UNTIMED_READY_WAIT_NS);
 +
 +    if (give_up <= start) {
 +        MP_VERBOSE(vo, "Display layer not ready %.2f ms before PTS; dropping frame\n",
@@ -3272,6 +3306,14 @@ index 0000000..50bf220
 +    switch (primaries) {
 +    case PL_COLOR_PRIM_BT_709:
 +        return kCVImageBufferColorPrimaries_ITU_R_709_2;
++    case PL_COLOR_PRIM_BT_601_525:
++        return kCVImageBufferColorPrimaries_SMPTE_C;
++    case PL_COLOR_PRIM_BT_601_625:
++        return kCVImageBufferColorPrimaries_EBU_3213;
++    case PL_COLOR_PRIM_DCI_P3:
++        return kCVImageBufferColorPrimaries_DCI_P3;
++    case PL_COLOR_PRIM_DISPLAY_P3:
++        return kCVImageBufferColorPrimaries_P3_D65;
 +    case PL_COLOR_PRIM_BT_2020:
 +        return kCVImageBufferColorPrimaries_ITU_R_2020;
 +    default:
@@ -3577,6 +3619,59 @@ index 0000000..50bf220
 +    }
 +}
 +
++// The number under key in the clean aperture dictionary, or `missing`.
++static double clean_aperture_value(CFDictionaryRef aperture, CFStringRef key,
++                                   double missing)
++{
++    CFTypeRef n = CFDictionaryGetValue(aperture, key);
++    if (n && CFGetTypeID(n) == CFArrayGetTypeID()) {
++        // A rational: numerator, denominator.
++        CFTypeRef num = CFArrayGetCount(n) == 2 ? CFArrayGetValueAtIndex(n, 0) : NULL;
++        CFTypeRef den = num ? CFArrayGetValueAtIndex(n, 1) : NULL;
++        double d = den ? [(__bridge NSNumber *)den doubleValue] : 0;
++        return d ? [(__bridge NSNumber *)num doubleValue] / d : missing;
++    }
++    return n && CFGetTypeID(n) == CFNumberGetTypeID()
++        ? [(__bridge NSNumber *)n doubleValue] : missing;
++}
++
++// The display layer shows, and shapes the picture by, a buffer's clean
++// aperture: say there which part of the buffer crop is. A buffer without one is
++// shown whole. As for the pixel aspect, only a difference is written, and a
++// recycled buffer loses an aperture that is no longer wanted.
++static void tag_pixel_buffer_crop(CVPixelBufferRef pixbuf, struct mp_rect crop)
++{
++    double bw = CVPixelBufferGetWidth(pixbuf), bh = CVPixelBufferGetHeight(pixbuf);
++    double w = mp_rect_w(crop), h = mp_rect_h(crop);
++    // From the centre of the buffer to the centre of the aperture.
++    double x = (crop.x0 + crop.x1 - bw) / 2, y = (crop.y0 + crop.y1 - bh) / 2;
++
++    double have_w = bw, have_h = bh, have_x = 0, have_y = 0;
++    CFTypeRef have = CVBufferGetAttachment(pixbuf, kCVImageBufferCleanApertureKey, NULL);
++    if (have && CFGetTypeID(have) == CFDictionaryGetTypeID()) {
++        have_w = clean_aperture_value(have, kCVImageBufferCleanApertureWidthKey, bw);
++        have_h = clean_aperture_value(have, kCVImageBufferCleanApertureHeightKey, bh);
++        have_x = clean_aperture_value(have, kCVImageBufferCleanApertureHorizontalOffsetKey, 0);
++        have_y = clean_aperture_value(have, kCVImageBufferCleanApertureVerticalOffsetKey, 0);
++    }
++    if (have_w == w && have_h == h && have_x == x && have_y == y)
++        return;
++
++    if (w == bw && h == bh) {
++        CVBufferRemoveAttachment(pixbuf, kCVImageBufferCleanApertureKey);
++        return;
++    }
++    NSDictionary *aperture = @{
++        (id)kCVImageBufferCleanApertureWidthKey: @(w),
++        (id)kCVImageBufferCleanApertureHeightKey: @(h),
++        (id)kCVImageBufferCleanApertureHorizontalOffsetKey: @(x),
++        (id)kCVImageBufferCleanApertureVerticalOffsetKey: @(y),
++    };
++    CVBufferSetAttachment(pixbuf, kCVImageBufferCleanApertureKey,
++                          (__bridge CFDictionaryRef)aperture,
++                          kCVAttachmentMode_ShouldPropagate);
++}
++
 +static void copy_pixel_buffer_attachment(CVBufferRef src, CVBufferRef dst,
 +                                         CFStringRef key)
 +{
@@ -3638,6 +3733,91 @@ index 0000000..50bf220
 +        *kr = 0.299;
 +        *kb = 0.114;
 +    }
++}
++
++// --- avf hdr osd core (host-testable; keep freestanding) ---
++// A subtitle drawn into an HDR frame needs the frame's code values: SDR values
++// written as they are put white at the signal's peak (10000 nits in PQ).
++// Linearize them (sRGB as gamma 2.2), convert BT.709 to BT.2020 primaries,
++// place white at the 203 nits mpv shows SDR white at, and encode with the
++// frame's transfer.
++#define AVF_HDR_OSD_STEPS 4096
++
++struct avf_hdr_osd {
++    bool valid, hlg;
++    float linear[256];
++    // Code value (0 to 1) of (i / AVF_HDR_OSD_STEPS)^2 times SDR white: the
++    // square spends the steps on the dark end, as the transfers do.
++    float encode[AVF_HDR_OSD_STEPS + 1];
++};
++
++static double avf_hdr_encode(double linear, bool hlg)
++{
++    double nits = linear * 203.0;
++    if (hlg) {
++        // Display to scene light on the nominal 1000 nit display (gamma 1.2,
++        // per channel, which keeps grey exact), then the HLG OETF.
++        double e = pow(nits / 1000.0, 1.0 / 1.2);
++        return e <= 1.0 / 12.0 ? sqrt(3.0 * e)
++                               : 0.17883277 * log(12.0 * e - 0.28466892) + 0.55991073;
++    }
++    double y = pow(nits / 10000.0, 0.1593017578125);
++    return pow((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y), 78.84375);
++}
++
++static void avf_hdr_osd_init(struct avf_hdr_osd *t, bool hlg)
++{
++    if (t->valid && t->hlg == hlg)
++        return;
++    for (int i = 0; i < 256; i++)
++        t->linear[i] = pow(i / 255.0, 2.2);
++    for (int i = 0; i <= AVF_HDR_OSD_STEPS; i++) {
++        double x = i / (double)AVF_HDR_OSD_STEPS;
++        t->encode[i] = avf_hdr_encode(x * x, hlg);
++    }
++    t->hlg = hlg;
++    t->valid = true;
++}
++
++// px: premultiplied BGRA with alpha above 0. rgb: the frame's code values, 0 to
++// 1, premultiplied.
++static void avf_hdr_osd_convert(const struct avf_hdr_osd *t, const uint8_t *px,
++                                double rgb[3])
++{
++    static const double bt709_to_bt2020[3][3] = {
++        {0.627404, 0.329283, 0.043313},
++        {0.069097, 0.919540, 0.011362},
++        {0.016391, 0.088013, 0.895595},
++    };
++    int a = px[3];
++    double linear[3];
++    for (int c = 0; c < 3; c++) {
++        int v = (px[2 - c] * 255 + a / 2) / a;
++        linear[c] = t->linear[v < 255 ? v : 255];
++    }
++    for (int c = 0; c < 3; c++) {
++        const double *m = bt709_to_bt2020[c];
++        double x = m[0] * linear[0] + m[1] * linear[1] + m[2] * linear[2];
++        x = fmin(x, 1.0);
++        rgb[c] = t->encode[(int)(sqrt(x) * AVF_HDR_OSD_STEPS + 0.5)] * a / 255.0;
++    }
++}
++// --- end avf hdr osd core ---
++
++// The conversion for subtitles drawn into pixbuf, or NULL when it is SDR and
++// takes their values as they are.
++static const struct avf_hdr_osd *hdr_osd_for_frame(struct priv *p, CVPixelBufferRef pixbuf)
++{
++    CFTypeRef transfer = CVBufferGetAttachment(pixbuf, kCVImageBufferTransferFunctionKey, NULL);
++    if (!transfer)
++        return NULL;
++    bool hlg = CFEqual(transfer, kCVImageBufferTransferFunction_ITU_R_2100_HLG);
++    if (!hlg && !CFEqual(transfer, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ))
++        return NULL;
++    if (!p->hdr_osd)
++        p->hdr_osd = talloc_zero(p, struct avf_hdr_osd);
++    avf_hdr_osd_init(p->hdr_osd, hlg);
++    return p->hdr_osd;
 +}
 +
 +static bool copy_pixel_buffer_planes(CVPixelBufferRef src, CVPixelBufferRef dst)
@@ -3740,14 +3920,17 @@ index 0000000..50bf220
 +// NV12/P010-family surfaces reliably (tri-planar 'y420' is not used by any
 +// shipping AVSampleBufferDisplayLayer client and would also fall off the fast
 +// biplanar subtitle blend path). Planar sources are interleaved during the
-+// upload copy itself.
-+static OSType get_cv_pixel_format(int imgfmt)
++// upload copy itself. The copy leaves the levels alone, so the format says
++// which range they are in.
++static OSType get_cv_pixel_format(int imgfmt, bool full_range)
 +{
 +    if (imgfmt == IMGFMT_NV12 || imgfmt == IMGFMT_420P)
-+        return kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
++        return full_range ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
++                          : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
 +    if (imgfmt == IMGFMT_P010 || imgfmt == imgfmt_420p10() ||
 +        imgfmt == imgfmt_420p12())
-+        return kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
++        return full_range ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
++                          : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
 +    return 0;
 +}
 +
@@ -3958,18 +4141,16 @@ index 0000000..50bf220
 +{
 +    struct priv *p = vo->priv;
 +
-+    OSType cvFormat = get_cv_pixel_format(mpi->imgfmt);
++    OSType cvFormat = get_cv_pixel_format(mpi->imgfmt,
++                                          mpi->params.repr.levels == PL_COLOR_LEVELS_FULL);
 +    if (!cvFormat) {
 +        MP_ERR(vo, "Unsupported software format: %d\n", mpi->imgfmt);
 +        return NULL;
 +    }
 +
-+    // Profile 5's codes are full range, which the video-range buffer every
-+    // other 10-bit frame gets would clip. The pool is rebuilt on a format
-+    // change, so only profile 5 frames, each given its own RPU below, ever
-+    // use the full-range one.
++    // Profile 5's codes are full range by its RPU, whatever the stream says.
 +    const AVBufferRef *dovi_rpu = NULL;
-+    if (cvFormat == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange) {
++    if (is_p010_format(cvFormat)) {
 +        dovi_rpu = find_dolby_vision_profile5_rpu(mpi);
 +        if (dovi_rpu)
 +            cvFormat = kCVPixelFormatType_420YpCbCr10BiPlanarFullRange;
@@ -4048,8 +4229,11 @@ index 0000000..50bf220
 +
 +    CVPixelBufferUnlockBaseAddress(pixbuf, 0);
 +    tag_pixel_buffer_color_metadata(pixbuf, &mpi->params);
-+    if (dovi_rpu)
++    if (dovi_rpu) {
 +        attach_dolby_vision_rpu(vo, pixbuf, dovi_rpu);
++    } else if (CVBufferGetAttachment(pixbuf, CFSTR("DolbyVisionRPUData"), NULL)) {
++        CVBufferRemoveAttachment(pixbuf, CFSTR("DolbyVisionRPUData"));
++    }
 +
 +    return pixbuf;
 +}
@@ -4422,13 +4606,10 @@ index 0000000..50bf220
 +    return true;
 +}
 +
-+// Render subtitle bitmap to CGImage (used by compositing mode)
-+static CGImageRef render_subtitle_image(struct vo *vo, struct sub_bitmaps *imgs)
++// Render every item of list to a CGImage (used by compositing mode)
++static CGImageRef render_subtitle_image(struct vo *vo, struct sub_bitmap_list *list)
 +{
 +    struct priv *p = vo->priv;
-+
-+    if (!imgs || imgs->num_parts == 0)
-+        return NULL;
 +
 +    int w = p->osd_w;
 +    int h = p->osd_h;
@@ -4450,7 +4631,8 @@ index 0000000..50bf220
 +        return NULL;
 +
 +    CGContextClearRect(context, CGRectMake(0, 0, w, h));
-+    draw_subtitle_bitmaps(context, imgs, h);
++    for (int n = 0; n < list->num_items; n++)
++        draw_subtitle_bitmaps(context, list->items[n], h);
 +
 +    CGImageRef result = CGBitmapContextCreateImage(context);
 +    CGContextRelease(context);
@@ -4936,9 +5118,9 @@ index 0000000..50bf220
 +        p->osd_needs_enqueue = true;
 +}
 +
-+// Inline layer: the whole list becomes the overlay buffer the next OSD
-+// sample carries.
-+static void present_inline_osd_list(struct vo *vo, struct sub_bitmap_list *list)
++// The whole list becomes one canvas: the overlay buffer the next OSD sample
++// carries, or what the composite modes draw into the video sample.
++static void present_osd_list(struct vo *vo, struct sub_bitmap_list *list)
 +{
 +    struct priv *p = vo->priv;
 +
@@ -4967,6 +5149,10 @@ index 0000000..50bf220
 +    if (p->cachedSubtitleBuffer)
 +        CVPixelBufferRelease(p->cachedSubtitleBuffer);
 +    p->cachedSubtitleBuffer = subtitleBuffer;
++    if (should_composite_into_video(p)) {
++        CGImageRelease(p->cachedSubtitleImage);
++        p->cachedSubtitleImage = render_subtitle_image(vo, list);
++    }
 +
 +    int64_t t_bounds = mp_time_ns();
 +    reset_subtitle_bounds(p);
@@ -4992,7 +5178,8 @@ index 0000000..50bf220
 +
 +    p->osd_change_id = list->change_id;
 +    p->has_subtitle = true;
-+    p->osd_needs_enqueue = true;
++    if (should_use_inline_osd_layer(p))
++        p->osd_needs_enqueue = true;
 +}
 +
 +// Make list, rendered on canvas, what the next frame shows.
@@ -5008,21 +5195,7 @@ index 0000000..50bf220
 +    p->osd_w = canvas->w;
 +    p->osd_h = canvas->h;
 +
-+    if (should_use_inline_osd_layer(p)) {
-+        present_inline_osd_list(vo, list);
-+        return;
-+    }
-+
-+    // The composite modes keep per-item images (draw_osd_cb), which the
-+    // video sample composites.
-+    p->osd_callback_invoked = false;
-+    for (int n = 0; n < list->num_items; n++)
-+        draw_osd_cb(vo, list->items[n]);
-+
-+    // If callback wasn't invoked, there are no subtitles for this PTS
-+    // Clear any cached subtitle state
-+    if (!p->osd_callback_invoked && p->has_subtitle)
-+        drop_displayed_subtitle(p);
++    present_osd_list(vo, list);
 +}
 +
 +// Render OSD/subtitles synchronously so timed clear samples are never
@@ -5332,6 +5505,8 @@ index 0000000..50bf220
 +    p->mtlDevice = nil;
 +}
 +
++// in_place: videoBuffer is the VO's own and shown once. A decoded frame is
++// neither: the decoder and the player keep it, and a redraw starts from it.
 +static CVPixelBufferRef composite_yuv_frame(struct vo *vo, CVPixelBufferRef videoBuffer,
 +                                           OSType sourceFormat, bool in_place)
 +{
@@ -5384,7 +5559,11 @@ index 0000000..50bf220
 +            return NULL;
 +        }
 +
++        // The pixels outside the subtitle stay the frame's, so its RPU still
++        // describes them.
 +        copy_pixel_buffer_metadata(videoBuffer, outputBuffer, sourceFormat);
++        copy_pixel_buffer_attachment(videoBuffer, outputBuffer,
++                                     CFSTR("DolbyVisionRPUData"));
 +        if (!copy_pixel_buffer_planes(videoBuffer, outputBuffer)) {
 +            CVPixelBufferRelease(outputBuffer);
 +            return NULL;
@@ -5416,6 +5595,7 @@ index 0000000..50bf220
 +        return NULL;
 +    }
 +
++    const struct avf_hdr_osd *hdr = hdr_osd_for_frame(p, videoBuffer);
 +    double kr, kb;
 +    get_yuv_coefficients(videoBuffer, &kr, &kb);
 +    double kg = 1.0 - kr - kb;
@@ -5440,9 +5620,10 @@ index 0000000..50bf220
 +                if (alpha <= 0.0)
 +                    continue;
 +
-+                double b = sp[0] / 255.0;
-+                double g = sp[1] / 255.0;
-+                double r = sp[2] / 255.0;
++                double rgb[3] = {sp[2] / 255.0, sp[1] / 255.0, sp[0] / 255.0};
++                if (hdr)
++                    avf_hdr_osd_convert(hdr, sp, rgb);
++                double r = rgb[0], g = rgb[1], b = rgb[2];
 +                double py = kr * r + kg * g + kb * b;
 +                double oldY = yRow[x] >> 6;
 +                yRow[x] = (uint16_t)(clip_u10(oldY * (1.0 - alpha) + yOffset * alpha + yRange * py) << 6);
@@ -5467,9 +5648,10 @@ index 0000000..50bf220
 +                if (alpha <= 0.0)
 +                    continue;
 +
-+                double b = sp[0] / 255.0;
-+                double g = sp[1] / 255.0;
-+                double r = sp[2] / 255.0;
++                double rgb[3] = {sp[2] / 255.0, sp[1] / 255.0, sp[0] / 255.0};
++                if (hdr)
++                    avf_hdr_osd_convert(hdr, sp, rgb);
++                double r = rgb[0], g = rgb[1], b = rgb[2];
 +                double py = kr * r + kg * g + kb * b;
 +                yRow[x] = (uint8_t)clip_u8(yRow[x] * (1.0 - alpha) + yOffset * alpha + yRange * py);
 +
@@ -5604,7 +5786,8 @@ index 0000000..50bf220
 +}
 +
 +// Composite subtitle onto video frame using Core Image (GPU) - HDR compatible
-+static CVPixelBufferRef composite_frame(struct vo *vo, CVPixelBufferRef videoBuffer)
++static CVPixelBufferRef composite_frame(struct vo *vo, CVPixelBufferRef videoBuffer,
++                                        bool in_place)
 +{
 +    struct priv *p = vo->priv;
 +
@@ -5613,11 +5796,8 @@ index 0000000..50bf220
 +
 +    OSType sourceFormat = CVPixelBufferGetPixelFormatType(videoBuffer);
 +    if (is_biplanar_yuv_format(sourceFormat)) {
-+        CVPixelBufferRef composited = composite_yuv_frame(vo, videoBuffer, sourceFormat, true);
-+        if (composited)
-+            return composited;
-+
-+        composited = composite_yuv_frame(vo, videoBuffer, sourceFormat, false);
++        CVPixelBufferRef composited =
++            composite_yuv_frame(vo, videoBuffer, sourceFormat, in_place);
 +        if (composited)
 +            return composited;
 +    }
@@ -5639,11 +5819,18 @@ index 0000000..50bf220
 +    m_config_cache_set_wakeup_cb(p->gl_opts_cache, avfoundation_opts_wakeup, vo);
 +
 +    if (vo->opts->WinID == -1) {
-+        MP_ERR(vo, "No AVSampleBufferDisplayLayer provided via --wid\n");
++        MP_MSG(vo, vo->probing ? MSGL_V : MSGL_ERR,
++               "No AVSampleBufferDisplayLayer provided via --wid\n");
++        return -1;
++    }
++    id window = (__bridge id)(void *)(intptr_t)vo->opts->WinID;
++    if (![window isKindOfClass:[AVSampleBufferDisplayLayer class]]) {
++        MP_MSG(vo, vo->probing ? MSGL_V : MSGL_ERR,
++               "--wid is not an AVSampleBufferDisplayLayer\n");
 +        return -1;
 +    }
 +
-+    p->displayLayer = [(__bridge AVSampleBufferDisplayLayer *)(intptr_t)(vo->opts->WinID) retain];
++    p->displayLayer = [window retain];
 +
 +    MP_VERBOSE(vo, "displayLayer: %p, composite_osd: %s, pip_composite_osd: %s\n",
 +               p->displayLayer, p->opts->composite_osd ? "yes" : "no",
@@ -5855,14 +6042,20 @@ index 0000000..50bf220
 +    // layer's own gravity: letterboxed, not stretched.
 +    enum avf_gravity gravity = vo->opts->keepaspect ? p->layer_gravity : AVF_GRAVITY_RESIZE;
 +    struct avf_shaders_target target;
-+    if (!avf_shader_target(MPMIN(mpi->params.w, (int)CVPixelBufferGetWidth(pixbuf)),
-+                           MPMIN(mpi->params.h, (int)CVPixelBufferGetHeight(pixbuf)),
-+                           mpi->params.p_w, mpi->params.p_h, vo->dwidth,
++    struct mp_rect crop = {0, 0, MPMIN(mpi->params.w, (int)CVPixelBufferGetWidth(pixbuf)),
++                           MPMIN(mpi->params.h, (int)CVPixelBufferGetHeight(pixbuf))};
++    if (mp_image_crop_valid(&mpi->params))
++        mp_rect_intersection(&crop, &mpi->params.crop);
++    if (!avf_shader_target(mp_rect_w(crop), mp_rect_h(crop), mpi->params.p_w, mpi->params.p_h, vo->dwidth,
 +                           vo->dheight, gravity, AVF_SHADER_MAX_DIM, &target))
 +    {
 +        skip_user_shaders(vo, "the display layer has no size");
 +        return NULL;
 +    }
++    target.x0 += crop.x0;
++    target.x1 += crop.x0;
++    target.y0 += crop.y0;
++    target.y1 += crop.y0;
 +
 +    CVPixelBufferRef out = NULL;
 +    switch (avf_shaders_render(p->shaders, mpi, pixbuf, &target, &out)) {
@@ -5943,6 +6136,12 @@ index 0000000..50bf220
 +
 +        CVPixelBufferRef finalBuffer = pixbuf;
 +        bool needsRelease = false;
++        // Profile 5 may retain its RPU while losing VideoToolbox's PQ tag.
++        // Its color primaries and matrix must remain unspecified.
++        if (mpi->imgfmt == IMGFMT_VIDEOTOOLBOX)
++            restore_dolby_vision_transfer(pixbuf, &mpi->params);
++        // finalBuffer holds the picture as shown: no crop left to apply.
++        bool rerendered = false;
 +
 +        bool applyGeometry = should_apply_video_geometry(vo);
 +        // Apple Dolby Vision passthrough buffers (native dvh1 decode) carry
@@ -5974,6 +6173,7 @@ index 0000000..50bf220
 +                }
 +                finalBuffer = rendered;
 +                needsRelease = true;
++                rerendered = true;
 +                p->applied_geometry_last_frame = true;
 +                p->geometry_render_failure_logged = false;
 +            } else if (!p->geometry_render_failure_logged) {
@@ -5999,11 +6199,12 @@ index 0000000..50bf220
 +        if (shaded) {
 +            finalBuffer = shaded;
 +            needsRelease = true;
++            rerendered = true;
 +        }
 +
 +        if (!needsRelease && !applyGeometry && should_composite_into_video(p)) {
 +            // In compositing modes, composite the subtitle rendered for this flip.
-+            CVPixelBufferRef composited = composite_frame(vo, pixbuf);
++            CVPixelBufferRef composited = composite_frame(vo, pixbuf, pixbufNeedsRelease);
 +            if (composited && should_use_frame_space_osd(p) &&
 +                (CVPixelBufferGetWidth(composited) != CVPixelBufferGetWidth(pixbuf) ||
 +                 CVPixelBufferGetHeight(composited) != CVPixelBufferGetHeight(pixbuf))) {
@@ -6039,10 +6240,12 @@ index 0000000..50bf220
 +        // ratio; AVSampleBufferDisplayLayer only honors it via a buffer attachment.
 +        tag_pixel_buffer_pixel_aspect(vo, finalBuffer);
 +
-+        // Profile 5 may retain its RPU while losing VideoToolbox's PQ tag.
-+        // Its color primaries and matrix must remain unspecified.
-+        if (mpi->imgfmt == IMGFMT_VIDEOTOOLBOX && finalBuffer == pixbuf)
-+            restore_dolby_vision_transfer(finalBuffer, &mpi->params);
++        struct mp_rect crop = {0, 0, (int)CVPixelBufferGetWidth(finalBuffer),
++                               (int)CVPixelBufferGetHeight(finalBuffer)};
++        if (!rerendered && crop.x1 == mpi->params.w && crop.y1 == mpi->params.h &&
++            mp_image_crop_valid(&mpi->params))
++            crop = mpi->params.crop;
++        tag_pixel_buffer_crop(finalBuffer, crop);
 +
 +        // The format description is stable across frames from the same pool.
 +        // CMSampleBufferCreateReadyWithImageBuffer checks the buffer against
@@ -6266,6 +6469,7 @@ index 0000000..50bf220
 +    if (!p->next_image)
 +        return false;
 +
++    p->next_timed = frame->pts > 0;
 +    double pts = p->next_image->pts;
 +    if (pts == MP_NOPTS_VALUE)
 +        pts = frame->current->pts;
@@ -6472,6 +6676,8 @@ index 0000000..50bf220
 +    p->gl_opts_cache = NULL;
 +
 +    hwdec_devices_remove(vo->hwdec_devs, &p->hwctx);
++    hwdec_devices_destroy(vo->hwdec_devs);
++    vo->hwdec_devs = NULL;
 +    av_buffer_unref(&p->hwctx.av_device_ref);
 +}
 +
@@ -6564,6 +6770,38 @@ index 0000000..50bf220
 +}
 +
 +
++// The VO thread is a plain pthread: what AVFoundation autoreleases on it would
++// stay until the thread ends. Each entry point drains its own.
++static int preinit_pooled(struct vo *vo)
++{
++    @autoreleasepool { return preinit(vo); }
++}
++
++static int control_pooled(struct vo *vo, uint32_t request, void *data)
++{
++    @autoreleasepool { return control(vo, request, data); }
++}
++
++static bool draw_frame_pooled(struct vo *vo, struct vo_frame *frame)
++{
++    @autoreleasepool { return draw_frame(vo, frame); }
++}
++
++static void flip_page_pooled(struct vo *vo)
++{
++    @autoreleasepool { flip_page(vo); }
++}
++
++static int reconfig_pooled(struct vo *vo, struct mp_image_params *params)
++{
++    @autoreleasepool { return reconfig(vo, params); }
++}
++
++static void uninit_pooled(struct vo *vo)
++{
++    @autoreleasepool { uninit(vo); }
++}
++
 +#define OPT_BASE_STRUCT struct priv
 +static const struct m_option priv_options[] = {
 +    {0},
@@ -6605,13 +6843,13 @@ index 0000000..50bf220
 +    .description = "AVFoundation AVSampleBufferDisplayLayer (macOS/iOS)",
 +    .name = "avfoundation",
 +    .caps = 0,
-+    .preinit = preinit,
++    .preinit = preinit_pooled,
 +    .query_format = query_format,
-+    .control = control,
-+    .draw_frame = draw_frame,
-+    .flip_page = flip_page,
-+    .reconfig = reconfig,
-+    .uninit = uninit,
++    .control = control_pooled,
++    .draw_frame = draw_frame_pooled,
++    .flip_page = flip_page_pooled,
++    .reconfig = reconfig_pooled,
++    .uninit = uninit_pooled,
 +    .priv_size = sizeof(struct priv),
 +    .options = priv_options,
 +    .global_opts = &avfoundation_conf,

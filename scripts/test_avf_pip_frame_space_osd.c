@@ -21,6 +21,7 @@
 // from them (plezy#2078). The window-space behavior is run on the same inputs to
 // document the bug being fixed.
 
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -50,6 +51,12 @@ struct avf_render_geometry {
 };
 
 #include "frame_space_core.inc"
+#include "hdr_osd_core.inc"
+
+static struct mp_rect whole(int w, int h)
+{
+    return (struct mp_rect){0, 0, w, h};
+}
 
 // ---- models ---------------------------------------------------------------
 
@@ -102,7 +109,7 @@ static struct mp_rect subtitle_box(struct mp_osd_res res, int sub_pos,
 
 // Dimensions of the sample create_video_sample_buffer() ends up enqueueing.
 // Without a subtitle it is the decoded frame; with one it is the frame again if
-// the box maps onto the frame's pixel grid (the in-place NV12/P010 blend), else
+// the box maps onto the frame's pixel grid (the NV12/P010 blend), else
 // the Core Image fallback's geometry-sized output.
 struct dims {
     int w, h;
@@ -178,7 +185,7 @@ int main(void)
     //    fall into, and the OSD canvas the composite writes is the coded grid,
     //    so a composite cannot change the sample size.
     {
-        struct avf_render_geometry g = avf_frame_space_geometry(1920, 1080, 1, 1);
+        struct avf_render_geometry g = avf_frame_space_geometry(whole(1920, 1080), 1, 1);
         printf("frame-space 1920x1080: geom=%dx%d dst=%d,%d-%d,%d par=%.4f\n",
                g.w, g.h, g.dst.x0, g.dst.y0, g.dst.x1, g.dst.y1,
                g.osd_res.display_par);
@@ -200,7 +207,7 @@ int main(void)
     //    and display_par squeezes the text the way the layer will stretch it
     //    back out. Same convention as osd_res_from_image_params().
     {
-        struct avf_render_geometry g = avf_frame_space_geometry(720, 576, 64, 45);
+        struct avf_render_geometry g = avf_frame_space_geometry(whole(720, 576), 64, 45);
         printf("frame-space 720x576 par 64:45: geom=%dx%d par=%.5f\n",
                g.w, g.h, g.osd_res.display_par);
         CHECK(g.w == 720 && g.h == 576, "coded size must be preserved\n");
@@ -210,8 +217,46 @@ int main(void)
     // 3. Degenerate frame size yields a zeroed geometry, which every caller
     //    treats as "cannot render".
     {
-        struct avf_render_geometry g = avf_frame_space_geometry(0, 1080, 1, 1);
+        struct avf_render_geometry g = avf_frame_space_geometry(whole(0, 1080), 1, 1);
         CHECK(g.w == 0 && g.h == 0, "no frame, no geometry\n");
+    }
+
+    // 3b. A cropped frame (Matroska's PixelCrop, --video-crop): only the crop is
+    //     presented, so the canvas is the crop and a cue at its bottom edge
+    //     blends into the frame inside it, not into the part cut away.
+    {
+        struct mp_rect crop = {40, 360, 740, 660};
+        struct avf_render_geometry g = avf_frame_space_geometry(crop, 1, 1);
+        CHECK(g.osd_res.w == 700 && g.osd_res.h == 300, "the canvas must be the crop\n");
+        struct mp_rect out = {0};
+        struct mp_rect cue = {0, 280, 700, 300};
+        CHECK(avf_map_subtitle_rect(g, cue, g.w, g.h, 1280, 720, &out),
+              "a cue on the crop must map onto the frame\n");
+        CHECK(out.x0 == 40 && out.x1 == 740 && out.y0 == 639 && out.y1 == 660,
+              "a cue on the crop must stay inside it: %d,%d-%d,%d\n",
+              out.x0, out.y0, out.x1, out.y1);
+    }
+
+    // 3c. The same composite over HDR: subtitle white goes to reference white
+    //     (203 nits: 0.58 in PQ, 0.75 in HLG), not to the signal's peak; black
+    //     stays black, grey stays neutral and an edge stays premultiplied.
+    for (int hlg = 0; hlg <= 1; hlg++) {
+        static struct avf_hdr_osd t;
+        avf_hdr_osd_init(&t, hlg);
+        const uint8_t white[4] = {255, 255, 255, 255}, black[4] = {0, 0, 0, 255};
+        const uint8_t edge[4] = {128, 128, 128, 128}, red[4] = {0, 0, 255, 255};
+        double want = hlg ? 0.75 : 0.5807, rgb[3];
+        avf_hdr_osd_convert(&t, white, rgb);
+        printf("hdr %s: white %.4f\n", hlg ? "HLG" : "PQ", rgb[1]);
+        for (int c = 0; c < 3; c++)
+            CHECK(fabs(rgb[c] - want) < 0.001, "white must be reference white\n");
+        avf_hdr_osd_convert(&t, edge, rgb);
+        CHECK(fabs(rgb[1] - want * 128 / 255) < 0.001, "an edge is premultiplied\n");
+        avf_hdr_osd_convert(&t, black, rgb);
+        CHECK(rgb[0] < 0.001 && rgb[1] < 0.001 && rgb[2] < 0.001, "black is black\n");
+        avf_hdr_osd_convert(&t, red, rgb);
+        CHECK(rgb[0] > rgb[1] && rgb[1] > rgb[2] && rgb[2] > 0,
+              "BT.709 red lies inside BT.2020\n");
     }
 
     // 4. The bug, on the reporter's hardware: an iPad Pro 13" (2752x2064 layer
@@ -280,7 +325,7 @@ int main(void)
     //    enqueued sample is the frame at all times and the PiP window holds
     //    still. The cue is also inside the frame, i.e. actually visible.
     {
-        struct avf_render_geometry g = avf_frame_space_geometry(1920, 1080, 1, 1);
+        struct avf_render_geometry g = avf_frame_space_geometry(whole(1920, 1080), 1, 1);
         int worst_top = 0;
         for (int pos = 0; pos <= 100; pos++) {
             struct mp_rect sub = subtitle_box(g.osd_res, pos, 0.06, 0.5);
@@ -315,7 +360,7 @@ int main(void)
             int fw = rng_range(16, 4096);
             int fh = rng_range(16, 2304);
             struct avf_render_geometry g =
-                avf_frame_space_geometry(fw, fh, rng_range(1, 64), rng_range(1, 64));
+                avf_frame_space_geometry(whole(fw, fh), rng_range(1, 64), rng_range(1, 64));
             int x0 = rng_range(-fw, 2 * fw);
             int y0 = rng_range(-fh, 2 * fh);
             struct mp_rect sub = {x0, y0, x0 + rng_range(1, fw), y0 + rng_range(1, fh)};

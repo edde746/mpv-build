@@ -1,0 +1,303 @@
+From: edde746 <86283021+edde746@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 14:00:00 +0100
+Subject: [PATCH] audio: play out what a pull output has taken
+
+A pull output signals the end of the stream when it has taken the last data,
+not when it has played it. ao_drain() waited for that signal and then reset the
+output, so whatever the device still held was dropped: 8 s of an E-AC-3 track
+with Apple's AVPlayer passthrough, 1.4 s of PCM with ao_avfoundation at the
+depth iOS uses, 250-500 ms with AudioTrack. With --gapless-audio=no the core
+did the same without ao_drain().
+
+ao_drain() now waits, bounded, until the end time of the last sample. A seek, a
+stop or a track switch resets the output first, which leaves nothing to wait
+for. Push outputs report the end of playback themselves and are unchanged.
+
+ao_drain() blocks the core, and 8 s of that would hold up every command.
+ao_get_drain_time() is the same wait for a caller that comes back: the idle
+loop, a change of the output format, and --keep-open use it. A stop or another
+file ends the wait at once.
+
+With gapless audio a file used to end as soon as its last audio was decoded,
+which an output with a long lead made about 10 s early. It now ends with at
+most 4 s left to play. Outputs that hold less are unaffected.
+
+Checked with mpv on macOS, a 20 s E-AC-3 file and ao_avfoundation: idle at
+20.3 s (before: 12.2 s); followed by an AAC file, that one opens at 20.4 s;
+PCM at the renderer's own depth ends at 20.3 s (before: 18.6 s).
+test_ao_drain.sh checks the waits.
+
+diff --git a/audio/out/ao.h b/audio/out/ao.h
+index ce044fd..a677366 100644
+--- a/audio/out/ao.h
++++ b/audio/out/ao.h
+@@ -99,6 +99,7 @@ double ao_get_delay(struct ao *ao);
+ void ao_reset(struct ao *ao);
+ void ao_start(struct ao *ao);
+ void ao_set_paused(struct ao *ao, bool paused, bool eof);
++double ao_get_drain_time(struct ao *ao);
+ void ao_drain(struct ao *ao);
+ bool ao_is_playing(struct ao *ao);
+ struct mp_async_queue;
+diff --git a/audio/out/buffer.c b/audio/out/buffer.c
+index 277b524..77a23d5 100644
+--- a/audio/out/buffer.c
++++ b/audio/out/buffer.c
+@@ -62,6 +62,8 @@ struct buffer_state {
+     bool hw_paused;             // driver->set_pause() was used successfully
+ 
+     int64_t end_time_ns;        // absolute output time of last played sample
++    int64_t drain_end_ns;       // when ao_get_drain_time() stops waiting; 0 if
++                                // nothing is waiting for the end
+     int64_t queued_time_ns;     // duration of samples that have been queued to
+                                 // the device but have not been played.
+                                 // This field is only set in ao_set_paused(),
+@@ -346,6 +348,7 @@ void ao_reset(struct ao *ao)
+     p->recover_pause = false;
+     p->hw_paused = false;
+     p->end_time_ns = 0;
++    p->drain_end_ns = 0;
+ 
+     mp_mutex_unlock(&p->lock);
+ 
+@@ -368,6 +371,7 @@ void ao_start(struct ao *ao)
+     mp_mutex_lock(&p->lock);
+ 
+     p->playing = true;
++    p->drain_end_ns = 0;
+ 
+     if (!ao->driver->write && !p->paused && !p->streaming) {
+         p->streaming = true;
+@@ -432,6 +436,7 @@ void ao_set_paused(struct ao *ao, bool paused, bool eof)
+         wakeup = true;
+     }
+     p->paused = paused;
++    p->drain_end_ns = 0;
+ 
+     mp_mutex_unlock(&p->lock);
+ 
+@@ -471,6 +476,69 @@ bool ao_is_playing(struct ao *ao)
+     return playing;
+ }
+ 
++// Time until a pull AO that ran out of data has played what it took. It signals
++// the end (playing=false) once it has taken the last data, which is before the
++// device has played it. A push AO reports the end of playback itself.
++// called locked
++static int64_t get_tail_ns(struct ao *ao)
++{
++    struct buffer_state *p = ao->buffer_state;
++
++    if (ao->driver->write || p->playing || p->paused)
++        return 0;
++    return MPMAX(p->end_time_ns - mp_time_ns(), 0);
++}
++
++// ao_drain() for a caller that must not block: the time in seconds until the AO
++// has played everything it was given, or 0 once it has (or is late). Call it
++// again after at most that time. While paused, the time does not run down.
++double ao_get_drain_time(struct ao *ao)
++{
++    struct buffer_state *p = ao->buffer_state;
++    double delay = ao_get_delay(ao);
++
++    mp_mutex_lock(&p->lock);
++    if (p->paused) {
++        mp_mutex_unlock(&p->lock);
++        return delay;
++    }
++
++    // An untimed AO is done once it took everything, and never signals that.
++    if (ao->untimed) {
++        bool pending = p->playing &&
++                       (p->pending || mp_async_queue_get_samples(p->queue));
++        mp_mutex_unlock(&p->lock);
++        return pending ? 0.01 : 0;
++    }
++
++    bool restart = !p->playing && mp_async_queue_get_samples(p->queue);
++    if (!restart && !p->playing && !get_tail_ns(ao)) {
++        p->drain_end_ns = 0;
++        mp_mutex_unlock(&p->lock);
++        return 0;
++    }
++
++    int64_t now = mp_time_ns();
++    if (!p->drain_end_ns)
++        p->drain_end_ns = now + MP_TIME_S_TO_NS(MPMAX(delay, 0) + 0.5);
++    int64_t drain_end = p->drain_end_ns;
++    mp_mutex_unlock(&p->lock);
++
++    if (now >= drain_end) {
++        MP_VERBOSE(ao, "drain timeout\n");
++        return 0;
++    }
++    if (restart) {
++        MP_WARN(ao, "underrun during draining\n");
++        ao_start(ao);
++        mp_mutex_lock(&p->lock);
++        p->drain_end_ns = drain_end;
++        mp_mutex_unlock(&p->lock);
++    }
++    // The AO can take a moment longer to signal the end.
++    return MPMAX(delay, 0.01);
++}
++
+ // Block until the current audio buffer has played completely.
+ void ao_drain(struct ao *ao)
+ {
+@@ -497,6 +565,13 @@ void ao_drain(struct ao *ao)
+             mp_mutex_lock(&p->lock);
+         }
+     }
++    int64_t tail_end = mp_time_ns() + get_tail_ns(ao) + MP_TIME_MS_TO_NS(250);
++    while (true) {
++        int64_t tail = MPMIN(get_tail_ns(ao), tail_end - mp_time_ns());
++        if (tail <= 0)
++            break;
++        mp_cond_timedwait(&p->wakeup, &p->lock, tail);
++    }
+     mp_mutex_unlock(&p->lock);
+ 
+     ao_reset(ao);
+diff --git a/player/audio.c b/player/audio.c
+index c7e5650..4af152b 100644
+--- a/player/audio.c
++++ b/player/audio.c
+@@ -40,6 +40,11 @@
+ #include "core.h"
+ #include "command.h"
+ 
++// With gapless audio, a file ends once no more than this is left to play, so
++// that the next one is open in time. An AO that takes audio far ahead (Apple's
++// AVPlayer passthrough takes 8 s) would else end it that much too early.
++#define GAPLESS_DRAIN_SECS 4.0
++
+ enum {
+     AD_OK = 0,
+     AD_EOF = -2,
+@@ -251,7 +256,7 @@ void uninit_audio_out(struct MPContext *mpctx)
+     if (mpctx->ao) {
+         // Note: with gapless_audio, stop_play is not correctly set
+         if ((mpctx->opts->gapless_audio || mpctx->stop_play == AT_END_OF_FILE) &&
+-            ao_is_playing(mpctx->ao) && !get_internal_paused(mpctx))
++            !get_internal_paused(mpctx) && ao_get_drain_time(mpctx->ao) > 0)
+         {
+             MP_VERBOSE(mpctx, "draining left over audio\n");
+             ao_drain(mpctx->ao);
+@@ -408,6 +413,18 @@ static int reinit_audio_filters_and_output(struct MPContext *mpctx)
+         return 0;
+     }
+ 
++    // The audio of the old format plays out first. uninit_audio_out() would
++    // block for that, and nothing could stop it: come back instead (-1 ends
++    // this round of fill_audio_out_buffers()).
++    if (mpctx->ao && opts->gapless_audio && !get_internal_paused(mpctx)) {
++        double left = ao_get_drain_time(mpctx->ao);
++        if (left > 0) {
++            mp_set_timeout(mpctx, left);
++            talloc_free(out_fmt);
++            return -1;
++        }
++    }
++
+     uninit_audio_out(mpctx);
+ 
+     int out_rate = mp_aframe_get_rate(out_fmt);
+@@ -942,12 +959,16 @@ void fill_audio_out_buffers(struct MPContext *mpctx)
+         // Should be playing, but somehow isn't.
+ 
+         if (ao_c->out_eof && !mp_async_queue_get_frames(ao_c->ao_queue)) {
+-            MP_VERBOSE(mpctx, "AO signaled EOF (while in state %s)\n",
+-                       mp_status_str(mpctx->audio_status));
+-            mpctx->audio_status = STATUS_EOF;
+-            mp_wakeup_core(mpctx);
+-            // stops untimed AOs, stops pull AOs from streaming silence
+-            ao_reset(ao_c->ao);
++            // The AO has taken everything, but may not have played it. The
++            // check for STATUS_DRAINING below waits for that.
++            if (ao_get_drain_time(ao_c->ao) <= 0) {
++                MP_VERBOSE(mpctx, "AO signaled EOF (while in state %s)\n",
++                           mp_status_str(mpctx->audio_status));
++                mpctx->audio_status = STATUS_EOF;
++                mp_wakeup_core(mpctx);
++                // stops untimed AOs, stops pull AOs from streaming silence
++                ao_reset(ao_c->ao);
++            }
+         } else {
+             if (!ao_c->ao_underrun) {
+                 MP_WARN(mpctx, "Audio device underrun detected.\n");
+@@ -975,9 +996,14 @@ void fill_audio_out_buffers(struct MPContext *mpctx)
+ 
+     if (mpctx->audio_status == STATUS_DRAINING) {
+         // Wait until the AO has played all queued data. In the gapless case,
+-        // we trigger EOF immediately, and let it play asynchronously.
+-        if (!ao_c->ao || (!ao_is_playing(ao_c->ao) || opts->gapless_audio))
+-        {
++        // we trigger EOF early, and let the rest play asynchronously.
++        double left = ao_c->ao ? ao_get_drain_time(ao_c->ao) : 0;
++        if (left > (opts->gapless_audio ? GAPLESS_DRAIN_SECS : 0)) {
++            // Nothing else wakes the core up now, and the playback time of an
++            // audio-only file follows the AO.
++            if (!get_internal_paused(mpctx))
++                mp_set_timeout(mpctx, MPMIN(left, 0.1));
++        } else {
+             MP_VERBOSE(mpctx, "audio EOF reached\n");
+             mpctx->audio_status = STATUS_EOF;
+             mp_wakeup_core(mpctx);
+diff --git a/player/command.c b/player/command.c
+index 3344e51..450167c 100644
+--- a/player/command.c
++++ b/player/command.c
+@@ -6344,6 +6344,7 @@ static void cmd_stop(void *p)
+ 
+     if (mpctx->stop_play != PT_QUIT)
+         mpctx->stop_play = PT_STOP;
++    clear_audio_output_buffers(mpctx); // idle_loop() lets the last file play out
+     mp_wakeup_core(mpctx);
+ }
+ 
+diff --git a/player/playloop.c b/player/playloop.c
+index fa4bf44..ed963bf 100644
+--- a/player/playloop.c
++++ b/player/playloop.c
+@@ -1006,8 +1006,11 @@ static void handle_keep_open(struct MPContext *mpctx)
+             }
+         }
+         if (opts->keep_open_pause) {
+-            if (mpctx->ao && ao_is_playing(mpctx->ao))
++            double left = mpctx->ao && !mpctx->paused ? ao_get_drain_time(mpctx->ao) : 0;
++            if (left > 0) {
++                mp_set_timeout(mpctx, left);
+                 return;
++            }
+             set_pause_state(mpctx, true);
+         }
+     }
+@@ -1347,8 +1350,18 @@ void idle_loop(struct MPContext *mpctx)
+ {
+     // ================= idle loop (STOP state) =========================
+     bool need_reinit = true;
++    bool draining = false;
+     while (mpctx->opts->player_idle_mode && mpctx->stop_play == PT_STOP) {
+         if (need_reinit) {
++            // Let the last file's audio play out without blocking commands.
++            double left = mpctx->ao && mpctx->opts->gapless_audio &&
++                          !get_internal_paused(mpctx) ? ao_get_drain_time(mpctx->ao) : 0;
++            draining = left > 0;
++            if (draining) {
++                mp_set_timeout(mpctx, left);
++                mp_idle(mpctx);
++                continue;
++            }
+             uninit_audio_out(mpctx);
+             handle_force_window(mpctx, true);
+             mp_wakeup_core(mpctx);
+@@ -1357,4 +1370,7 @@ void idle_loop(struct MPContext *mpctx)
+         }
+         mp_idle(mpctx);
+     }
++    // Something else was asked for while the last file's audio still played.
++    if (draining)
++        clear_audio_output_buffers(mpctx);
+ }

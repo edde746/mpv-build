@@ -7,7 +7,7 @@ With AC-3/E-AC-3 passthrough through the AVPlayer sink, every start, seek
 and audio track change played the picture ahead of the sound for about 8 s,
 then froze it for 0.2-0.3 s (plezy#2736). The sink set mpv's audio clock
 only when it read from mpv, and the core extrapolated it in host time
-between reads. The startup lead (twice --ao-avfoundation-compressed-lead)
+between reads. The startup lead (then twice --ao-avfoundation-compressed-lead)
 is fed while AVPlayer prerolls with its playhead at 0, and nothing is read
 again until the playhead has consumed one lead. The last read before that
 saw the playhead at 0, so the clock ran ahead by AVPlayer's preroll latency

@@ -1310,6 +1310,34 @@ static void check_dead_object(void)
     puts("PASS: stale ERROR_DEAD_OBJECT is ignored; live errors retain recovery budget");
 }
 
+// Display mode switches in a row each re-plug HDMI and kill the track. One that
+// has played is replaced without a charge, however often it happens; one that
+// dies before it plays spends the budget.
+static void check_dead_object_after_playing(void)
+{
+    struct fixture f;
+    setup(&f, true, 5, true);
+    for (int n = 0; n < 3; n++) {
+        begin_write(&f, burst, sizeof(burst));
+        finish_write(&f, sizeof(payload));
+        mp_mutex_lock(&gate);
+        tracks[n].head = 4;
+        mp_mutex_unlock(&gate);
+        begin_write(&f, burst, sizeof(burst)); // this pass sees the head moved
+        finish_write(&f, AudioManager.ERROR_DEAD_OBJECT);
+        assert(track_count == n + 2 && !failures);
+        assert(!atomic_load(&f.p.recovery_attempts));
+    }
+    begin_write(&f, burst, sizeof(burst));
+    finish_write(&f, AudioManager.ERROR_DEAD_OBJECT);
+    assert(track_count == 5 && atomic_load(&f.p.recovery_attempts) == 1);
+    begin_write(&f, burst, sizeof(burst));
+    finish_write(&f, AudioManager.ERROR_DEAD_OBJECT);
+    assert(track_count == 5 && failures == 1);
+    teardown(&f);
+    puts("PASS: a track that dies after playing is replaced without a charge");
+}
+
 // --audio-stream-silence makes the core start the AO before it has audio. A
 // bitstream track with stream silence is left paused by start() and started
 // by the worker once its first frame has been written: nothing reaches the
@@ -2208,7 +2236,7 @@ static void check_stream_silence_pcm_padding(void)
     wait_counter(&entered, target);
     finish_write(&f, AudioManager.ERROR_DEAD_OBJECT);
     assert(track_count == 2 && !failures && !atomic_load(&f.p.failed));
-    assert(atomic_load(&f.p.recovery_attempts) == 1);
+    assert(!atomic_load(&f.p.recovery_attempts)); // it had played
     // The replacement starts primed with the next audio, as a track stood
     // down does; the padding is not written to it meanwhile.
     assert(atomic_load(&f.p.play_deferred));
@@ -2828,6 +2856,35 @@ static void check_pcm_delayed_head_reset(void)
     assert(!f.p.head_offset);
     teardown(&f);
     puts("PASS: a delayed post-flush head reset drops the anchor, keeps the writes");
+}
+
+// A HAL that keeps its head across a flush may also revise it down a little.
+// That is no restart: dropping the anchor would put the head far past the
+// writes until the next flush.
+static void check_pcm_head_steps_back(void)
+{
+    struct fixture f;
+    setup(&f, false, 1, true);
+    mp_mutex_lock(&gate);
+    tracks[0].head_resets = false;
+    tracks[0].head = 500000;
+    mp_mutex_unlock(&gate);
+    stop(&f.ao);
+    expect_delay(&f, 0);
+    mp_mutex_lock(&f.p.lock);
+    f.p.written_frames = 14400;
+    mp_mutex_unlock(&f.p.lock);
+    mp_mutex_lock(&gate);
+    tracks[0].head = 504800;
+    mp_mutex_unlock(&gate);
+    expect_delay_played(&f, 14400, 4800);
+    mp_mutex_lock(&gate);
+    tracks[0].head = 504320;
+    mp_mutex_unlock(&gate);
+    expect_delay_played(&f, 14400, 4320);
+    assert(f.p.head_offset == 500000 && !warnings);
+    teardown(&f);
+    puts("PASS: a small step back of the head keeps the epoch's anchor");
 }
 
 // A backward jump at the uint32 boundary is a wrap, not a reset: the anchor
@@ -3807,6 +3864,7 @@ int main(void)
     check_pcm_and_iec(AudioFormat.ENCODING_IEC61937, true, 3, 6);
     puts("PASS: PCM direct/byte/float and IEC partial counts survive reset without stale credit");
     check_dead_object();
+    check_dead_object_after_playing();
     check_recreate_retries_while_device_away();
     check_recreate_gives_up_after_grace();
     check_recreate_retry_restarts_stall_clock();
@@ -3836,6 +3894,7 @@ int main(void)
     check_underrun_reporting();
     check_pcm_stale_head_after_flush();
     check_pcm_delayed_head_reset();
+    check_pcm_head_steps_back();
     check_pcm_head_wrap();
     check_pcm_late_write_after_flush();
     check_pcm_stale_timestamp_after_flush();

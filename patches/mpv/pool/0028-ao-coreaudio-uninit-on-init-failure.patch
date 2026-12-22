@@ -22,10 +22,10 @@ partially-initialized state (NULL queue/audio_unit).
  audio/out/ao_coreaudio.c | 25 ++++++++++++++++---------
  1 file changed, 16 insertions(+), 9 deletions(-)
 
-diff --git forkSrcPrefix/audio/out/ao_coreaudio.c forkDstPrefix/audio/out/ao_coreaudio.c
-index 4b4bf1d48c0d6..7d421390e9dc3 100644
---- forkSrcPrefix/audio/out/ao_coreaudio.c
-+++ forkDstPrefix/audio/out/ao_coreaudio.c
+diff --git a/audio/out/ao_coreaudio.c b/audio/out/ao_coreaudio.c
+index 4b4bf1d..52b5802 100644
+--- a/audio/out/ao_coreaudio.c
++++ b/audio/out/ao_coreaudio.c
 @@ -141,6 +141,7 @@ static void init_physical_format(struct ao *ao);
  static void reinit_latency(struct ao *ao);
  static bool register_hotplug_cb(struct ao *ao);
@@ -62,7 +62,15 @@ index 4b4bf1d48c0d6..7d421390e9dc3 100644
      return CONTROL_ERROR;
  }
  
-@@ -436,14 +438,18 @@ static void uninit(struct ao *ao)
+@@ -347,6 +349,7 @@ coreaudio_error_audiounit:
+     AudioUnitUninitialize(p->audio_unit);
+ coreaudio_error_component:
+     AudioComponentInstanceDispose(p->audio_unit);
++    p->audio_unit = NULL; // init() calls uninit() next
+ coreaudio_error:
+     return false;
+ }
+@@ -436,14 +439,18 @@ static void uninit(struct ao *ao)
  {
      struct priv *p = ao->priv;
  

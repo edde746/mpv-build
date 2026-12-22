@@ -237,7 +237,18 @@ int main(void)
 
     osd_uninit(&vo);
     assert(b.refs == 0);
+
+    // The pause state follows the player while no surface is bound: paused,
+    // the surface goes, playback resumes, and a new surface arrives.
+    b = (ANativeWindow){.release = true};
+    p.osd.paused = true;
+    set_paused(&vo, false);
+    osd_init(&vo);
+    assert(p.osd_threads_created && !p.osd.paused);
+    set_paused(&vo, true);
+    assert(p.osd.paused);
+    osd_uninit(&vo);
     puts("PASS: OSD rebind waits for producer retirement, releases once, and restarts without stale state; "
-         "a letterbox fill change repaints");
+         "a letterbox fill change repaints; a pause change without a surface reaches the next one");
     return 0;
 }

@@ -9,8 +9,9 @@ caught up, the clock stepped back and the video held 1-4 frames on every
 unpause.
 
 buffer.c now restarts the clock (end_time_ns = queued_time_ns + now) after
-the driver's set_pause(false) has returned, under the lock, since a pull
-AO's worker may already be reading. ao_audiotrack's set_pause(false) on a
+the driver's set_pause(false) has returned. A pull AO's worker may read
+before that; what it reads is added to the queued time, since the end it
+stamps leaves the restart out. ao_audiotrack's set_pause(false) on a
 passthrough track (raw or the IEC 61937 carrier) reads the head before
 play() and then waits, at most 250 ms and polling every 2 ms, for it to
 move. It then restarts the passthrough smoother on the moving head:
@@ -18,7 +19,7 @@ samples the worker took while the head stood would read as the same step.
 A PCM track resumes at once, as 0141 measured with no late frame.
 
 diff --git a/audio/out/ao_audiotrack.c b/audio/out/ao_audiotrack.c
-index ba1d623..3e839f6 100644
+index 464d173..82725ba 100644
 --- a/audio/out/ao_audiotrack.c
 +++ b/audio/out/ao_audiotrack.c
 @@ -61,6 +61,11 @@ static int jni_static_use_count = 0;
@@ -33,7 +34,7 @@ index ba1d623..3e839f6 100644
  
  // android.os.Process.THREAD_PRIORITY_AUDIO: the niceness of the platform's
  // own audio client threads.
-@@ -4309,6 +4314,60 @@ static void start(struct ao *ao)
+@@ -4324,6 +4329,60 @@ static void start(struct ao *ao)
      mp_cond_signal(&p->wakeup);
  }
  
@@ -94,7 +95,7 @@ index ba1d623..3e839f6 100644
  // The core's pause. Without this hook the core paused the AO through reset,
  // that is stop(), whose flush() dropped what the track held: a PCM track
  // holds at least 500 ms, all of it already gone from the core's queue, so
-@@ -4319,11 +4378,21 @@ static void start(struct ao *ao)
+@@ -4334,11 +4393,21 @@ static void start(struct ao *ao)
  // write the pause interrupts keeps its rest pending (AudioTrack_write). A
  // seek while paused still reaches stop(), which flushes, and the resume after
  // it is a start(). With --audio-stream-silence the core never pauses the AO.
@@ -117,10 +118,41 @@ index ba1d623..3e839f6 100644
      }
      // Nothing is due from the track: the monitor stands by, and a
 diff --git a/audio/out/buffer.c b/audio/out/buffer.c
-index 277b524..420e306 100644
+index 44a2acc..6c57132 100644
 --- a/audio/out/buffer.c
 +++ b/audio/out/buffer.c
-@@ -441,8 +441,16 @@ void ao_set_paused(struct ao *ao, bool paused, bool eof)
+@@ -69,6 +69,8 @@ struct buffer_state {
+                                 // This field is only set in ao_set_paused(),
+                                 // and is considered as a temporary solution;
+                                 // DO NOT USE IT IN OTHER PLACES.
++    bool resuming;              // set_pause(false) has not returned yet; what
++                                // is read meanwhile adds to queued_time_ns
+ 
+     // "Push" AOs only (AOs with driver->write).
+     bool recover_pause;         // non-hw_paused: needs to recover delay
+@@ -185,8 +187,11 @@ static int ao_read_data_locked(struct ao *ao, void **data, int samples,
+ 
+     int pos = read_buffer(ao, data, samples, eof, pad_silence);
+ 
+-    if (pos > 0)
++    if (pos > 0) {
+         p->end_time_ns = out_time_ns;
++        if (p->resuming)
++            p->queued_time_ns += MP_TIME_S_TO_NS(pos / (double)ao->samplerate);
++    }
+ 
+     if (pos < samples && p->playing && !p->paused) {
+         p->playing = false;
+@@ -439,7 +444,7 @@ void ao_set_paused(struct ao *ao, bool paused)
+             if (!p->streaming)
+                 do_change_state = true;
+             p->streaming = true;
+-            is_hw_paused = p->hw_paused;
++            is_hw_paused = p->resuming = p->hw_paused;
+             p->hw_paused = false;
+         }
+         wakeup = true;
+@@ -455,8 +460,18 @@ void ao_set_paused(struct ao *ao, bool paused)
                  ao->driver->set_pause(ao, true);
                  p->queued_time_ns = p->end_time_ns - mp_time_ns();
              } else {
@@ -129,11 +161,13 @@ index 277b524..420e306 100644
 +                // set_pause returns: ao_audiotrack holds it until a
 +                // passthrough track's playhead moves again. Stamped before
 +                // the call, the clock would run ahead of audio that had not
-+                // started. Under the lock: the device plays now, so a pull
-+                // AO's worker may be reading and stamping end_time_ns too.
++                // started. A pull AO's worker may read meanwhile; the end it
++                // stamps does not know the restart either, so what it reads
++                // is added to the queue instead (ao_read_data_locked).
                  ao->driver->set_pause(ao, false);
 +                mp_mutex_lock(&p->lock);
 +                p->end_time_ns = p->queued_time_ns + mp_time_ns();
++                p->resuming = false;
 +                mp_mutex_unlock(&p->lock);
              }
          } else {

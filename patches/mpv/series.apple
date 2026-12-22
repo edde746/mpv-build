@@ -85,3 +85,11 @@
 # stereo grant opens on a route without one (plezy#3384;
 # test_ao_audiounit_no_layout.sh).
 0060-audiounit-read-the-channel-layout-only-for-surround.patch
+# The PCM sink asks the core for audio on a timer while it has none, instead of
+# over and over, and stays started until its last audio has played
+# (test_ao_avfoundation_pcm_clock.sh).
+0061-avfoundation-stop-asking-when-the-core-has-no-pcm-audio.patch
+# A hardware-decoded phone video with a rotation flag shows upright: a
+# VideoToolbox session turns its frames, as the software filter turns software
+# ones (test_vt_rotate.sh).
+0062-autorotate-turn-hardware-frames.patch

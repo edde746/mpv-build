@@ -17,7 +17,7 @@ scripts/test_mediacodec_osd.sh compiles the scheduler core and the request
 dispatcher from this file.
 
 diff --git a/meson.build b/meson.build
-index a77c20d..b5929ab 100644
+index fb10be5..f53ce48 100644
 --- a/meson.build
 +++ b/meson.build
 @@ -238,6 +238,7 @@ sources = files(
@@ -30,10 +30,10 @@ index a77c20d..b5929ab 100644
      'video/out/vo_image.c',
 diff --git a/video/out/osd_ahead.c b/video/out/osd_ahead.c
 new file mode 100644
-index 0000000..69dfb8d
+index 0000000..1e8152b
 --- /dev/null
 +++ b/video/out/osd_ahead.c
-@@ -0,0 +1,874 @@
+@@ -0,0 +1,901 @@
 +/*
 + * This file is part of mpv.
 + *
@@ -344,6 +344,10 @@ index 0000000..69dfb8d
 +    // layout, atlas) every render with that id is folded into.
 +    int dedup_raw[MAX_OSD_PARTS];
 +    struct sub_bitmaps *dedup_canon[MAX_OSD_PARTS];
++    // osd_number_list: the ids of the last result's items (osd_item_ids), and
++    // the last list id given out.
++    int posted_ids[MAX_OSD_PARTS];
++    int64_t last_change_id;
 +};
 +
 +// Locked. Queued and active snapshots stay immutable. Consuming the
@@ -438,10 +442,10 @@ index 0000000..69dfb8d
 +// gets a fresh change id and a fresh atlas layout for the same pixels,
 +// which would mean a swap and an atlas upload for nothing. An item that
 +// repeats a slot's pixels takes over that slot's id and atlas instead, so
-+// ids mean pixels again and the cached texture stays valid; the list id, a
-+// sum of the object ids, moves with it. A run of unchanged renders after
-+// that folds the same way without another pixel compare. Render thread
-+// only: it is the sole writer of the slots, so it may read them unlocked.
++// ids mean pixels again and the cached texture stays valid. A run of
++// unchanged renders after that folds the same way without another pixel
++// compare. Render thread only: it is the sole writer of the slots, so it may
++// read them unlocked.
 +static void osd_dedup_items(struct osd_ahead *s, struct osd_render_state *rs,
 +                            struct sub_bitmap_list *sbs)
 +{
@@ -468,11 +472,29 @@ index 0000000..69dfb8d
 +            }
 +        }
 +        struct sub_bitmaps *canon = rs->dedup_canon[idx];
-+        if (canon && canon->change_id != imgs->change_id) {
-+            sbs->change_id -= (int64_t)imgs->change_id - canon->change_id;
++        if (canon && canon->change_id != imgs->change_id)
 +            osd_adopt_item(imgs, canon);
-+        }
 +    }
++}
++
++// The id of each OSD object's item in sbs, 0 for an object that shows nothing.
++static void osd_item_ids(const struct sub_bitmap_list *sbs, int ids[MAX_OSD_PARTS])
++{
++    memset(ids, 0, MAX_OSD_PARTS * sizeof(ids[0]));
++    for (int i = 0; i < sbs->num_items; i++)
++        ids[sbs->items[i]->render_index] = sbs->items[i]->change_id;
++}
++
++// Give a list whose items are the last result's that result's id, and any
++// other list a new one. The id osd_render() makes, the sum of the objects'
++// ids, does not tell lists apart once osd_dedup_items() moved some of them
++// back: one may go down by what another went up.
++static void osd_number_list(struct osd_render_state *rs, struct sub_bitmap_list *sbs)
++{
++    int ids[MAX_OSD_PARTS];
++    osd_item_ids(sbs, ids);
++    bool repeat = rs->posted_change_id && !memcmp(ids, rs->posted_ids, sizeof(ids));
++    sbs->change_id = repeat ? rs->posted_change_id : ++rs->last_change_id;
 +}
 +
 +// Render the OSD for pts on the canvas res describes, folding a render that
@@ -486,8 +508,10 @@ index 0000000..69dfb8d
 +    struct sub_bitmap_list *sbs =
 +        osd_render(s->osd, res, pts, draw_flags, s->formats);
 +    *render_ns = mp_time_ns() - t0;
-+    if (sbs)
++    if (sbs) {
 +        osd_dedup_items(s, rs, sbs);
++        osd_number_list(rs, sbs);
++    }
 +    return sbs;
 +}
 +
@@ -574,6 +598,7 @@ index 0000000..69dfb8d
 +    }
 +    rs->posted_change_id = s->slots[slot].sbs->change_id;
 +    rs->force_full = false;
++    osd_item_ids(s->slots[slot].sbs, rs->posted_ids);
 +    mp_cond_broadcast(&s->wakeup);
 +    return true;
 +}
@@ -755,7 +780,9 @@ index 0000000..69dfb8d
 +        mp_mutex_unlock(&s->lock);
 +        double next_start, visible_end;
 +        int next_events;
-+        osd_get_sub_schedule(s->osd, last_pts, last_pts + OSD_PREFETCH_MIN_LEAD,
++        // An event about to start is not passed over: rendering past it would
++        // place later lines without it.
++        osd_get_sub_schedule(s->osd, last_pts, last_pts,
 +                             &next_start, &next_events, &visible_end);
 +        if (isnan(horizon))
 +            horizon = osd_get_sub_render_horizon(s->osd);

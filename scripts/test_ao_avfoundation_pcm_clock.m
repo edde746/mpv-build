@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "audio/out/ao_avfoundation.m"
 
@@ -29,12 +30,13 @@ static float read_rate[4096];
 static int64_t read_lead_ns[4096];
 static dispatch_semaphore_t read_signal;
 static _Atomic int rate_changes;
-// The decoder's audio ends at the next read.
-static _Atomic bool at_eof;
+// The core has no more audio: for now, or (at_eof) for good.
+static _Atomic bool dry, at_eof;
+static _Atomic int streaming_stops;
 int64_t mp_time_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 void ao_request_reload(struct ao *ao) { abort(); }
 void ao_request_pcm_fallback(struct ao *ao) { abort(); }
-void ao_stop_streaming(struct ao *ao) {}
+bool ao_stop_streaming(struct ao *ao) { streaming_stops++; return true; }
 void ao_set_end_time_ns(struct ao *ao, int64_t out_time_ns) { abort(); }
 bool af_fmt_is_spdif(int format) { return false; }
 int af_fmt_to_bytes(int format) { return 4; }
@@ -72,7 +74,7 @@ AudioChannelLayout *ca_get_acl(struct ao *ao, size_t *out_layout_size)
     return layout;
 }
 
-// Silence, as much as asked for: the decoder always has audio ready.
+// Silence, as much as asked for, unless the core is dry.
 int ao_read_data(struct ao *ao, void **data, int samples, int64_t out_time_ns,
                  bool *eof, bool pad_silence, bool blocking)
 {
@@ -85,8 +87,8 @@ int ao_read_data(struct ao *ao, void **data, int samples, int64_t out_time_ns,
     }
     reads = n + 1;
     dispatch_semaphore_signal(read_signal);
-    *eof = at_eof;
-    return samples;
+    *eof = dry && at_eof;
+    return dry ? 0 : samples;
 }
 
 // The system notification handlers run on the driver's queue, after the
@@ -217,13 +219,43 @@ static void *run(void *unused)
         audio_out_avfoundation.set_pause(ao, false);
         CHECK(p->synchronizer.rate == 1, "until the player resumes it");
 
-        // A sink at EOF still plays what the renderer holds, and the reset of
-        // the next seek stops that clock.
+        // A renderer that is ready for audio the core does not have asks again
+        // on a timer instead of at once, over and over, and not at all while
+        // paused. (A flush leaves it ready.)
         audio_out_avfoundation.reset(ao);
-        at_eof = true;
+        dry = true;
         audio_out_avfoundation.start(ao);
-        at_eof = false;
-        CHECK(!p->pcm_started && p->synchronizer.rate == 1, "a sink that reaches EOF plays out its audio");
+        before = reads;
+        usleep(500000);
+        CHECK(reads > before && reads - before <= 12,
+              "a dry core is asked every 50 ms (%d reads in 500 ms)", reads - before);
+        audio_out_avfoundation.set_pause(ao, true);
+        before = reads;
+        usleep(200000);
+        CHECK(reads == before, "and not while paused (%d reads)", reads - before);
+        audio_out_avfoundation.set_pause(ao, false);
+        CHECK(read_after(before, INT64_MAX), "but again on resume");
+        dry = false;
+        before = reads;
+        CHECK(read_after(before + 1, INT64_MAX), "and gives the renderer its audio when it has some");
+
+        // A sink at EOF still plays what the renderer holds, and the core can
+        // pause it: it stays started until that audio has played.
+        at_eof = true;
+        dry = true;
+        before = reads;
+        CHECK(read_after(before, INT64_MAX), "the core reaches EOF");
+        dispatch_sync(p->queue, ^{
+            p->end_time_av = CMTimeGetNanoseconds([p->synchronizer currentTime]) + MP_TIME_MS_TO_NS(300);
+        });
+        before = reads;
+        CHECK(read_after(before, INT64_MAX) && p->pcm_started && p->synchronizer.rate == 1 && streaming_stops == 0,
+              "a sink that reaches EOF plays out its audio");
+        dispatch_sync(p->queue, ^{
+            p->end_time_av = 0;
+            feed(ao);
+        });
+        CHECK(!p->pcm_started && streaming_stops == 1, "and ends once it has");
         audio_out_avfoundation.reset(ao);
         CHECK(p->synchronizer.rate == 0, "and a reset after EOF stops the clock");
 

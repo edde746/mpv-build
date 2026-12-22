@@ -56,6 +56,9 @@ before its subtitle (53 of 136 seeks; 89 before), and with heavy
 typesetting the first frames of a file can go without their subtitles
 while the first render runs.
 
+A frame a seek shows while paused also waits for the renderer as a redraw
+does, and a recovery after the app was inactive redraws a paused picture.
+
 diff --git a/video/out/vo.c b/video/out/vo.c
 index b109ee1..d9a9641 100644
 --- a/video/out/vo.c
@@ -110,7 +113,7 @@ index b109ee1..d9a9641 100644
              // Allow manual redraws at most at slightly over display fps.
              int64_t max_interval = (MP_TIME_S_TO_NS(1) / MPMAX(in->display_fps, 10)) / 1.1;
 diff --git a/video/out/vo_avfoundation.m b/video/out/vo_avfoundation.m
-index 74c57f7..87d2aa4 100644
+index 9a5d20a..338b722 100644
 --- a/video/out/vo_avfoundation.m
 +++ b/video/out/vo_avfoundation.m
 @@ -238,25 +238,39 @@ static void avf_damage_apply(const uint64_t *have, const uint64_t *prev,
@@ -156,7 +159,7 @@ index 74c57f7..87d2aa4 100644
      return until > now ? until : 0;
  }
  
-@@ -595,6 +609,14 @@ struct priv {
+@@ -597,6 +611,14 @@ struct priv {
      int64_t last_host_present_ns;
      // The queue lead in effect; see update_queue_lead().
      int64_t queue_lead_ns;
@@ -171,7 +174,7 @@ index 74c57f7..87d2aa4 100644
      // The display's refresh from refresh_link (tvOS): its latest vsync on
      // mp_time_ns() and its period, both 0 until its first vsync, and
      // elsewhere. Written on the main thread.
-@@ -1257,6 +1279,34 @@ static int64_t avf_host_refresh_stamp_ns(int64_t target_ns, int64_t vsync_ns,
+@@ -1260,6 +1282,34 @@ static int64_t avf_host_refresh_stamp_ns(int64_t target_ns, int64_t vsync_ns,
          n++;
      return base_ns + n * period_ns;
  }
@@ -206,7 +209,28 @@ index 74c57f7..87d2aa4 100644
  // --- end avf host refresh stamp ---
  
  // --- avf media stamp (host-testable; keep freestanding) ---
-@@ -4556,6 +4606,28 @@ static void ahead_file_frame(struct vo *vo, struct vo_frame *frame)
+@@ -2044,8 +2094,9 @@ static bool wait_until_ready_for_more_media_data(struct vo *vo, int64_t present_
+         return true;
+     }
+ 
+-    // An untimed frame (a redraw) has no deadline to miss, and may be the only
+-    // one for a long while. A queue that is full right after a pause makes room
++    // An untimed frame (a redraw) has no deadline to miss, one a seek shows
++    // while paused is due at once, and either may be the only one for a long
++    // while. A queue that is full right after a pause makes room
+     // within a frame or two, and a flush leaves the renderer refusing samples
+     // for under a millisecond.
+     //
+@@ -2056,7 +2107,7 @@ static bool wait_until_ready_for_more_media_data(struct vo *vo, int64_t present_
+     // the drain rate by waiting until shortly before the deadline (#1484).
+     int64_t start = mp_time_ns();
+     int64_t give_up = present_host_ns - MP_TIME_MS_TO_NS(4);
+-    if (!p->next_timed)
++    if (!p->next_timed || p->paused)
+         give_up = MPMAX(give_up, start + AVF_UNTIMED_READY_WAIT_NS);
+ 
+     if (give_up <= start) {
+@@ -4708,6 +4759,28 @@ static void ahead_file_frame(struct vo *vo, struct vo_frame *frame)
      p->ahead_last_pts = pts;
  }
  
@@ -235,7 +259,7 @@ index 74c57f7..87d2aa4 100644
  // Present what the render thread has for this frame, waiting only as long
  // as avf_osd_wait_until allows. A result that arrives later is shown with a
  // later frame; of several ready ones only the newest is drawn.
-@@ -4576,9 +4648,10 @@ static void ahead_present(struct vo *vo)
+@@ -4728,9 +4801,10 @@ static void ahead_present(struct vo *vo)
          int64_t now = mp_time_ns();
          bool behind = p->ahead_req.seq && s->served_epoch == p->ahead_req.epoch &&
                        s->served_seq + 1 < p->ahead_req.seq;
@@ -247,7 +271,7 @@ index 74c57f7..87d2aa4 100644
          if (behind)
              p->ahead_perf.behind++;
          if (until > now) {
-@@ -4590,6 +4663,11 @@ static void ahead_present(struct vo *vo)
+@@ -4742,6 +4816,11 @@ static void ahead_present(struct vo *vo)
              p->ahead_perf.wait_max_ns = MPMAX(p->ahead_perf.wait_max_ns, waited);
              if (!served)
                  p->ahead_perf.gave_up++;
@@ -259,7 +283,7 @@ index 74c57f7..87d2aa4 100644
          }
      }
      int dropped;
-@@ -4609,6 +4687,7 @@ static void ahead_present(struct vo *vo)
+@@ -4761,6 +4840,7 @@ static void ahead_present(struct vo *vo)
          p->ahead_perf.max_late = MPMAX(p->ahead_perf.max_late, late);
      }
      if (osd_changes_deferred(p)) {
@@ -267,7 +291,7 @@ index 74c57f7..87d2aa4 100644
          file_osd_list(vo, &p->ahead_canvas, list);
      } else {
          apply_osd_list(vo, &p->ahead_canvas, list);
-@@ -5172,6 +5251,7 @@ static int preinit(struct vo *vo)
+@@ -5338,6 +5418,7 @@ static int preinit(struct vo *vo)
      set_layer_geometry(vo, width, height, gravity);
  
      update_queue_lead(vo);
@@ -275,7 +299,7 @@ index 74c57f7..87d2aa4 100644
      vo_set_queue_slack(vo, MP_TIME_MS_TO_NS(p->opts->queue_slack_ms));
      p->ready_queue = dispatch_queue_create("avfoundation ready",
          dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
-@@ -5615,6 +5695,7 @@ static void flip_page(struct vo *vo)
+@@ -5797,6 +5878,7 @@ static void flip_page(struct vo *vo)
          } else {
              render_osd(vo, p->next_pts);
          }
@@ -283,7 +307,7 @@ index 74c57f7..87d2aa4 100644
  
          // Made before the OSD's samples, which take its colour
          // (update_osd_color); still enqueued after them.
-@@ -5712,6 +5793,7 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
+@@ -5894,6 +5976,7 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
      mp_image_unrefp(&p->next_image);
      update_queue_lead(vo);
  
@@ -291,7 +315,7 @@ index 74c57f7..87d2aa4 100644
      if (!frame->current || (frame->repeat && !frame->redraw)) {
          p->next_pts = MP_NOPTS_VALUE;
          p->next_present_host_ns = mp_time_ns();
-@@ -5729,6 +5811,15 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
+@@ -5912,6 +5995,15 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
          pts = frame->current->pts;
  
      p->next_pts = pts;
@@ -307,7 +331,22 @@ index 74c57f7..87d2aa4 100644
      p->next_present_host_ns = frame->pts > 0 ? frame->pts : mp_time_ns();
      if (p->presentation_host) {
          p->next_present_host_ns = avf_host_refresh_stamp_ns(
-@@ -6016,6 +6107,7 @@ static int control(struct vo *vo, uint32_t request, void *data)
+@@ -6176,8 +6268,13 @@ static int control(struct vo *vo, uint32_t request, void *data)
+     case VOCTRL_CHECK_EVENTS:
+         if (atomic_exchange(&p->osd_pending_timer_fired, false))
+             present_pending_osd(vo, false);
+-        if (atomic_exchange(&p->pending_presentation_resync, false))
++        if (atomic_exchange(&p->pending_presentation_resync, false)) {
+             recover_display_layer(vo, "presentation resume", true);
++            // The system may have dropped the picture while the app was not
++            // active, and no frame comes to replace it while paused.
++            if (p->paused)
++                vo->want_redraw = true;
++        }
+         if (atomic_exchange(&p->pending_layer_geometry_sync, false))
+             handle_layer_geometry_change(vo);
+         if (atomic_exchange(&p->shader_layer_stale, false)) {
+@@ -6213,6 +6310,7 @@ static int control(struct vo *vo, uint32_t request, void *data)
          // seeks; the OSD layer is still cleared so stale subtitles don't
          // linger over the held frame.
          p->ahead_last_pts = MP_NOPTS_VALUE;
@@ -315,7 +354,7 @@ index 74c57f7..87d2aa4 100644
          osd_cadence_reset(&p->ahead_cadence);
          clear_subtitle_cache(p);
          p->not_ready_drop_count = 0;
-@@ -6043,6 +6135,7 @@ static int control(struct vo *vo, uint32_t request, void *data)
+@@ -6240,6 +6338,7 @@ static int control(struct vo *vo, uint32_t request, void *data)
          if (!p->presentation_host)
              set_media_timebase_paused(vo, true);
          ahead_set_paused(p, true);
@@ -323,7 +362,7 @@ index 74c57f7..87d2aa4 100644
          // No flip will come for the changes that wait.
          present_pending_osd(vo, true);
          return VO_TRUE;
-@@ -6050,6 +6143,8 @@ static int control(struct vo *vo, uint32_t request, void *data)
+@@ -6247,6 +6346,8 @@ static int control(struct vo *vo, uint32_t request, void *data)
          if (!p->presentation_host)
              set_media_timebase_paused(vo, false);
          ahead_set_paused(p, false);

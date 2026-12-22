@@ -13,9 +13,11 @@ Media stamps now never go back either (avf_media_stamp_offset): a frame
 whose stamp would be at or before the last one moves an offset added to
 every later timestamp, so it is stamped just after the old frames and they
 show before it, as the old file's last frames, never after. A redraw keeps
-the stamp of the frame it shows again. The layers' clock runs on the stamps:
-picture in picture's time range is the clock less the position, which the
-offset does not change. Host mode (tvOS, macOS hosts that ask for it) keeps
+the stamp of the frame it shows again. A frame that moves the offset also
+anchors the timebase anew: a redraw during the seek may have set it running
+from the old stamp, close enough for the servo to only slew. The layers'
+clock runs on the stamps: a host starts picture in picture's time range at
+the clock less the position, not at zero (docs/apple.md). Host mode (tvOS, macOS hosts that ask for it) keeps
 its own rule.
 
 A libmpv program on macOS 27.2 that loads A, B (played 1 s) and C with
@@ -29,10 +31,10 @@ the iPhone 17 simulator under Plezy: a frame of the skipped episode at
 test_avf_media_stamp.sh checks the rule.
 
 diff --git a/video/out/vo_avfoundation.m b/video/out/vo_avfoundation.m
-index ad1416e..5d666d2 100644
+index 90644fc..5293bd0 100644
 --- a/video/out/vo_avfoundation.m
 +++ b/video/out/vo_avfoundation.m
-@@ -594,6 +594,10 @@ struct priv {
+@@ -596,6 +596,10 @@ struct priv {
      // Latest host stamp given to a video frame; see avf_host_present_ns().
      int64_t last_host_present_ns;
      int64_t next_media_pts_ns;
@@ -43,7 +45,7 @@ index ad1416e..5d666d2 100644
      bool next_media_pts_valid;
      double next_timebase_rate;
      bool next_timebase_rate_valid;
-@@ -1143,6 +1147,29 @@ static int64_t avf_host_present_ns(int64_t last_ns, int64_t target_ns,
+@@ -1146,6 +1150,29 @@ static int64_t avf_host_present_ns(int64_t last_ns, int64_t target_ns,
  }
  // --- end avf host present stamp ---
  
@@ -73,7 +75,7 @@ index ad1416e..5d666d2 100644
  // Slack over queue-lead-ms for avf_host_present_ns()'s window: how far ahead
  // of a new frame's target an already queued frame can be stamped.
  #define AVF_HOST_PRESENT_SLACK_NS MP_TIME_MS_TO_NS(50)
-@@ -5429,9 +5456,19 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
+@@ -5612,9 +5639,26 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
          p->last_host_present_ns = p->next_present_host_ns;
      }
      p->next_media_pts_valid = media_pts_is_valid(pts);
@@ -81,9 +83,16 @@ index ad1416e..5d666d2 100644
 +    bool restamp = p->next_media_pts_valid && !p->presentation_host &&
 +                   !frame->redraw;
 +    if (restamp) {
-+        p->media_stamp_offset_ns = avf_media_stamp_offset(
++        int64_t offset_ns = avf_media_stamp_offset(
 +            p->media_stamp_offset_ns, p->last_media_stamp_ns,
 +            media_pts_to_ns(pts));
++        // Timestamps that went back (more than a repeated one, which moves
++        // the offset by 1 ns) start a new timeline just after the last stamp.
++        // A redraw since a reset may have set the clock running from that
++        // stamp, too close to this one for the servo to snap.
++        if (offset_ns - p->media_stamp_offset_ns > 1)
++            p->timebase_anchor_valid = false;
++        p->media_stamp_offset_ns = offset_ns;
 +    }
      p->next_media_pts_ns = p->next_media_pts_valid
 -        ? media_pts_to_ns(pts)

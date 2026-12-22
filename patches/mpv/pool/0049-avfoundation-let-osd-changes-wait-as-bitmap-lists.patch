@@ -33,7 +33,7 @@ the end of the file with keep-open and loadfile replace behave and time as
 before (n = 2). scripts/test_avf_osd_ahead.sh covers when a change is due.
 
 diff --git a/video/out/vo_avfoundation.m b/video/out/vo_avfoundation.m
-index 2226a2f..ad1416e 100644
+index 7186aa1..90644fc 100644
 --- a/video/out/vo_avfoundation.m
 +++ b/video/out/vo_avfoundation.m
 @@ -260,6 +260,22 @@ static int64_t avf_osd_wait_until(int64_t now, int64_t present_ns,
@@ -67,7 +67,7 @@ index 2226a2f..ad1416e 100644
  };
  
  // --- avf sync servo core (host-testable; keep freestanding) ---
-@@ -646,6 +663,24 @@ struct priv {
+@@ -648,6 +665,24 @@ struct priv {
      CVPixelBufferRef osd_sig_prev_buf;  // compared, never dereferenced
      uint64_t osd_sig_salt;
  
@@ -92,8 +92,17 @@ index 2226a2f..ad1416e 100644
      // OSD performance counters; accumulation is unconditional (cheap),
      // formatted output is gated on -v.
      struct {
-@@ -3960,6 +3995,157 @@ static void apply_osd_list(struct vo *vo, const struct avf_osd_canvas *canvas,
-         drop_displayed_subtitle(p);
+@@ -690,7 +725,7 @@ struct priv {
+     CMVideoFormatDescriptionRef video_format_desc;
+ 
+     // Serial queue the renderer runs its readiness block on; see
+-    // wait_for_renderer_ready().
++    // wait_for_renderer_ready(). osd_pending_timer fires on it too.
+     dispatch_queue_t ready_queue;
+ 
+     // Frame counter for periodic maintenance
+@@ -4112,6 +4147,157 @@ static void apply_osd_list(struct vo *vo, const struct avf_osd_canvas *canvas,
+     present_osd_list(vo, list);
  }
  
 +// --- deferred subtitle changes (--avfoundation-osd-queue-lead-ms)
@@ -236,7 +245,7 @@ index 2226a2f..ad1416e 100644
 +
 +    if (!p->osd_pending_timer) {
 +        p->osd_pending_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
-+            dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
++            p->ready_queue);
 +        dispatch_source_set_timer(p->osd_pending_timer, DISPATCH_TIME_FOREVER,
 +                                  DISPATCH_TIME_FOREVER, NSEC_PER_MSEC);
 +        dispatch_source_set_event_handler(p->osd_pending_timer, ^{
@@ -250,7 +259,7 @@ index 2226a2f..ad1416e 100644
  // Render OSD/subtitles synchronously so timed clear samples are never
  // skipped. Only used when the render-ahead thread is unavailable.
  static void render_osd(struct vo *vo, double pts)
-@@ -4138,7 +4324,11 @@ static void ahead_present(struct vo *vo)
+@@ -4290,7 +4476,11 @@ static void ahead_present(struct vo *vo)
          p->ahead_perf.late++;
          p->ahead_perf.max_late = MPMAX(p->ahead_perf.max_late, late);
      }
@@ -263,7 +272,7 @@ index 2226a2f..ad1416e 100644
  }
  
  // Nothing the render thread has rendered or is rendering counts as shown any
-@@ -5122,7 +5312,16 @@ static void flip_page(struct vo *vo)
+@@ -5304,7 +5494,16 @@ static void flip_page(struct vo *vo)
          }
  
          int64_t osd_pts_ns = sample_presentation_pts_ns(p);
@@ -281,7 +290,15 @@ index 2226a2f..ad1416e 100644
          bool osd_buf_has_subtitle = osd_buf && p->has_subtitle && p->cachedSubtitleBuffer;
  
          int64_t t = mp_time_ns();
-@@ -5280,6 +5479,7 @@ static void clear_subtitle_cache(struct priv *p)
+@@ -5459,10 +5658,14 @@ static void clear_subtitle_cache(struct priv *p)
+     }
+     p->has_subtitle = false;
+     p->osd_change_id = 0;
+-    p->osd_needs_enqueue = false;
++    // The layer still shows what a pending change, dropped below, was to
++    // replace or end: the next frame then brings its own OSD, or an empty one.
++    p->osd_needs_enqueue = p->osd_layer_dirty &&
++                           (p->osd_needs_enqueue || p->osd_pending_count);
      p->osd_callback_invoked = false;
      p->subtitle_x0 = p->subtitle_y0 = p->subtitle_x1 = p->subtitle_y1 = 0;
      ahead_invalidate(p, p->ahead_last_pts);
@@ -289,20 +306,22 @@ index 2226a2f..ad1416e 100644
  }
  
  // Helper to clear all subtitle state (called on video change/stop)
-@@ -5310,6 +5510,12 @@ static void uninit(struct vo *vo)
+@@ -5493,6 +5696,14 @@ static void uninit(struct vo *vo)
  {
      struct priv *p = vo->priv;
  
 +    drop_pending_osd(p);
 +    if (p->osd_pending_timer) {
 +        dispatch_source_cancel(p->osd_pending_timer);
++        // Its handler may still be running, and it uses p and vo.
++        dispatch_sync(p->ready_queue, ^{});
 +        dispatch_release(p->osd_pending_timer);
 +        p->osd_pending_timer = NULL;
 +    }
      report_osd_perf(vo);
      report_ahead_perf(vo);
      if (p->ahead.started)
-@@ -5432,6 +5638,8 @@ static int control(struct vo *vo, uint32_t request, void *data)
+@@ -5617,6 +5828,8 @@ static int control(struct vo *vo, uint32_t request, void *data)
  
      switch (request) {
      case VOCTRL_CHECK_EVENTS:
@@ -311,7 +330,7 @@ index 2226a2f..ad1416e 100644
          if (atomic_exchange(&p->pending_presentation_resync, false))
              recover_display_layer(vo, "presentation resume", true);
          if (atomic_exchange(&p->pending_layer_geometry_sync, false))
-@@ -5496,6 +5704,8 @@ static int control(struct vo *vo, uint32_t request, void *data)
+@@ -5681,6 +5894,8 @@ static int control(struct vo *vo, uint32_t request, void *data)
          if (!p->presentation_host)
              set_media_timebase_paused(vo, true);
          ahead_set_paused(p, true);
@@ -320,7 +339,7 @@ index 2226a2f..ad1416e 100644
          return VO_TRUE;
      case VOCTRL_RESUME:
          if (!p->presentation_host)
-@@ -5507,6 +5717,7 @@ static int control(struct vo *vo, uint32_t request, void *data)
+@@ -5692,6 +5907,7 @@ static int control(struct vo *vo, uint32_t request, void *data)
          return VO_TRUE;
      case VOCTRL_REDRAW:
          p->osd_change_id = 0;
@@ -328,7 +347,7 @@ index 2226a2f..ad1416e 100644
          return VO_TRUE;
      case VOCTRL_UPDATE_WINDOW_TITLE:
          return VO_TRUE;
-@@ -5539,6 +5750,11 @@ static const struct m_option avfoundation_options[] = {
+@@ -5756,6 +5972,11 @@ static const struct m_option avfoundation_options[] = {
      // Rasterize the OSD at the video's pixel density instead of the
      // display's (1:1 over the on-screen video rect).
      {"osd-video-res", OPT_BOOL(osd_video_res)},

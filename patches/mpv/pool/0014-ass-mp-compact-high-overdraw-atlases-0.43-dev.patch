@@ -7,9 +7,8 @@ mp_image_alloc accepts, packing fails and the sign is never shown. When a
 VO takes both formats, flatten such a list into BGRA before packing: only
 when the masks occupy more than four times the composited RGBA area in
 bytes, so ordinary dialogue and animation stay on the cheap mask path.
-Transparent pixels are skipped and opaque ones copied directly during the
-composition. Tracks that need per-mask VSFilter color correction keep their
-masks.
+The masks are blended by draw_bmp's mp_draw_ass_rgba (0008). Tracks that need
+per-mask VSFilter color correction keep their masks.
 
 diff --git a/sub/dec_sub.h b/sub/dec_sub.h
 index 3c49c82..7511d12 100644
@@ -24,10 +23,10 @@ index 3c49c82..7511d12 100644
                                      int format, double pts, bool prefetch);
  char *sub_get_text(struct dec_sub *sub, double pts, enum sd_text_type type);
 diff --git a/sub/osd.c b/sub/osd.c
-index 0919759..802ba50 100644
+index b3382ca..b5b27ca 100644
 --- a/sub/osd.c
 +++ b/sub/osd.c
-@@ -416,7 +416,10 @@ static struct sub_bitmaps *render_object(struct osd_state *osd,
+@@ -418,7 +418,10 @@ static struct sub_bitmaps *render_object(struct osd_state *osd,
              osd->sub_render_busy = true;
              mp_mutex_unlock(&osd->lock);
  
@@ -53,32 +52,54 @@ index 7b08509..db894f5 100644
      obj->changed = false;
  
 diff --git a/sub/packer.c b/sub/packer.c
-index 1d4af4c..9e925d3 100644
+index 1d4af4c..419d3d2 100644
 --- a/sub/packer.c
 +++ b/sub/packer.c
-@@ -159,6 +159,8 @@ static void draw_ass_rgba(unsigned char *src, int src_w, int src_h,
-     const unsigned int g = (color >> 16) & 0xff;
-     const unsigned int b = (color >>  8) & 0xff;
-     const unsigned int a = 0xff - (color & 0xff);
-+    if (!a)
-+        return;
+@@ -32,6 +32,7 @@
  
-     dst += dst_y * dst_stride + dst_x * 4;
+ #include "common/common.h"
+ #include "packer.h"
++#include "draw_bmp.h"
+ #include "img_convert.h"
+ #include "osd.h"
+ #include "video/out/bitmap_packer.h"
+@@ -155,33 +156,8 @@ static void draw_ass_rgba(unsigned char *src, int src_w, int src_h,
+                           int src_stride, unsigned char *dst, size_t dst_stride,
+                           int dst_x, int dst_y, uint32_t color)
+ {
+-    const unsigned int r = (color >> 24) & 0xff;
+-    const unsigned int g = (color >> 16) & 0xff;
+-    const unsigned int b = (color >>  8) & 0xff;
+-    const unsigned int a = 0xff - (color & 0xff);
+-
+-    dst += dst_y * dst_stride + dst_x * 4;
+-
+-    for (int y = 0; y < src_h; y++, dst += dst_stride, src += src_stride) {
+-        uint32_t *dstrow = (uint32_t *) dst;
+-        for (int x = 0; x < src_w; x++) {
+-            const unsigned int v = src[x];
+-            int rr = (r * a * v);
+-            int gg = (g * a * v);
+-            int bb = (b * a * v);
+-            int aa =      a * v;
+-            uint32_t dstpix = dstrow[x];
+-            unsigned int dstb =  dstpix        & 0xFF;
+-            unsigned int dstg = (dstpix >>  8) & 0xFF;
+-            unsigned int dstr = (dstpix >> 16) & 0xFF;
+-            unsigned int dsta = (dstpix >> 24) & 0xFF;
+-            dstb = (bb       + dstb * (255 * 255 - aa)) / (255 * 255);
+-            dstg = (gg       + dstg * (255 * 255 - aa)) / (255 * 255);
+-            dstr = (rr       + dstr * (255 * 255 - aa)) / (255 * 255);
+-            dsta = (aa * 255 + dsta * (255 * 255 - aa)) / (255 * 255);
+-            dstrow[x] = dstb | (dstg << 8) | (dstr << 16) | (dsta << 24);
+-        }
+-    }
++    mp_draw_ass_rgba(dst + dst_y * dst_stride + dst_x * 4, dst_stride,
++                     src, src_stride, src_w, src_h, color);
+ }
  
-@@ -166,6 +168,12 @@ static void draw_ass_rgba(unsigned char *src, int src_w, int src_h,
-         uint32_t *dstrow = (uint32_t *) dst;
-         for (int x = 0; x < src_w; x++) {
-             const unsigned int v = src[x];
-+            if (!v)
-+                continue;
-+            if (a == 255 && v == 255) {
-+                dstrow[x] = 0xff000000u | (r << 16) | (g << 8) | b;
-+                continue;
-+            }
-             int rr = (r * a * v);
-             int gg = (g * a * v);
-             int bb = (b * a * v);
-@@ -267,17 +275,15 @@ static bool pack_rgba(struct mp_sub_packer *p, struct sub_bitmaps *res)
+ static bool pack_libass(struct mp_sub_packer *p, struct sub_bitmaps *res)
+@@ -267,17 +243,15 @@ static bool pack_rgba(struct mp_sub_packer *p, struct sub_bitmaps *res)
  // Pack the contents of image_lists[0] to image_lists[num_image_lists-1] into
  // a single image, and make *out point to it. *out is completely overwritten.
  // If libass reported any change, image_lists_changed must be set (it then
@@ -100,7 +121,7 @@ index 1d4af4c..9e925d3 100644
      {
          *out = p->cached_subs;
          return;
-@@ -287,7 +293,7 @@ void mp_sub_packer_pack_ass(struct mp_sub_packer *p, ASS_Image **image_lists,
+@@ -287,7 +261,7 @@ void mp_sub_packer_pack_ass(struct mp_sub_packer *p, ASS_Image **image_lists,
      p->cached_subs_valid = false;
  
      struct sub_bitmaps res = {
@@ -109,7 +130,7 @@ index 1d4af4c..9e925d3 100644
          .format = SUBBITMAP_LIBASS,
          .parts = p->cached_parts,
          .video_color_space = video_color_space,
-@@ -311,6 +317,24 @@ void mp_sub_packer_pack_ass(struct mp_sub_packer *p, ASS_Image **image_lists,
+@@ -311,6 +285,24 @@ void mp_sub_packer_pack_ass(struct mp_sub_packer *p, ASS_Image **image_lists,
          }
      }
  
@@ -159,10 +180,10 @@ index 990e801..a813520 100644
                                         int format, double pts, bool prefetch);
      char *(*get_text)(struct sd *sd, double pts, enum sd_text_type type);
 diff --git a/sub/sd_ass.c b/sub/sd_ass.c
-index 5fa51bd..cdedd0f 100644
+index 25a6807..2768e76 100644
 --- a/sub/sd_ass.c
 +++ b/sub/sd_ass.c
-@@ -115,7 +115,7 @@ const struct m_sub_options mp_sub_filter_opts = {
+@@ -114,7 +114,7 @@ const struct m_sub_options mp_sub_filter_opts = {
      .change_flags = UPDATE_SUB_FILT,
  };
  
@@ -171,7 +192,7 @@ index 5fa51bd..cdedd0f 100644
  static void fill_plaintext(struct sd *sd, double pts);
  
  static const struct sd_filter_functions *const filters[] = {
-@@ -895,6 +895,10 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
+@@ -903,6 +903,10 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
  
      int changed;
      ASS_Image *imgs = ass_render_frame(renderer, track, ts, &changed);
@@ -182,7 +203,7 @@ index 5fa51bd..cdedd0f 100644
      mp_sub_packer_pack_ass(r->packer, &imgs, 1, changed, !converted, format, res);
  
  done:
-@@ -1272,14 +1276,14 @@ const struct sd_functions sd_ass = {
+@@ -1280,14 +1284,14 @@ const struct sd_functions sd_ass = {
  };
  
  // Disgusting hack for (xy-)vsfilter color compatibility.
@@ -199,7 +220,7 @@ index 5fa51bd..cdedd0f 100644
      bool force_601 = opts->ass_vsfilter_color_compat == 3;
      ASS_Track *track = ctx->ass_track;
      static const int ass_csp[] = {
-@@ -1303,7 +1307,7 @@ static void mangle_colors(struct sd *sd, struct sub_bitmaps *parts)
+@@ -1311,7 +1315,7 @@ static void mangle_colors(struct sd *sd, struct sub_bitmaps *parts)
          trackcsp = YCBCR_BT601_TV;
      // NONE is a bit random, but the intention is: don't modify colors.
      if (trackcsp == YCBCR_NONE)
@@ -208,7 +229,7 @@ index 5fa51bd..cdedd0f 100644
      if (trackcsp < MP_ARRAY_SIZE(ass_csp))
          csp = ass_csp[trackcsp];
      if (trackcsp <  MP_ARRAY_SIZE(ass_levels))
-@@ -1314,7 +1318,7 @@ static void mangle_colors(struct sd *sd, struct sub_bitmaps *parts)
+@@ -1322,7 +1326,7 @@ static void mangle_colors(struct sd *sd, struct sub_bitmaps *parts)
      }
      // Unknown colorspace (either YCBCR_UNKNOWN, or a valid value unknown to us)
      if (!csp || !levels)
@@ -217,7 +238,7 @@ index 5fa51bd..cdedd0f 100644
  
      struct mp_image_params params = ctx->video_params;
  
-@@ -1327,7 +1331,7 @@ static void mangle_colors(struct sd *sd, struct sub_bitmaps *parts)
+@@ -1335,7 +1339,7 @@ static void mangle_colors(struct sd *sd, struct sub_bitmaps *parts)
  
      if ((csp == params.repr.sys && levels == params.repr.levels) ||
              params.repr.sys == PL_COLOR_SYSTEM_RGB) // Even VSFilter doesn't mangle on RGB video
@@ -226,7 +247,7 @@ index 5fa51bd..cdedd0f 100644
  
      bool basic_conv = params.repr.sys == PL_COLOR_SYSTEM_BT_709 &&
                        params.repr.levels == PL_COLOR_LEVELS_LIMITED &&
-@@ -1336,7 +1340,10 @@ static void mangle_colors(struct sd *sd, struct sub_bitmaps *parts)
+@@ -1344,7 +1348,10 @@ static void mangle_colors(struct sd *sd, struct sub_bitmaps *parts)
  
      // With "basic", only do as much as needed for basic compatibility.
      if (opts->ass_vsfilter_color_compat == 1 && !basic_conv)
@@ -238,7 +259,7 @@ index 5fa51bd..cdedd0f 100644
  
      if (params.repr.sys != ctx->last_params.repr.sys ||
          params.repr.levels != ctx->last_params.repr.levels)
-@@ -1378,6 +1385,7 @@ static void mangle_colors(struct sd *sd, struct sub_bitmaps *parts)
+@@ -1386,6 +1393,7 @@ static void mangle_colors(struct sd *sd, struct sub_bitmaps *parts)
          mp_map_fixp_color(&vs2rgb, 8, yuv, 8, rgb);
          sb->libass.color = MP_ASS_RGBA(rgb[0], rgb[1], rgb[2], a);
      }

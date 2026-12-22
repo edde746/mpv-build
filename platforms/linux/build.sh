@@ -332,7 +332,7 @@ main() {
     --disable-bsfs \
     --enable-bsf=aac_adtstoasc,av1_metadata,extract_extradata,h264_metadata,h264_mp4toannexb,hevc_metadata,hevc_mp4toannexb,vp9_metadata \
     --disable-filters \
-    --enable-filter=acompressor,aeval,aformat,aresample,bwdif,decimate,equalizer,fieldmatch,format,loudnorm,null,scale,scale_vaapi \
+    --enable-filter=acompressor,aeval,aformat,aresample,bwdif,decimate,equalizer,fieldmatch,format,fps,loudnorm,null,scale,scale_vaapi \
     --enable-gnutls \
     --enable-vaapi \
     --enable-ffnvcodec \
@@ -410,12 +410,14 @@ main() {
   # --enable-fontconfig rather than the autodetected default, for the same
   # reason mpv's features are pinned below: without fontconfig libass still
   # builds, mpv still links it, and system fonts silently stop resolving.
+  # --enable-pthreads likewise: without threads it renders on one, silently.
   ./configure \
     --prefix="$prefix" \
     --enable-static \
     --disable-shared \
     --with-pic \
-    --enable-fontconfig
+    --enable-fontconfig \
+    --enable-pthreads
 
   make -j"$jobs"
   make install

@@ -62,6 +62,8 @@ python3 "$E" symbol "$source_dir/video/out/osd_ahead.c" "$workdir/mediacodec_tim
     --append --return double --fn osd_cadence_delta
 
 python3 "$E" symbol "$vo" "$workdir/mediacodec_timing_admission.inc" \
+    --fn get_display_synced_frame_end --fn get_current_frame_end \
+    --fn still_displaying --fn vo_request_wakeup_on_done \
     --fn prepare_queued_frame --fn vo_wakeup_deadline
 
 cc -O2 -std=c11 -Wall -Wextra -Werror -I"$workdir" \

@@ -85,9 +85,12 @@ python3 "$E" symbol "$src" "$workdir/audiotrack_write.inc" --append \
     --fn AudioTrack_raisePriority --fn AudioTrack_restorePriority
 
 # The core's side of a resume: buffer.c's ao_set_paused, whose clock restarts
-# once the driver's set_pause has returned.
+# once the driver's set_pause has returned, and the read that may come before.
 python3 "$E" range "$source_dir/audio/out/buffer.c" "$workdir/buffer_pause.inc" \
-    --first "void ao_set_paused(struct ao *ao, bool paused, bool eof)" \
+    --first "static int ao_read_data_locked(struct ao *ao, void **data, int samples," \
+    --last "// Read the given amount of samples in the user-provided data buffer."
+python3 "$E" range "$source_dir/audio/out/buffer.c" "$workdir/buffer_pause.inc" --append \
+    --first "void ao_set_paused(struct ao *ao, bool paused)" \
     --last "// Whether audio is playing."
 
 # An out-of-range double-to-integer conversion is undefined: arm64 saturates

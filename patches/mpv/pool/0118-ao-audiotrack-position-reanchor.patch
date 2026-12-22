@@ -1,5 +1,5 @@
 diff --git a/audio/out/ao_audiotrack.c b/audio/out/ao_audiotrack.c
-index 6505092..9190e37 100644
+index 8100d34..fa6e284 100644
 --- a/audio/out/ao_audiotrack.c
 +++ b/audio/out/ao_audiotrack.c
 @@ -81,11 +81,27 @@ struct priv {
@@ -33,7 +33,7 @@ index 6505092..9190e37 100644
  
      // Accounting/parser state belongs to this generation, under lock. Only
      // the worker touches the buffers; reset never clears or frees their data.
-@@ -515,11 +530,15 @@ static void AudioTrack_resetPlayheadSmoothing(struct priv *p)
+@@ -557,11 +573,15 @@ static void AudioTrack_resetPlayheadSmoothing(struct priv *p)
  static void AudioTrack_resetClock(struct priv *p)
  {
      p->write_generation++;
@@ -50,16 +50,16 @@ index 6505092..9190e37 100644
      p->raw_state = RAW_SYNC_PA;
      p->raw_payload_left = 0;
      p->raw_dts_header_len = 0;
-@@ -552,8 +571,6 @@ static int AudioTrack_Recreate(struct ao *ao)
-     p->routed_device = 0;
+@@ -595,8 +615,6 @@ static int AudioTrack_Recreate(struct ao *ao)
      p->track_generation++;
+     p->track_played = false;
      p->routing_lost = false;
 -    p->playhead_pos = 0;
 -    p->reset_pending = false;
      // The clock goes with the track it timed. A retry after a failed
      // replacement (AudioTrack_recreateOrFail) has no track and finds the
      // clock reset already; what a caller has put back since then stays.
-@@ -564,6 +581,10 @@ static int AudioTrack_Recreate(struct ao *ao)
+@@ -607,6 +625,10 @@ static int AudioTrack_Recreate(struct ao *ao)
      // replacement, whose own first write opens a fresh window.
      atomic_store(&p->write_progress_ns, mp_time_ns());
      atomic_store(&p->write_outstanding, false);
@@ -70,7 +70,7 @@ index 6505092..9190e37 100644
      int ret = AudioTrack_New(ao);
      if (ret == 0 && atomic_load(&p->play_requested)) {
          MP_JNI_CALL_VOID(p->audiotrack, AudioTrack.play);
-@@ -631,6 +652,25 @@ static uint32_t AudioTrack_smoothPlayhead(struct ao *ao, uint32_t head,
+@@ -674,6 +696,26 @@ static uint32_t AudioTrack_smoothPlayhead(struct ao *ao, uint32_t head,
      return (uint32_t)est;
  }
  
@@ -87,7 +87,8 @@ index 6505092..9190e37 100644
 +// counter restarted and the epoch anchor must be dropped so the new epoch
 +// counts from zero. written_frames is never rewound: post-anchor writes are
 +// genuinely buffered, and a restarted counter that keeps the buffer still
-+// owes those frames.
++// owes those frames. A step back of under 100 ms that stays within the epoch
++// is neither, but a render position the HAL revised: the anchor stands.
 +static bool head_jump_is_wrap(struct ao *ao, uint32_t last_raw)
 +{
 +    return last_raw >= UINT32_MAX - 2 * (uint32_t)head_rate(ao);
@@ -96,7 +97,7 @@ index 6505092..9190e37 100644
  static uint32_t AudioTrack_getPlaybackHeadPosition(struct ao *ao,
                                                   int64_t *sample_time)
  {
-@@ -645,9 +685,11 @@ static uint32_t AudioTrack_getPlaybackHeadPosition(struct ao *ao,
+@@ -688,9 +730,11 @@ static uint32_t AudioTrack_getPlaybackHeadPosition(struct ao *ao,
  
      int stable_count = 20;
      int64_t wait = p->timestamp_stable < stable_count ? 50000000 : 3000000000;
@@ -108,7 +109,7 @@ index 6505092..9190e37 100644
          (p->timestamp_fetched == 0 || now - p->timestamp_fetched >= wait)) {
          if (!p->timestamp_fetched)
              p->timestamp_stable = 0;
-@@ -660,8 +702,18 @@ static uint32_t AudioTrack_getPlaybackHeadPosition(struct ao *ao,
+@@ -703,8 +747,18 @@ static uint32_t AudioTrack_getPlaybackHeadPosition(struct ao *ao,
              bool advancing = time2 != 0 && fpos != 0 &&
                               p->timestamp_fetched != 0 && fpos != p->timestamp_last_fpos;
              p->timestamp_fetched = now;
@@ -128,7 +129,7 @@ index 6505092..9190e37 100644
                  p->timestamp_set = true;
                  if (p->timestamp_stable < stable_count)
                      p->timestamp_stable++;
-@@ -675,61 +727,84 @@ static uint32_t AudioTrack_getPlaybackHeadPosition(struct ao *ao,
+@@ -718,61 +772,88 @@ static uint32_t AudioTrack_getPlaybackHeadPosition(struct ao *ao,
      /* AudioTrack's framePosition and playbackHeadPosition return a signed integer,
       * but documentation states it should be interpreted as a 32-bit unsigned integer.
       */
@@ -220,14 +221,18 @@ index 6505092..9190e37 100644
 -            p->playhead_pos = 0;
 -            p->written_frames = 0;
 +            MP_VERBOSE(ao, "playbackHead offset = %u\n", raw);
-+        } else if (raw < p->last_head_raw && !head_jump_is_wrap(ao, p->last_head_raw)) {
++        } else if (raw < p->last_head_raw && !head_jump_is_wrap(ao, p->last_head_raw) &&
++                   (raw < p->head_offset ||
++                    p->last_head_raw - raw > (uint32_t)head_rate(ao) / 10)) {
 +            // The counter restarted (a delayed post-flush reset, or a
 +            // spontaneous one): drop the epoch anchor, keep written_frames.
 +            MP_WARN(ao, "playbackHeadPosition %u -> %u: counter restarted\n",
 +                    p->last_head_raw, raw);
 +            p->head_offset = 0;
              AudioTrack_resetPlayheadSmoothing(p);
-         }
++        } else if (raw > p->last_head_raw) {
++            p->track_played = true;
++        }
 +        p->last_head_raw = raw;
 +        pos = raw - p->head_offset;
 +        if (p->ts_reset_pending && fetched) {
@@ -247,7 +252,7 @@ index 6505092..9190e37 100644
 +            p->ts_reset_pending = false;
 +            MP_VERBOSE(ao, "timestamp offset = %u (%s, fpos=%u head=%u)\n",
 +                       p->ts_offset, stale ? "stale" : "restarted", fpos, pos);
-+        }
+         }
 +        //MP_VERBOSE(ao, "playbackHeadPosition = %u (offset=%u)\n", raw, p->head_offset);
      }
  
@@ -258,7 +263,7 @@ index 6505092..9190e37 100644
  }
  
  // Pair the delay with the instant its selected playhead represents, in mpv time.
-@@ -745,14 +805,28 @@ static double AudioTrack_getLatency(struct ao *ao, int64_t *sample_time)
+@@ -788,14 +869,28 @@ static double AudioTrack_getLatency(struct ao *ao, int64_t *sample_time)
      uint32_t playhead = AudioTrack_getPlaybackHeadPosition(ao, sample_time);
      if (passthrough)
          playhead = AudioTrack_smoothPlayhead(ao, playhead, sample_time);
@@ -290,7 +295,7 @@ index 6505092..9190e37 100644
      }
      return MPCLAMP(delay, 0.0, 2.0);
  }
-@@ -1821,8 +1895,11 @@ static void stop(struct ao *ao)
+@@ -1892,8 +1987,11 @@ static void stop(struct ao *ao)
  
      // Interrupt first, then reset without waiting for a late write to return.
      mp_mutex_lock(&p->lock);

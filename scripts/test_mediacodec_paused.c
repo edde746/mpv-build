@@ -43,6 +43,8 @@
 #define AVERROR_EXTERNAL (-0x6C787445)
 #define AVERROR_EOF (-0x20464F45)
 #define AV_NOPTS_VALUE INT64_MIN
+#define AV_PKT_FLAG_KEY 1
+#define KEY_WAIT_PACKETS 300
 #define AV_LOG_ERROR 16
 #define AV_LOG_WARNING 24
 #define AV_LOG_INFO 32
@@ -98,20 +100,30 @@ static int fake_cond_timedwait(const struct timespec *until)
 typedef struct AVRational { int num, den; } AVRational;
 static const AVRational AV_TIME_BASE_Q = { 1, 1000000 };
 
+enum AVMediaType { AVMEDIA_TYPE_VIDEO, AVMEDIA_TYPE_AUDIO };
+
 typedef struct AVCodecContext {
+    enum AVMediaType codec_type;
     AVRational pkt_timebase;
     void *priv_data;
     int skip_frame;
+    int pix_fmt;
+    int has_b_frames;
 } AVCodecContext;
 
 typedef struct AVPacket {
     uint8_t *data;
     int size;
     int64_t pts;
+    int flags;
 } AVPacket;
 
 // The frame a decoded buffer is wrapped in: the buffer the player gives back.
-typedef struct AVFrame { struct MediaCodecBuffer *buffer; } AVFrame;
+typedef struct AVFrame {
+    struct MediaCodecBuffer *buffer;
+    void *buf[1];
+    int64_t pts, pkt_dts, duration;
+} AVFrame;
 
 typedef struct FFAMediaCodec FFAMediaCodec;
 typedef struct FFAMediaFormat FFAMediaFormat;
@@ -204,6 +216,7 @@ typedef struct MediaCodecDecContext {
     int draining;
     int flushing;
     int eos;
+    int key_wait;
     uint64_t output_buffer_count;
     ssize_t current_input_buffer;
     int input_since_flush;
@@ -217,6 +230,7 @@ typedef struct MediaCodecDecContext {
     AVFifo *async_output;
     int async_error;
     int async_generation;
+    int64_t newest_input_pts;
     void (*wakeup)(void *opaque);
     void *wakeup_opaque;
     int wakeup_in_flight;
@@ -358,6 +372,7 @@ static struct {
     int late_after;          // from this many frames on the codec takes...
     int64_t late_us;         // ...this long for each next output
     int frames_out;
+    int rendered;            // buffers given back to be shown
     int64_t out_at;          // when the last frame came out
     int dequeues;            // polled dequeue calls, both ports
     uint8_t buffer[4096];
@@ -495,6 +510,7 @@ static int ff_AMediaCodec_releaseOutputBuffer(FFAMediaCodec *c, size_t index, in
 {
     if (index != EOS_INDEX)
         codec.held--;
+    codec.rendered += render;
     pump();
     return 0;
 }
@@ -531,7 +547,7 @@ static uint8_t *ff_AMediaCodec_getOutputBuffer(FFAMediaCodec *c, size_t index, s
 
 static FFAMediaFormat *ff_AMediaCodec_getOutputFormat(FFAMediaCodec *c)
 {
-    return NULL;
+    return (FFAMediaFormat *)&codec;
 }
 
 static int ff_AMediaCodec_cleanOutputBuffers(FFAMediaCodec *c)
@@ -553,7 +569,7 @@ static int ff_AMediaFormat_delete(FFAMediaFormat *format)
 
 static char *ff_AMediaFormat_toString(FFAMediaFormat *format)
 {
-    return NULL;
+    return calloc(1, 1);
 }
 
 static int mediacodec_dec_parse_format(AVCodecContext *avctx, MediaCodecDecContext *s,
@@ -577,6 +593,7 @@ static int mediacodec_wrap_hw_buffer(AVCodecContext *avctx, MediaCodecDecContext
     atomic_fetch_add(&s->hw_buffer_count, 1);
     atomic_fetch_add(&s->refcount, 1);
     frame->buffer = buffer;
+    frame->buf[0] = buffer;
     return 0;
 }
 
@@ -590,7 +607,8 @@ static int mediacodec_wrap_sw_buffer(AVCodecContext *avctx, MediaCodecDecContext
 // --- libavcodec's decode.c, reduced: avcodec_send_packet() fills a
 // one-packet buffer the decoder's ff_decode_get_packet() takes from, and a
 // NULL packet starts the drain. (The real send also runs the decoder once;
-// that only adds calls.)
+// that only adds calls.) avcodec_receive_frame() runs the decoder, and a
+// flush empties the buffer and flushes it.
 static struct {
     bool full, draining;
     AVPacket pkt;
@@ -632,7 +650,7 @@ struct mp_frame { enum mp_frame_type type; void *data; };
 
 struct demux_packet { int64_t pts; };
 struct mp_pin { int unused; };
-struct mp_filter { struct mp_pin **ppins; void *packet_pool; };
+struct mp_filter { struct mp_pin **ppins; void *packet_pool, *priv; };
 
 static struct {
     struct mp_pin in, out;
@@ -703,8 +721,10 @@ static void demux_packet_pool_push(void *pool, struct demux_packet *pkt) {}
 
 #include "mediacodec_paused_host.inc"
 
-// vd_lavc's send and receive, reduced to the libavcodec calls they make.
-static int host_send(struct mp_filter *f, struct demux_packet *pkt)
+static AVCodecContext lavc;
+static MediaCodecH264DecContext priv;
+
+static int avcodec_send_packet(AVCodecContext *avctx, AVPacket *pkt)
 {
     if (lavc_in.draining)
         return AVERROR_EOF;
@@ -715,29 +735,116 @@ static int host_send(struct mp_filter *f, struct demux_packet *pkt)
     if (lavc_in.full)
         return AVERROR(EAGAIN);
     lavc_in.full = true;
-    lavc_in.pkt = (AVPacket){ .data = lavc_in.payload, .size = sizeof(lavc_in.payload),
-                              .pts = pkt->pts };
+    lavc_in.pkt = *pkt;
     return 0;
 }
 
-static AVCodecContext lavc;
-
-static int host_receive(struct mp_filter *f, struct mp_frame *res)
+static int avcodec_receive_frame(AVCodecContext *avctx, AVFrame *frame)
 {
-    AVFrame frame = {0};
-    int ret = mediacodec_receive_frame(&lavc, &frame);
-    if (ret == 0)
-        *res = (struct mp_frame){ .type = MP_FRAME_VIDEO, .data = frame.buffer };
-    return ret;
+    return mediacodec_receive_frame(avctx, frame);
 }
 
-// What vd_lavc's init_avctx has in hand when it registers its wakeup.
-struct vd_ctx { struct lavc_state state; };
-static struct vd_ctx vd_priv;
+static bool avcodec_is_open(AVCodecContext *avctx) { return true; }
+
+static void avcodec_flush_buffers(AVCodecContext *avctx)
+{
+    lavc_in.full = lavc_in.draining = false;
+    av_packet_unref(&priv.buffered_pkt);
+    if (ff_mediacodec_dec_flush(avctx, &mc) != 1) {
+        fprintf(stderr, "FAIL: a flush does not complete\n");
+        exit(1);
+    }
+}
+
+// vd_lavc's state and what its send, receive and reset call besides
+// libavcodec. The hwdec fallback itself is not reached: no case fails.
+struct mp_codec_params { double fps; };
+struct mp_image {
+    MediaCodecBuffer *buffer;
+    int imgfmt;
+    void *planes[1], *hwctx;
+    double pts, dts, pkt_duration;
+};
+struct hwdec_opts { int software_fallback; };
+typedef struct vd_ffmpeg_ctx {
+    AVCodecContext *avctx;
+    AVFrame *pic;
+    AVPacket *avpkt;
+    struct hwdec_opts *hwdec_opts;
+    struct mp_codec_params *codec;
+    AVRational codec_timebase;
+    struct lavc_state state;
+    bool use_hwdec, flushing, requeue_progress, eof_reset_pending;
+    bool hwdec_failed, hwdec_notified, force_eof, hw_probing, hwdec_request_reinit;
+    struct { bool copying; const char *method_name; } hwdec;
+    struct demux_packet **sent_packets, **requeue_packets;
+    int num_sent_packets, num_requeue_packets;
+    struct mp_image **delay_queue;
+    int num_delay_queue, max_delay_queue, hwdec_fail_count;
+    void *hwdec_swpool;
+} vd_ffmpeg_ctx;
+static vd_ffmpeg_ctx vd_priv;
+
+enum { AV_PIX_FMT_MEDIACODEC = 1, IMGFMT_CUDA = 2, IMGFMT_MEDIACODEC = 3, AVDISCARD_ALL = 48 };
+#define AVERROR_BUG (-0x21475542)
+#define AVERROR_UNKNOWN (-0x4E4B4E55)
+#define MP_INFO(f, ...) ((void)0)
+#define mp_assert(cond) checkf(cond, "%s", #cond)
+#define MAKE_FRAME(t, image) take_image(image)
+#define MP_TARRAY_APPEND(ctx, p, n, v) \
+    ((p) = realloc(p, ((n) + 1) * sizeof(*(p))), (p)[(n)++] = (v))
+#define MP_TARRAY_REMOVE_AT(p, n, at) \
+    (memmove((p) + (at), (p) + (at) + 1, (--(n) - (at)) * sizeof(*(p))))
+
+static void checkf(bool ok, const char *fmt, ...);
+static void talloc_free(void *p) { free(p); }
+static void prepare_decoding(struct mp_filter *vd) {}
+static void handle_err(struct mp_filter *vd) { graph.failed++; }
+static void force_fallback(struct mp_filter *vd) { checkf(false, "no hwdec fallback"); }
+static void mp_codec_info_from_av(AVCodecContext *avctx, struct mp_codec_params *c) {}
+static double mp_pts_from_av(int64_t pts, AVRational *tb) { return pts; }
+static void av_frame_unref(AVFrame *f) { *f = (AVFrame){0}; }
+static struct mp_image *mp_img_swap_to_native(struct mp_image *img) { return img; }
+static struct mp_image *mp_image_hw_download(struct mp_image *img, void *pool) { return NULL; }
+static void mp_image_unrefp(struct mp_image **img) { *img = NULL; }
+
+static struct demux_packet *demux_copy_packet(void *pool, struct demux_packet *pkt)
+{
+    struct demux_packet *copy = malloc(sizeof(*copy));
+    *copy = *pkt;
+    return copy;
+}
+
+static struct mp_image *mp_image_from_av_frame(AVFrame *frame)
+{
+    struct mp_image *image = calloc(1, sizeof(*image));
+    image->buffer = frame->buffer;
+    image->imgfmt = IMGFMT_MEDIACODEC;
+    return image;
+}
+
+static struct mp_frame take_image(struct mp_image *image)
+{
+    // The codec tells none, and the player ends a file as soon as the last
+    // frame's duration is over.
+    checkf(image->pkt_duration == 1.0 / 25, "a frame lasts as long as the frame rate says");
+    struct mp_frame frame = { .type = MP_FRAME_VIDEO, .data = image->buffer };
+    free(image);
+    return frame;
+}
+
+static void mp_set_av_packet(AVPacket *dst, struct demux_packet *pkt, AVRational *tb)
+{
+    if (pkt)
+        *dst = (AVPacket){ .data = lavc_in.payload, .size = sizeof(lavc_in.payload),
+                           .pts = pkt->pts };
+}
+
+#include "mediacodec_paused_vd.inc"
 
 static void register_wakeup(void)
 {
-    struct vd_ctx *ctx = &vd_priv;
+    vd_ffmpeg_ctx *ctx = &vd_priv;
     AVCodecContext *avctx = &lavc;
     struct mp_filter *vd = &graph.f;
 #include "mediacodec_paused_register.inc"
@@ -745,7 +852,6 @@ static void register_wakeup(void)
 
 // --- harness
 
-static MediaCodecH264DecContext priv;
 static int surface_token;
 static int64_t worst_hold;
 
@@ -778,7 +884,15 @@ static void open_codec(int async_mode, int packets, bool at_end)
     memset(&lavc_in, 0, sizeof(lavc_in));
     memset(&graph, 0, sizeof(graph));
     memset(&player, 0, sizeof(player));
-    memset(&vd_priv, 0, sizeof(vd_priv));
+    static AVFrame pic;
+    static AVPacket avpkt;
+    static struct hwdec_opts hwdec_opts = { .software_fallback = 3 };
+    static struct mp_codec_params codec_params = { .fps = 25 };
+    pic = (AVFrame){0};
+    free(vd_priv.delay_queue);
+    vd_priv = (vd_ffmpeg_ctx){ .avctx = &lavc, .pic = &pic, .avpkt = &avpkt,
+                               .hwdec_opts = &hwdec_opts, .codec = &codec_params };
+    graph.f.priv = &vd_priv;
     errors = 0;
     worst_hold = 0;
     now_us = 1000000;
@@ -793,7 +907,8 @@ static void open_codec(int async_mode, int packets, bool at_end)
     atomic_init(&mc.serial, 1);
     mc.use_async = async_mode;
     priv.ctx = &mc;
-    lavc = (AVCodecContext){ .pkt_timebase = { 1, 90000 }, .priv_data = &priv };
+    lavc = (AVCodecContext){ .pkt_timebase = { 1, 90000 }, .priv_data = &priv,
+                             .pix_fmt = AV_PIX_FMT_MEDIACODEC };
     mediacodec_dec_init_async(&lavc, &mc);
     checkf(mc.async_mode == async_mode, "the codec opens in the mode asked for");
     register_wakeup();
@@ -826,7 +941,7 @@ static int run_until(int64_t until)
     while (graph.woken && now_us < until) {
         int64_t start = now_us;
         graph.woken = false;
-        lavc_process(&graph.f, &vd_priv.state, host_send, host_receive);
+        lavc_process(&graph.f, &vd_priv.state, send_packet, receive_frame);
         if (now_us - start > worst_hold)
             worst_hold = now_us - start;
         runs++;
@@ -1039,9 +1154,7 @@ static void test_seek_while_paused(void)
     for (int i = 0; i < player.n; i++)
         free(player.held[i]);
     player.n = 0;
-    lavc_in.full = lavc_in.draining = false;
-    checkf(ff_mediacodec_dec_flush(&lavc, &mc) == 1, "the seek flushes the codec");
-    av_packet_unref(&priv.buffered_pkt);
+    reset_avctx(&graph.f);
     vd_priv.state = (struct lavc_state){ .busy_policy = vd_priv.state.busy_policy };
     graph.unread = (struct mp_frame){0};
     graph.woken = true;
@@ -1049,6 +1162,110 @@ static void test_seek_while_paused(void)
     int frames = codec.frames_out;
     run_until(now_us + HOLD_BOUND_US);
     checkf(codec.frames_out > frames, "the first frame after a paused seek comes within one poll");
+    close_codec();
+}
+
+// The filter graph asking the decoder for more at the end of a file with
+// frames queued for display, and then showing them.
+static void test_frames_queued_at_the_end_are_shown(int async_mode)
+{
+    open_codec(async_mode, 3, true);
+    run_until(now_us + 100000);
+    checkf(player.eof && player.n == 3, "the end of the file comes with three frames queued");
+    int asked = codec.dequeues;
+    graph.woken = true;
+    run_until(now_us + 1000000);
+    checkf(codec.dequeues == asked, "a drained decoder is left alone");
+    while (player.n)
+        give_back_as(player.n % 2 ? RENDERED : RENDERED_AT_A_TIME);
+    checkf(codec.rendered == 3, "the frames queued at the end of the file are shown (%d of 3)",
+           codec.rendered);
+
+    // More packets after the end: the decoder starts over with them.
+    player.eof = false;
+    graph.packets = 2;
+    graph.eof_read = false;
+    graph.woken = true;
+    int frames = codec.frames_out;
+    run_until(now_us + 100000);
+    checkf(codec.frames_out == frames + 2 && player.eof && player.n == 2,
+           "packets after the end of the file decode, up to the next end");
+
+    // A seek takes a drained decoder back at once.
+    for (int i = 0; i < player.n; i++)
+        free(player.held[i]);
+    player.n = 0;
+    reset_avctx(&graph.f);
+    checkf(!vd_priv.eof_reset_pending && !mc.draining, "a seek after the end resets the decoder");
+    close_codec();
+}
+
+static void test_format_change_with_the_last_frame(void)
+{
+    // The codec's last three reports, a new format, the only frame and the
+    // end of stream, all arrive before the filter runs: one wakeup.
+    open_codec(1, 1, true);
+    codec.working_until = now_us + 100000;
+    run_until(now_us + 200000);
+    checkf(mc.draining && !player.n && !graph.woken, "the drain waits for the codec");
+    mediacodec_dec_on_format_changed(mc.codec, &mc, NULL);
+    pump();
+    run_until(now_us + 1000000);
+    checkf(player.n == 1 && player.eof,
+           "the last frame and the end of stream are not left behind a format change");
+    checkf(!errors && !graph.failed, "and nothing failed on the way");
+    close_codec();
+}
+
+static void test_no_spin_before_the_first_frame(void)
+{
+    // A synchronous codec that needs 300 ms to its first frame, with its
+    // input full: asked again and again, but not in a loop.
+    open_codec(0, 1000, false);
+    codec.working_until = now_us + 300000;
+    int runs = run_until(now_us + 290000);
+    checkf(!codec.frames_out && runs > 10 && runs < 300,
+           "waiting 290 ms for the first frame takes %d runs", runs);
+    checkf(worst_hold <= HOLD_BOUND_US, "one call held the decoding thread %" PRId64 " ms",
+           worst_hold / 1000);
+    run_until(now_us + 20000);
+    checkf(codec.frames_out, "the first frame is picked up");
+    close_codec();
+}
+
+static void test_requeued_packets_all_reach_a_busy_decoder(int freed)
+{
+    // After a hwdec fallback vd_lavc resends the packets the failed decoder
+    // had taken, here to a synchronous codec that is still working and frees
+    // `freed` input slots at once. The demuxer's next packet waits behind
+    // them the whole time.
+    enum { REQUEUED = 20 };
+    open_codec(0, 1000, false);
+    vd_priv.requeue_packets = calloc(REQUEUED, sizeof(struct demux_packet *));
+    vd_priv.num_requeue_packets = REQUEUED;
+    for (int i = 0; i < REQUEUED; i++)
+        vd_priv.requeue_packets[i] = calloc(1, sizeof(struct demux_packet));
+    codec.working_until = now_us + 500000;
+    run_until(now_us + 100000);
+    checkf(codec.in_codec == SLOTS && vd_priv.num_requeue_packets < REQUEUED,
+           "the codec's input fills with the packets sent again");
+    codec.intake_from = now_us - freed;
+    codec.intake_us = 1;
+    int64_t until = now_us + 2000000;
+    codec.working_until = now_us;
+    codec.late_after = 1;
+    codec.late_us = 100000;
+    while (now_us < until) {
+        run_until(until);
+        while (player.n)
+            give_back();
+        if (!graph.woken)
+            break;
+    }
+    checkf(!vd_priv.num_requeue_packets,
+           "every packet sent again reaches the decoder when it frees %d slots at once (%d left)",
+           freed, vd_priv.num_requeue_packets);
+    free(vd_priv.requeue_packets);
     close_codec();
 }
 
@@ -1062,6 +1279,12 @@ int main(void)
     test_codec_falling_behind_with_no_buffer_held();
     test_codec_taking_input_without_output();
     test_seek_while_paused();
+    test_frames_queued_at_the_end_are_shown(0);
+    test_frames_queued_at_the_end_are_shown(1);
+    test_format_change_with_the_last_frame();
+    test_no_spin_before_the_first_frame();
+    for (int freed = 1; freed <= SLOTS; freed++)
+        test_requeued_packets_all_reach_a_busy_decoder(freed);
     printf("PASS: paused with the codec's buffers held, mid-file and at the end, the decoder "
            "is not asked again %d s on until the player gives a buffer back, a run for any "
            "other reason asks once, no call holds the decoding thread more than %d ms, a "

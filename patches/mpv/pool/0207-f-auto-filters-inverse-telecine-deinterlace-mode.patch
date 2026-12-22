@@ -13,8 +13,12 @@ deinterlace=ivtc behaves like auto, except that interlaced video at
 29.97 or 30 fps gets inverse telecine in place of the deinterlacer:
 fieldmatch rebuilds each film frame from its two fields, bwdif
 deinterlaces only the frames left combed (fades, video-shot inserts), and
-decimate drops the repeated frame in each cycle of five. Once engaged it
-stays on for the rest of the stream, because hard-telecined streams often
+decimate drops the repeated frame in each cycle of five. decimate counts
+frames and ignores timestamps, so fps goes first and puts the frames on the
+carrier's constant rate: without it soft-telecined film after a telecined
+logo ran 25% ahead of its audio, and every lost frame shifted the picture
+for good. The chain is rebuilt after a seek and a jump in timestamps, as it
+counts from its first frame. Once engaged it stays on for the rest of the stream, because hard-telecined streams often
 flag only the combed frames of each cycle as interlaced. Input is
 converted to 8-bit planar YUV first (fieldmatch takes nothing else),
 downloading hardware frames, so libavfilter needs no scale filter. When
@@ -73,7 +77,7 @@ index 545b46e..a1a3c29 100644
      inserted deinterlacing filters, and that this will make video look worse if
      it's not actually interlaced.
 diff --git a/filters/f_auto_filters.c b/filters/f_auto_filters.c
-index d7ee230..19b27c9 100644
+index d7ee230..b0c618f 100644
 --- a/filters/f_auto_filters.c
 +++ b/filters/f_auto_filters.c
 @@ -1,5 +1,7 @@
@@ -92,14 +96,17 @@ index d7ee230..19b27c9 100644
  #include "video/mp_image.h"
  #include "video/mp_image_pool.h"
  
-@@ -23,9 +26,65 @@ struct deint_priv {
+@@ -23,9 +26,90 @@ struct deint_priv {
      struct mp_subfilter sub;
      int prev_imgfmt;
      bool deinterlace_active;
 +    // deinterlace=ivtc was in effect when the current filter was chosen.
 +    bool ivtc_mode;
 +    // The current filter is the inverse telecine chain, not a deinterlacer.
++    // Stays set while the chain is rebuilt (after a seek or a timestamp jump).
 +    bool ivtc_active;
++    // Timestamp of the last frame the inverse telecine chain was given.
++    double ivtc_last_pts;
      struct m_config_cache *opts;
  };
  
@@ -113,9 +120,13 @@ index d7ee230..19b27c9 100644
 +// Inverse telecine: fieldmatch rebuilds each film frame from the two fields
 +// that belong to it, bwdif deinterlaces only the frames fieldmatch could not
 +// match (fades, video-shot inserts) and flagged interlaced, and decimate
-+// drops the one duplicate in every five, restoring 23.976/24 fps. Returns
-+// NULL when the input cannot be converted or the graph cannot be built (an
-+// FFmpeg without these filters); the caller deinterlaces instead.
++// drops the one duplicate in every five, restoring 23.976/24 fps. decimate
++// counts frames and ignores their timestamps, so fps comes first and puts
++// them on the carrier's constant rate: soft-telecined film (23.976 fps
++// frames, some shown for three fields) gets the repeated frame that decimate
++// drops, and a lost frame is replaced. Returns NULL when the input cannot be
++// converted or the graph cannot be built (an FFmpeg without these filters);
++// the caller deinterlaces instead.
 +static struct mp_filter *create_ivtc(struct mp_filter *f, struct mp_image *img,
 +                                     const char *field_parity)
 +{
@@ -138,10 +149,20 @@ index d7ee230..19b27c9 100644
 +    if (!mp_autoconvert_probe_input_video(ac, img))
 +        goto fail;
 +
++    // fps rounds relative to start_time. A quarter frame before the first frame
++    // keeps soft telecine's half-frame steps, and the timestamp rounding of
++    // containers, away from where fps rounds one way or the other.
++    char start_time[40] = "";
++    if (img->pts != MP_NOPTS_VALUE) {
++        snprintf(start_time, sizeof(start_time), ":start_time=%f",
++                 img->pts - 0.25 / img->nominal_fps);
++    }
++
 +    char *graph = talloc_asprintf(subf,
++        "fps=fps=source_fps:eof_action=pass%s,"
 +        "fieldmatch=order=%s:combmatch=full,"
 +        "bwdif=mode=send_frame:parity=%s:deint=interlaced,"
-+        "decimate", field_parity, field_parity);
++        "decimate", start_time, field_parity, field_parity);
 +    char *args[] = {"graph", graph, NULL};
 +    filters[1] = mp_create_user_filter(subf, MP_OUTPUT_CHAIN_VIDEO, "lavfi", args);
 +    if (!filters[1])
@@ -155,10 +176,18 @@ index d7ee230..19b27c9 100644
 +    return NULL;
 +}
 +
++// The inverse telecine chain counts on from the timestamp it was built for. fps
++// fills short gaps; over a long one, or a step back, the chain has to restart.
++static bool ivtc_pts_jump(double last_pts, double pts)
++{
++    return last_pts != MP_NOPTS_VALUE && pts != MP_NOPTS_VALUE &&
++           (pts < last_pts || pts > last_pts + 1.0);
++}
++
  static void deint_process(struct mp_filter *f)
  {
      struct deint_priv *p = f->priv;
-@@ -51,13 +110,20 @@ static void deint_process(struct mp_filter *f)
+@@ -51,13 +135,24 @@ static void deint_process(struct mp_filter *f)
  
      m_config_cache_update(p->opts);
      struct filter_opts *opts = p->opts->opts;
@@ -169,6 +198,8 @@ index d7ee230..19b27c9 100644
 +    // field matching needs every frame, and hard-telecined streams often
 +    // flag only the combed frames of each cycle as interlaced.
 +    bool keep_ivtc = ivtc_mode && p->ivtc_active;
++    bool restart_ivtc = keep_ivtc && (!p->sub.filter ||
++                                      ivtc_pts_jump(p->ivtc_last_pts, img->pts));
 +    bool should_deinterlace = ((opts->deinterlace == -1 || ivtc_mode) && interlaced) ||
 +                               keep_ivtc || opts->deinterlace == 1;
  
@@ -177,12 +208,14 @@ index d7ee230..19b27c9 100644
  
 -    if (img->imgfmt == p->prev_imgfmt && p->deinterlace_active == should_deinterlace) {
 +    if (img->imgfmt == p->prev_imgfmt && p->deinterlace_active == should_deinterlace &&
-+        p->ivtc_mode == ivtc_mode)
++        p->ivtc_mode == ivtc_mode && !restart_ivtc)
 +    {
++        if (img->pts != MP_NOPTS_VALUE)
++            p->ivtc_last_pts = img->pts;
          mp_subfilter_continue(&p->sub);
          return;
      }
-@@ -69,6 +135,8 @@ static void deint_process(struct mp_filter *f)
+@@ -69,6 +164,8 @@ static void deint_process(struct mp_filter *f)
  
      p->prev_imgfmt = img->imgfmt;
      p->deinterlace_active = should_deinterlace;
@@ -191,7 +224,7 @@ index d7ee230..19b27c9 100644
      if (!p->deinterlace_active) {
          mp_subfilter_continue(&p->sub);
          return;
-@@ -86,6 +154,17 @@ static void deint_process(struct mp_filter *f)
+@@ -86,6 +183,18 @@ static void deint_process(struct mp_filter *f)
          field_parity = "auto";
      }
  
@@ -199,6 +232,7 @@ index d7ee230..19b27c9 100644
 +        p->sub.filter = create_ivtc(f, img, field_parity);
 +        if (p->sub.filter) {
 +            p->ivtc_active = true;
++            p->ivtc_last_pts = img->pts;
 +            mp_subfilter_continue(&p->sub);
 +            return;
 +        }
@@ -209,7 +243,17 @@ index d7ee230..19b27c9 100644
      bool has_filter = true;
      if (img->imgfmt == IMGFMT_VDPAU) {
          char *args[] = {"deint", "yes",
-@@ -188,7 +267,13 @@ static const struct mp_filter_info deint_filter = {
+@@ -155,6 +264,9 @@ static void deint_reset(struct mp_filter *f)
+     struct deint_priv *p = f->priv;
+ 
+     mp_subfilter_reset(&p->sub);
++    // Rebuilt for the timestamp the next frame has.
++    if (p->ivtc_active)
++        mp_subfilter_destroy(&p->sub);
+ }
+ 
+ static void deint_destroy(struct mp_filter *f)
+@@ -188,7 +300,13 @@ static const struct mp_filter_info deint_filter = {
  bool mp_deint_active(struct mp_filter *f)
  {
      struct deint_priv *p = f->priv;

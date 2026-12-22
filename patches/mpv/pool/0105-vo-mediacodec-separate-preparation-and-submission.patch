@@ -2,10 +2,29 @@ Its vo_mediacodec.c side is folded into
 0100-vo-mediacodec-timed-surface-with-osd-plane, which carries that
 whole file.
 
+Preparation sets the VO's wakeup deadline to its own, and with that the VO no
+longer wakes by itself when the frame is over. vo_request_wakeup_on_done()
+relied on it: at a change of size or format the core asks to be woken once
+the last old frame is done, and without audio to wake it, playback stood
+still there. It wakes the VO thread now.
+
 diff --git a/video/out/vo.c b/video/out/vo.c
 --- a/video/out/vo.c
 +++ b/video/out/vo.c
-@@ -915,6 +915,45 @@
+@@ -820,7 +820,12 @@
+     struct vo_internal *in = vo->in;
+     mp_mutex_lock(&vo->in->lock);
+     if (still_displaying(vo)) {
+         in->wakeup_on_done = true;
++        // The VO thread may already sleep. Upstream it wakes at the frame's
++        // end by itself, from the wakeup_pts vo_queue_frame() set; here
++        // prepare_queued_frame() has put its own deadline over that one, and
++        // the core would wait for a wakeup that never comes.
++        wakeup_locked(vo);
+     } else {
+         wakeup_core(vo);
+     }
+@@ -915,6 +920,45 @@
      mp_mutex_unlock(&in->lock);
  }
  
@@ -51,7 +70,7 @@ diff --git a/video/out/vo.c b/video/out/vo.c
  static bool render_frame(struct vo *vo)
  {
      struct vo_internal *in = vo->in;
-@@ -924,6 +963,9 @@
+@@ -924,6 +968,9 @@
      update_display_fps(vo);
  
      mp_mutex_lock(&in->lock);
@@ -61,7 +80,7 @@ diff --git a/video/out/vo.c b/video/out/vo.c
  
      if (in->frame_queued) {
          talloc_free(in->current_frame);
-@@ -950,7 +992,8 @@
+@@ -950,7 +997,8 @@
      int64_t end_time = pts + duration;
  
      // Time at which we should flip_page on the VO.
@@ -71,7 +90,7 @@ diff --git a/video/out/vo.c b/video/out/vo.c
  
      // "normal" strict drop threshold.
      in->dropped_frame = duration >= 0 && end_time < now;
-@@ -992,6 +1035,11 @@
+@@ -992,6 +1040,11 @@
  
      if (in->dropped_frame) {
          in->drop_count += 1;
@@ -83,7 +102,7 @@ diff --git a/video/out/vo.c b/video/out/vo.c
          wakeup_core(vo);
      } else {
          in->rendering = true;
-@@ -1183,12 +1231,5 @@
+@@ -1183,12 +1236,5 @@
          mp_mutex_lock(&in->lock);
 -        if (in->wakeup_pts) {
 -            if (in->wakeup_pts > now) {

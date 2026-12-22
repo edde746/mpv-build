@@ -31,7 +31,7 @@ and reuses one nobody references any more. It defaults to 4 on Android
 and to 0 elsewhere: on an iPhone the spares saved no CPU and held 7 MB.
 
 diff --git a/DOCS/man/options.rst b/DOCS/man/options.rst
-index be1cf56..b82d6cc 100644
+index be1cf56..d08d5d6 100644
 --- a/DOCS/man/options.rst
 +++ b/DOCS/man/options.rst
 @@ -2674,6 +2674,23 @@ Subtitles
@@ -59,10 +59,10 @@ index be1cf56..b82d6cc 100644
      Load all SSA/ASS styles found in the specified file and use them for
      rendering text subtitles. The syntax of the file is exactly like the ``[V4
 diff --git a/options/options.c b/options/options.c
-index 9df186f..3c4fbb5 100644
+index 84e0646..26b4723 100644
 --- a/options/options.c
 +++ b/options/options.c
-@@ -351,6 +351,9 @@ const struct m_sub_options mp_subtitle_sub_opts = {
+@@ -348,6 +348,9 @@ const struct m_sub_options mp_subtitle_sub_opts = {
          {"sub-lavc-o", OPT_KEYVALUELIST(sub_avopts), .flags = UPDATE_SUB_HARD},
          {"sub-glyph-limit", OPT_INT(sub_glyph_limit)},
          {"sub-bitmap-max-size", OPT_INT(sub_bitmap_max_size)},
@@ -72,7 +72,7 @@ index 9df186f..3c4fbb5 100644
          {0}
      },
      .size = sizeof(OPT_BASE_STRUCT),
-@@ -370,6 +373,10 @@ const struct m_sub_options mp_subtitle_sub_opts = {
+@@ -367,6 +370,10 @@ const struct m_sub_options mp_subtitle_sub_opts = {
          .ass_video_aspect = 0,
          .sub_shaper = 1,
          .use_embedded_fonts = true,
@@ -84,10 +84,10 @@ index 9df186f..3c4fbb5 100644
      .change_flags = UPDATE_OSD,
  };
 diff --git a/options/options.h b/options/options.h
-index ed193ea..83b2858 100644
+index 0a3c5b5..53bc367 100644
 --- a/options/options.h
 +++ b/options/options.h
-@@ -135,6 +135,8 @@ struct mp_subtitle_opts {
+@@ -134,6 +134,8 @@ struct mp_subtitle_opts {
      bool sub_past_video_end;
      int sub_glyph_limit;
      int sub_bitmap_max_size;
@@ -97,11 +97,11 @@ index ed193ea..83b2858 100644
  };
  
 diff --git a/sub/ass_mp.c b/sub/ass_mp.c
-index b5eebf9..31a3ac7 100644
+index e54527a..1126fab 100644
 --- a/sub/ass_mp.c
 +++ b/sub/ass_mp.c
-@@ -200,6 +200,12 @@ static void draw_ass_rgba(unsigned char *src, int src_w, int src_h,
-     }
+@@ -168,6 +168,12 @@ static void draw_ass_rgba(unsigned char *src, int src_w, int src_h,
+                      src, src_stride, src_w, src_h, color);
  }
  
 +// A part's libass bitmap, as packed into the current atlas.
@@ -113,7 +113,7 @@ index b5eebf9..31a3ac7 100644
  struct mp_ass_packer {
      struct sub_bitmap *cached_parts; // only for the array memory
      struct mp_image *cached_img;
-@@ -207,17 +213,98 @@ struct mp_ass_packer {
+@@ -175,17 +181,98 @@ struct mp_ass_packer {
      bool cached_subs_valid;
      struct sub_bitmap rgba_imgs[MP_SUB_BB_LIST_MAX];
      struct bitmap_packer *packer;
@@ -213,7 +213,7 @@ index b5eebf9..31a3ac7 100644
  static bool pack(struct mp_ass_packer *p, struct sub_bitmaps *res, int imgfmt)
  {
      packer_set_size(p->packer, res->num_parts);
-@@ -236,23 +323,15 @@ static bool pack(struct mp_ass_packer *p, struct sub_bitmaps *res, int imgfmt)
+@@ -204,23 +291,15 @@ static bool pack(struct mp_ass_packer *p, struct sub_bitmaps *res, int imgfmt)
  
      // A consumer still holding the previous atlas (a VO keeps frames in
      // flight) makes it read-only. Nothing reads an atlas outside the parts
@@ -243,7 +243,7 @@ index b5eebf9..31a3ac7 100644
  
      for (int n = 0; n < res->num_parts; n++) {
          struct sub_bitmap *b = &res->parts[n];
-@@ -393,15 +472,43 @@ static bool pack_rgba(struct mp_ass_packer *p, struct sub_bitmaps *res)
+@@ -361,15 +440,43 @@ static bool pack_rgba(struct mp_ass_packer *p, struct sub_bitmaps *res)
      return true;
  }
  
@@ -296,7 +296,7 @@ index b5eebf9..31a3ac7 100644
  {
      if (p->cached_subs_valid && !image_lists_changed &&
          (preferred_osd_format & (1 << p->cached_subs.format)))
-@@ -411,6 +518,7 @@ void mp_ass_packer_pack(struct mp_ass_packer *p, ASS_Image **image_lists,
+@@ -379,6 +486,7 @@ void mp_ass_packer_pack(struct mp_ass_packer *p, ASS_Image **image_lists,
      }
  
      *out = (struct sub_bitmaps){.change_id = 1};
@@ -304,7 +304,7 @@ index b5eebf9..31a3ac7 100644
      p->cached_subs_valid = false;
  
      struct sub_bitmaps res = {
-@@ -420,6 +528,8 @@ void mp_ass_packer_pack(struct mp_ass_packer *p, ASS_Image **image_lists,
+@@ -388,6 +496,8 @@ void mp_ass_packer_pack(struct mp_ass_packer *p, ASS_Image **image_lists,
          .video_color_space = video_color_space,
      };
  
@@ -313,7 +313,7 @@ index b5eebf9..31a3ac7 100644
      for (int n = 0; n < num_image_lists; n++) {
          for (struct ass_image *img = image_lists[n]; img; img = img->next) {
              if (img->w == 0 || img->h == 0)
-@@ -458,9 +568,22 @@ void mp_ass_packer_pack(struct mp_ass_packer *p, ASS_Image **image_lists,
+@@ -426,9 +536,22 @@ void mp_ass_packer_pack(struct mp_ass_packer *p, ASS_Image **image_lists,
  
      bool r = false;
      if (format == SUBBITMAP_BGRA) {
@@ -336,7 +336,7 @@ index b5eebf9..31a3ac7 100644
      }
  
      if (!r)
-@@ -472,6 +595,33 @@ void mp_ass_packer_pack(struct mp_ass_packer *p, ASS_Image **image_lists,
+@@ -440,6 +563,33 @@ void mp_ass_packer_pack(struct mp_ass_packer *p, ASS_Image **image_lists,
      p->cached_subs_valid = true;
  }
  
@@ -408,10 +408,10 @@ index 30feacd..0fcded7 100644
  
      bool video_color_space; // True if the bitmap is in video color space
 diff --git a/sub/sd_ass.c b/sub/sd_ass.c
-index 44c8dda..e16ab9d 100644
+index c3023bf..f07dc84 100644
 --- a/sub/sd_ass.c
 +++ b/sub/sd_ass.c
-@@ -279,6 +279,9 @@ static void set_renderer_cache_limits(struct sd *sd, ASS_Renderer *renderer)
+@@ -273,6 +273,9 @@ static void set_renderer_cache_limits(struct sd *sd, ASS_Renderer *renderer)
  static void destroy_renderer(void *ptr)
  {
      struct ass_render_state *r = ptr;
@@ -421,7 +421,7 @@ index 44c8dda..e16ab9d 100644
      if (r->renderer)
          ass_renderer_done(r->renderer);
  }
-@@ -886,6 +889,8 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
+@@ -894,6 +897,8 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
      // Keep those masks rather than flattening colors before that adjustment.
      if (!converted && (format & (1 << SUBBITMAP_LIBASS)) && mangle_colors(sd, NULL))
          format &= ~(1 << SUBBITMAP_BGRA);
@@ -431,10 +431,10 @@ index 44c8dda..e16ab9d 100644
  
  done:
 diff --git a/video/out/osd_ahead.c b/video/out/osd_ahead.c
-index 5167ec8..3cdb02d 100644
+index 75e760f..3bce386 100644
 --- a/video/out/osd_ahead.c
 +++ b/video/out/osd_ahead.c
-@@ -395,6 +395,7 @@ static void osd_adopt_item(struct sub_bitmaps *dst, const struct sub_bitmaps *ca
+@@ -399,6 +399,7 @@ static void osd_adopt_item(struct sub_bitmaps *dst, const struct sub_bitmaps *ca
      dst->packed_w = canon->packed_w;
      dst->packed_h = canon->packed_h;
      dst->change_id = canon->change_id;

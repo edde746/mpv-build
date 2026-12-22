@@ -36,3 +36,7 @@
 0155-ao-audiotrack-run-a-passthrough-track-at-audio-priority.patch
 0156-ao-audiotrack-extrapolate-a-pcm-timestamp-on-its-own-clock.patch
 0157-ao-audiotrack-drop-a-stale-or-pre-flush-pcm-timestamp.patch
+# The flush at the end of the file took back the codec buffers of the frames
+# still queued for display.
+0158-vd-lavc-keep-the-last-mediacodec-frames-across-eof.patch
+0159-ao-audiotrack-give-a-stereo-track-the-volume.patch

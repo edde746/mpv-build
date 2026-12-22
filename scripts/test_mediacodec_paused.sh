@@ -8,7 +8,9 @@
 # progress the decoder must not be asked again until the player gives a
 # buffer back or seeks, every call must hand the decoding thread back within
 # one poll, a codec still working or still taking input must be asked until
-# its output comes, and the drain must end once the player resumes. Pass an
+# its output comes, and the drain must end once the player resumes. The frames
+# still queued at the end of the file must be shown, and packets resent after
+# a hwdec fallback must all reach a busy decoder. Pass an
 # already-patched mpv tree and ffmpeg tree for offline use; otherwise fetch
 # and patch the pinned Android sources in a temporary directory. No Android
 # device or JNI runtime is needed: the MediaCodec wrapper is stubbed by the
@@ -35,7 +37,8 @@ fi
 
 # Sliced out of the patched trees by the shared extractor. From mpv: the
 # filter step every lavc decoder runs and its state, the wakeup the decoder
-# calls, and the registration in the video decoder's init. From FFmpeg: the
+# calls, the registration in the video decoder's init, and its send, receive
+# and reset around the libavcodec calls. From FFmpeg: the
 # timeouts, park time and generation shift the decode path reads, the
 # timestamp tagging, the codec callbacks and the host wakeup, the asynchronous
 # setup and wait, the busy answer and the release that wakes a parked host,
@@ -55,17 +58,24 @@ python3 "$E" symbol "$mpv_dir/video/decode/vd_lavc.c" "$host" --append \
 python3 "$E" range "$mpv_dir/video/decode/vd_lavc.c" "$workdir/mediacodec_paused_register.inc" \
     --first "av_mediacodec_set_wakeup_callback(avctx, decoder_wakeup, vd)" \
     --last "// Sometimes, the first packet contains"
+vd="$workdir/mediacodec_paused_vd.inc"
+python3 "$E" symbol "$mpv_dir/video/decode/vd_lavc.c" "$vd" --fn reset_avctx --return void
+python3 "$E" symbol "$mpv_dir/video/decode/vd_lavc.c" "$vd" --append --fn send_packet --return int
+python3 "$E" symbol "$mpv_dir/video/decode/vd_lavc.c" "$vd" --append \
+    --fn send_queued_packet --return bool
+python3 "$E" symbol "$mpv_dir/video/decode/vd_lavc.c" "$vd" --append \
+    --fn decode_frame --fn receive_frame --return int
 
 common="$ffmpeg_dir/libavcodec/mediacodecdec_common.c"
 dec="$workdir/mediacodec_paused_decoder.inc"
 python3 "$E" define "$common" "$dec" \
-    --name MEDIACODEC_GENERATION_SHIFT --name INPUT_DEQUEUE_TIMEOUT_US \
+    --name MEDIACODEC_GENERATION_SHIFT --name MEDIACODEC_GENERATIONS --name INPUT_DEQUEUE_TIMEOUT_US \
     --name OUTPUT_DEQUEUE_TIMEOUT_US --name OUTPUT_DEQUEUE_BLOCK_TIMEOUT_US \
-    --name MEDIACODEC_PARK_US
+    --name OUTPUT_DEQUEUE_FIRST_TIMEOUT_US --name MEDIACODEC_PARK_US
 python3 "$E" define "$ffmpeg_dir/libavcodec/mediacodecdec_common.h" "$dec" --append \
     --name MEDIACODEC_ASYNC_FORMAT_CHANGED
 python3 "$E" type "$common" "$dec" --append --member MEDIACODEC_OUTPUT_TRY_AGAIN
-for fn in mediacodec_dec_tag_pts:int64_t mediacodec_dec_pts_generation:int \
+for fn in mediacodec_dec_pts_residue:int64_t mediacodec_dec_tag_pts:int64_t mediacodec_dec_pts_generation:int \
           mediacodec_dec_untag_pts:int64_t mediacodec_dec_wake_host:void \
           mediacodec_dec_fail:void mediacodec_dec_on_input_available:void \
           mediacodec_dec_on_output_available:void mediacodec_dec_on_format_changed:void \

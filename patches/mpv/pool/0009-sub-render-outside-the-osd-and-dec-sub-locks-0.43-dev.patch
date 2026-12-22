@@ -12,11 +12,11 @@ the window was dropped (edde746/plezy#2242, Fire TV Stick 4K Max Gen 2:
 
 Release both locks around the render. dec_sub marks the decoder as
 rendering; while it is, sub_read_packets keeps draining the demuxer but
-queues packets (copies - cached_pkts may free the originals) instead of
-decoding, defers segment switches, and never blocks; the two per-frame
+leaves the packets undecoded in cached_pkts, which it does not trim until
+the render ends, defers segment switches, and never blocks; the two per-frame
 controls (video params, animated check) are plain field writes and are
 stashed. Everything else that touches sd (reset, select, redecode,
-preload, get_text, get_times, other controls, a second get_bitmaps)
+preload, get_text, get_lines, get_times, other controls, a second get_bitmaps)
 waits on a condition, and the render applies the queue in order when it
 returns. osd marks the subtitle object as busy while its dec_sub is
 rendering with osd->lock released; osd_set_sub (the caller destroys the
@@ -32,7 +32,7 @@ reports nothing. The sign is still late by the render time; that is
 libass cost, and no longer the player's.
 
 diff --git a/sub/dec_sub.c b/sub/dec_sub.c
-index 33b3878..5160296 100644
+index 33b3878..c2f77ab 100644
 --- a/sub/dec_sub.c
 +++ b/sub/dec_sub.c
 @@ -80,6 +80,23 @@ struct dec_sub {
@@ -45,9 +45,9 @@ index 33b3878..5160296 100644
 +    // may touch sd: mutations queue here and are applied when it returns.
 +    bool rendering;
 +    mp_cond render_done;
-+    // Packets read during a render, not yet handed to the decoder (copies;
-+    // cached_pkts owns the originals and may free them meanwhile).
-+    struct demux_packet **pending_pkts;
++    // Packets read during a render, not yet handed to the decoder:
++    // cached_pkts[first_pending_pkt] and the ones after it.
++    int first_pending_pkt;
 +    int num_pending_pkts;
 +    // The two per-frame controls the playloop sends; plain field writes in
 +    // the decoder, so they just wait for the render to end.
@@ -79,8 +79,8 @@ index 33b3878..5160296 100644
 +{
 +    mp_assert(!sub->rendering);
 +    for (int n = 0; n < sub->num_pending_pkts; n++) {
-+        sub->sd->driver->decode(sub->sd, sub->pending_pkts[n]);
-+        demux_packet_pool_push(sub->packet_pool, sub->pending_pkts[n]);
++        sub->sd->driver->decode(sub->sd,
++                                sub->cached_pkts[sub->first_pending_pkt + n]);
 +    }
 +    sub->num_pending_pkts = 0;
 +    if (sub->have_pending_video_params && sub->sd->driver->control) {
@@ -150,7 +150,7 @@ index 33b3878..5160296 100644
              sub->last_vo_pts = video_pts;
              update_segment(sub);
          }
-@@ -390,12 +451,20 @@ void sub_read_packets(struct dec_sub *sub, double video_pts, bool force,
+@@ -390,14 +451,24 @@ void sub_read_packets(struct dec_sub *sub, double video_pts, bool force,
          if (is_new_segment(sub, pkt)) {
              sub->new_segment = demux_copy_packet(sub->packet_pool, pkt);
              // Note that this can be delayed to a much later point in time.
@@ -164,17 +164,22 @@ index 33b3878..5160296 100644
 -            sub->sd->driver->decode(sub->sd, pkt);
 +        if (!(sub->preload_attempted && sub->sd->preload_ok)) {
 +            if (rendering) {
-+                // cached_pkts may free this packet before the render ends.
-+                MP_TARRAY_APPEND(sub, sub->pending_pkts, sub->num_pending_pkts,
-+                                 demux_copy_packet(sub->packet_pool, pkt));
++                if (!sub->num_pending_pkts)
++                    sub->first_pending_pkt = sub->num_cached_pkts - 1;
++                sub->num_pending_pkts++;
 +            } else {
 +                sub->sd->driver->decode(sub->sd, pkt);
 +            }
 +        }
      }
-     if (sub->cached_pkts && sub->num_cached_pkts) {
+-    if (sub->cached_pkts && sub->num_cached_pkts) {
++    // Whether a cached packet shows, and until when, is known once the decoder
++    // had it; the first call after the render catches up.
++    if (sub->num_cached_pkts && !rendering) {
          bool visible = is_packet_visible(sub->cached_pkts[sub->cached_pkt_pos], video_pts);
-@@ -410,6 +479,7 @@ void sub_read_packets(struct dec_sub *sub, double video_pts, bool force,
+         *sub_updated = update_pkt_cache(sub, video_pts) || sub->sub_visible != visible;
+         sub->sub_visible = visible;
+@@ -410,6 +481,7 @@ void sub_read_packets(struct dec_sub *sub, double video_pts, bool force,
  void sub_redecode_cached_packets(struct dec_sub *sub)
  {
      mp_mutex_lock(&sub->lock);
@@ -182,7 +187,7 @@ index 33b3878..5160296 100644
      int index = sub->cached_pkt_pos;
      while (index < sub->num_cached_pkts) {
          sub->sd->driver->decode(sub->sd, sub->cached_pkts[index]);
-@@ -419,10 +489,18 @@ void sub_redecode_cached_packets(struct dec_sub *sub)
+@@ -419,10 +491,18 @@ void sub_redecode_cached_packets(struct dec_sub *sub)
  }
  
  // Unref sub_bitmaps.rc to free the result. May return NULL.
@@ -201,7 +206,7 @@ index 33b3878..5160296 100644
  
      pts = pts_to_subtitle(sub, pts);
  
-@@ -433,7 +511,18 @@ struct sub_bitmaps *sub_get_bitmaps(struct dec_sub *sub, struct mp_osd_res dim,
+@@ -433,7 +513,18 @@ struct sub_bitmaps *sub_get_bitmaps(struct dec_sub *sub, struct mp_osd_res dim,
  
      if (!(sub->end != MP_NOPTS_VALUE && pts >= sub->end) &&
          sub->sd->driver->get_bitmaps)
@@ -221,7 +226,7 @@ index 33b3878..5160296 100644
  
      mp_mutex_unlock(&sub->lock);
      return res;
-@@ -443,6 +532,7 @@ struct sub_bitmaps *sub_get_bitmaps(struct dec_sub *sub, struct mp_osd_res dim,
+@@ -443,6 +534,7 @@ struct sub_bitmaps *sub_get_bitmaps(struct dec_sub *sub, struct mp_osd_res dim,
  char *sub_get_text(struct dec_sub *sub, double pts, enum sd_text_type type)
  {
      mp_mutex_lock(&sub->lock);
@@ -229,7 +234,7 @@ index 33b3878..5160296 100644
      char *text = NULL;
  
      pts = pts_to_subtitle(sub, pts);
-@@ -473,6 +563,7 @@ done:
+@@ -473,6 +565,7 @@ done:
  struct sd_times sub_get_times(struct dec_sub *sub, double pts)
  {
      mp_mutex_lock(&sub->lock);
@@ -237,7 +242,7 @@ index 33b3878..5160296 100644
      struct sd_times res = { .start = MP_NOPTS_VALUE, .end = MP_NOPTS_VALUE };
  
      pts = pts_to_subtitle(sub, pts);
-@@ -490,6 +581,7 @@ struct sd_times sub_get_times(struct dec_sub *sub, double pts)
+@@ -490,6 +583,7 @@ struct sd_times sub_get_times(struct dec_sub *sub, double pts)
  void sub_reset(struct dec_sub *sub)
  {
      mp_mutex_lock(&sub->lock);
@@ -245,7 +250,7 @@ index 33b3878..5160296 100644
      if (sub->sd->driver->reset)
          sub->sd->driver->reset(sub->sd);
      sub->last_pkt_pts = MP_NOPTS_VALUE;
-@@ -503,6 +595,7 @@ void sub_reset(struct dec_sub *sub)
+@@ -503,6 +597,7 @@ void sub_reset(struct dec_sub *sub)
  void sub_select(struct dec_sub *sub, bool selected)
  {
      mp_mutex_lock(&sub->lock);
@@ -253,7 +258,7 @@ index 33b3878..5160296 100644
      if (sub->sd->driver->select)
          sub->sd->driver->select(sub->sd, selected);
      mp_mutex_unlock(&sub->lock);
-@@ -512,6 +605,22 @@ int sub_control(struct dec_sub *sub, enum sd_ctrl cmd, void *arg)
+@@ -512,6 +607,22 @@ int sub_control(struct dec_sub *sub, enum sd_ctrl cmd, void *arg)
  {
      int r = CONTROL_UNKNOWN;
      mp_mutex_lock(&sub->lock);
@@ -276,8 +281,16 @@ index 33b3878..5160296 100644
      bool propagate = false;
      switch (cmd) {
      case SD_CTRL_SET_VIDEO_DEF_FPS:
+@@ -622,6 +733,7 @@ static void dedup_sub_lines(struct sub_lines *lines)
+ struct sub_lines *sub_get_lines(struct dec_sub *sub)
+ {
+     mp_mutex_lock(&sub->lock);
++    wait_render_done(sub);
+     struct sub_lines *res = NULL;
+     if (sub->sd->driver->get_lines) {
+         res = sub->sd->driver->get_lines(sub->sd);
 diff --git a/sub/osd.c b/sub/osd.c
-index 0a073bd..76a51d2 100644
+index 0a073bd..c780064 100644
 --- a/sub/osd.c
 +++ b/sub/osd.c
 @@ -168,6 +168,7 @@ struct osd_state *osd_create(struct mpv_global *global)
@@ -325,7 +338,7 @@ index 0a073bd..76a51d2 100644
      if (index >= 0 && index < 2) {
          struct osd_object *obj = osd->objs[OSDTYPE_SUB + index];
          obj->sub = dec_sub;
-@@ -327,12 +344,28 @@ static struct sub_bitmaps *render_object(struct osd_state *osd,
+@@ -327,12 +344,30 @@ static struct sub_bitmaps *render_object(struct osd_state *osd,
  
      check_obj_resize(osd, osdres, obj);
  
@@ -347,7 +360,9 @@ index 0a073bd..76a51d2 100644
 +            // pass, and the playloop touches this lock every iteration
 +            // (osd_set_text). Holding it across seconds of rendering starves
 +            // audio and video; the render needs nothing from osd_state.
-+            struct mp_osd_res vo_res = obj->vo_res;
++            // Not obj->vo_res: during the wait above another thread's render
++            // may have set it to that thread's size.
++            struct mp_osd_res vo_res = osdres;
 +            osd->sub_render_busy = true;
 +            mp_mutex_unlock(&osd->lock);
 +

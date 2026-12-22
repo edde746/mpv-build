@@ -45,6 +45,11 @@
 0244-demux-publish-the-bytes-a-low-level-seek-reads-0.43-dev.patch
 0245-player-stop-the-audio-device-listener-on-the-core-thread.patch
 0246-sub-add-sub-fallback-font-0.43-dev.patch
+# What a pull output (PipeWire, JACK) holds after its last
+# read plays out at the end of a file instead of being dropped, and it can be
+# paused and resumed meanwhile (test_ao_drain.sh).
+0247-audio-play-out-what-a-pull-output-has-taken.patch
+0248-ao-pause-and-resume-a-pull-output-that-has-taken-its-last-data.patch
 # Every group but android: a MediaCodec that starts failing mid-stream rarely
 # recovers, and waiting out its error burst only delays the software fallback.
 0025-vd-lavc-recover-hwdec-after-decode-error-burst.patch

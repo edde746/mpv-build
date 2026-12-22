@@ -4,7 +4,9 @@ draw_ass_rgba composited every glyph coverage byte with four integer
 divisions by 255*255 per pixel in plain C. On a Cortex-A55 (32-bit) that
 is ~50 Mpx/s, and one frame of a motion-tracked sign with a hundred
 overlapping blurred events is ~50 Mpx: a full second per frame for every
-software-OSD VO (x11, wlshm, drm, the Android mediacodec OSD plane).
+software-OSD VO (x11, wlshm, drm) and for a software screenshot with
+subtitles. The function is exported as mp_draw_ass_rgba, so the ASS packer
+flattens masks with it too (0014).
 
 Quantize the source alpha (coverage * color alpha) to 8 bits, which is
 within the precision libass hands out, so each channel is one
@@ -20,7 +22,7 @@ edde746/plezy#2242 sign's composite stage drops from ~1 s to ~0.3 s per
 frame.
 
 diff --git a/sub/draw_bmp.c b/sub/draw_bmp.c
-index fe72a74..1cc6f87 100644
+index fe72a74..37c5230 100644
 --- a/sub/draw_bmp.c
 +++ b/sub/draw_bmp.c
 @@ -21,6 +21,11 @@
@@ -35,10 +37,13 @@ index fe72a74..1cc6f87 100644
  #include "common/common.h"
  #include "draw_bmp.h"
  #include "img_convert.h"
-@@ -292,6 +297,21 @@ static void mark_rect(struct mp_draw_sub_cache *p, int x0, int y0, int x1, int y
+@@ -292,29 +297,84 @@ static void mark_rect(struct mp_draw_sub_cache *p, int x0, int y0, int x1, int y
      }
  }
  
+-static void draw_ass_rgba(uint8_t *dst, ptrdiff_t dst_stride,
+-                          uint8_t *src, ptrdiff_t src_stride,
+-                          int w, int h, uint32_t color)
 +// Round(x / 255) for 0 <= x <= 255 * 255 + 128 without a division.
 +static inline unsigned div255_round(unsigned x)
 +{
@@ -54,10 +59,11 @@ index fe72a74..1cc6f87 100644
 +// in 16-bit alpha with four divisions per pixel; on a Cortex-A55 that is
 +// ~1 s for one frame of a motion-tracked sign with a hundred overlapping
 +// blurred events (edde746/plezy#2242).
- static void draw_ass_rgba(uint8_t *dst, ptrdiff_t dst_stride,
-                           uint8_t *src, ptrdiff_t src_stride,
-                           int w, int h, uint32_t color)
-@@ -300,21 +320,61 @@ static void draw_ass_rgba(uint8_t *dst, ptrdiff_t dst_stride,
++void mp_draw_ass_rgba(uint8_t *dst, ptrdiff_t dst_stride,
++                      const uint8_t *src, ptrdiff_t src_stride,
++                      int w, int h, uint32_t color)
+ {
+     const unsigned int r = (color >> 24) & 0xff;
      const unsigned int g = (color >> 16) & 0xff;
      const unsigned int b = (color >>  8) & 0xff;
      const unsigned int a = 0xff - (color & 0xff);
@@ -126,3 +132,33 @@ index fe72a74..1cc6f87 100644
              dstrow[x] = dstb | (dstg << 8) | (dstr << 16) | (dsta << 24);
          }
          dst += dst_stride;
+@@ -329,9 +389,9 @@ static void render_ass(struct mp_draw_sub_cache *p, struct sub_bitmaps *sb)
+     for (int i = 0; i < sb->num_parts; i++) {
+         struct sub_bitmap *s = &sb->parts[i];
+ 
+-        draw_ass_rgba(mp_image_pixel_ptr(p->rgba_overlay, 0, s->x, s->y),
+-                      p->rgba_overlay->stride[0], s->bitmap, s->stride,
+-                      s->w, s->h, s->libass.color);
++        mp_draw_ass_rgba(mp_image_pixel_ptr(p->rgba_overlay, 0, s->x, s->y),
++                         p->rgba_overlay->stride[0], s->bitmap, s->stride,
++                         s->w, s->h, s->libass.color);
+ 
+         mark_rect(p, s->x, s->y, s->x + s->w, s->y + s->h);
+     }
+diff --git a/sub/draw_bmp.h b/sub/draw_bmp.h
+index b4c7378..d510ae2 100644
+--- a/sub/draw_bmp.h
++++ b/sub/draw_bmp.h
+@@ -58,6 +58,12 @@ struct mp_image *mp_draw_sub_overlay(struct mp_draw_sub_cache *cache,
+ 
+ extern const bool mp_draw_sub_formats[SUBBITMAP_COUNT];
+ 
++// Blend a w x h libass mask in a libass color over premultiplied BGRA pixels.
++// Nothing is clipped.
++void mp_draw_ass_rgba(uint8_t *dst, ptrdiff_t dst_stride,
++                      const uint8_t *src, ptrdiff_t src_stride,
++                      int w, int h, uint32_t color);
++
+ #endif /* MPLAYER_DRAW_BMP_H */
+ 
+ // vim: ts=4 sw=4 et tw=80
