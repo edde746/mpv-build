@@ -1,0 +1,103 @@
+ass: emit single unfiltered fills from the bitmap cache
+
+A plain single-glyph run has no relative offset or other layers. The
+source ref held by an image or snapshot can pin its bitmap directly.
+Also avoid log1p and frexp for a zero blur radius.
+
+diff --git a/libass/ass_render.c b/libass/ass_render.c
+--- a/libass/ass_render.c
++++ b/libass/ass_render.c
+@@ -451,7 +451,7 @@
+ static ASS_Image *my_draw_bitmap(RenderContext *state, unsigned char *bitmap,
+                                  int bitmap_w, int bitmap_h, int stride,
+                                  int dst_x, int dst_y, uint32_t color,
+-                                 CompositeHashValue *source)
++                                 void *source)
+ {
+     ASS_ImagePriv *img = image_pool_alloc(state->image_pool);
+     if (!img) {
+@@ -601,7 +601,7 @@
+                                   Bitmap *bm, int dst_x, int dst_y,
+                                   uint32_t color, uint32_t color2, int brk,
+                                   ASS_Image **tail, unsigned type,
+-                                  CompositeHashValue *source)
++                                  void *source)
+ {
+     ASS_Renderer *render_priv = state->renderer;
+     int i, j, x0, y0, x1, y1, cx0, cy0, cx1, cy1, sx, sy, zx, zy;
+@@ -709,7 +709,7 @@
+ static ASS_Image **
+ render_glyph(RenderContext *state, Bitmap *bm, int dst_x, int dst_y,
+              uint32_t color, uint32_t color2, int brk, ASS_Image **tail,
+-             unsigned type, CompositeHashValue *source)
++             unsigned type, void *source)
+ {
+     // Inverse clipping in use?
+     if (state->clip_mode)
+@@ -2729,6 +2729,12 @@
+ 
+ static int quantize_blur(double radius, int32_t *shadow_mask)
+ {
++    if (!radius) {
++        // With zero radius, the shadow step is POSITION_PRECISION.
++        *shadow_mask = (int32_t) POSITION_PRECISION - 1;
++        return 0;
++    }
++
+     // Gaussian filter kernel (1D):
+     // G(x, r2) = exp(-x^2 / (2 * r2)) / sqrt(2 * pi * r2),
+     // position unit is 1/64th of pixel, r = 64 * radius, r2 = r^2.
+@@ -2947,6 +2953,18 @@
+         drop_clipped_layers(state, info);
+         if (!info->bitmap_count)
+             continue;
++
++        // A single unfiltered fill is already at relative position (0, 0).
++        // Pin the bitmap itself in emitted images and snapshots instead of
++        // allocating, copying and caching an identical composite.
++        if (info->bitmap_count == 1 && !info->filter.be &&
++                !info->filter.blur_x && !info->filter.blur_y &&
++                !(info->filter.flags & (FILTER_NONZERO_BORDER | FILTER_NONZERO_SHADOW)) &&
++                !info->bitmaps[0].bm_o) {
++            info->bm = info->bitmaps[0].bm;
++            info->image = info->bm;
++            continue;
++        }
+ 
+         CompositeHashKey key;
+         key.filter = info->filter;
+diff --git a/libass/ass_render.h b/libass/ass_render.h
+--- a/libass/ass_render.h
++++ b/libass/ass_render.h
+@@ -64,7 +64,7 @@
+ 
+ typedef struct {
+     ASS_Image result;
+-    CompositeHashValue *source;
++    void *source;               // cache value that owns the pixels (bitmap or composite)
+     unsigned char *buffer;      // owned aligned buffer, ass_aligned_free'd on free
+     SharedBuffer *shared;       // if set: shared read-only master, unref'd on free (buffer NULL)
+     size_t ref_count;
+@@ -148,7 +148,7 @@
+ 
+     int x, y;
+     Bitmap *bm, *bm_o, *bm_s;   // glyphs, outline, shadow bitmaps
+-    CompositeHashValue *image;
++    void *image;                // bitmap or composite cache value
+ } CombinedBitmapInfo;
+ 
+ typedef struct {
+@@ -354,10 +354,10 @@
+ } CacheStore;
+ 
+ // A cached image and each of its emitted clones independently hold a
+-// reference to the composite or the shared vector clip/background buffer.
++// reference to the cache value or the shared vector clip/background buffer.
+ typedef struct {
+-    ASS_Image result;            // template; .bitmap into composite or master, .next per clone
+-    CompositeHashValue *source;  // source-backed: pinned composite; NULL if shared-buffer
++    ASS_Image result;            // template; .bitmap into cache or master, .next per clone
++    void *source;                // pinned bitmap or composite; NULL if shared-buffer
+     SharedBuffer *shared;        // shared-buffer: master (snapshot holds a ref); NULL if source-backed
+ } CachedImage;
+ 

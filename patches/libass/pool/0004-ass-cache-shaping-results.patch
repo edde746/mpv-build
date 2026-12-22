@@ -1,5 +1,19 @@
+diff --git a/libass/ass.h b/libass/ass.h
+index 5d84f30..e993b2c 100644
+--- a/libass/ass.h
++++ b/libass/ass.h
+@@ -667,7 +667,8 @@ int ass_fonts_update(ASS_Renderer *priv);
+  *
+  * \param priv renderer handle
+  * \param glyph_max maximum number of cached glyphs
+- * \param bitmap_max_size maximum bitmap cache size (in MB)
++ * \param bitmap_max_size maximum bitmap cache size (in MB); shaping results
++ * are cached on top of it, up to a sixth of this size and never over 16 MB
+  */
+ void ass_set_cache_limits(ASS_Renderer *priv, int glyph_max,
+                           int bitmap_max_size);
 diff --git a/libass/ass_cache.c b/libass/ass_cache.c
-index 38dc2d2..282e59f 100644
+index 0719e36..38ada3b 100644
 --- a/libass/ass_cache.c
 +++ b/libass/ass_cache.c
 @@ -353,6 +353,48 @@ const CacheDesc glyph_metrics_cache_desc = {
@@ -51,7 +65,7 @@ index 38dc2d2..282e59f 100644
  
  // Cache data
  typedef struct cache_item {
-@@ -812,6 +854,11 @@ Cache *ass_glyph_metrics_cache_create(void)
+@@ -827,6 +869,11 @@ Cache *ass_glyph_metrics_cache_create(void)
      return ass_cache_create(&glyph_metrics_cache_desc);
  }
  
@@ -64,7 +78,7 @@ index 38dc2d2..282e59f 100644
  {
      return ass_cache_create(&face_size_metrics_cache_desc);
 diff --git a/libass/ass_cache.h b/libass/ass_cache.h
-index 5069ad8..d2588be 100644
+index df29ef0..2eaeec7 100644
 --- a/libass/ass_cache.h
 +++ b/libass/ass_cache.h
 @@ -44,6 +44,22 @@ typedef struct {
@@ -90,7 +104,7 @@ index 5069ad8..d2588be 100644
  // Create definitions for bitmap, outline and composite hash keys
  #define CREATE_STRUCT_DEFINITIONS
  #include "ass_cache_template.h"
-@@ -132,6 +148,7 @@ Cache *ass_font_cache_create(void);
+@@ -133,6 +149,7 @@ Cache *ass_font_cache_create(void);
  Cache *ass_outline_cache_create(void);
  Cache *ass_face_size_metrics_cache_create(void);
  Cache *ass_glyph_metrics_cache_create(void);
@@ -99,18 +113,16 @@ index 5069ad8..d2588be 100644
  Cache *ass_composite_cache_create(void);
  
 diff --git a/libass/ass_cache_template.h b/libass/ass_cache_template.h
-index 8245eb7..39186c7 100644
+index 8245eb7..c8cb01d 100644
 --- a/libass/ass_cache_template.h
 +++ b/libass/ass_cache_template.h
-@@ -119,6 +119,25 @@ START(glyph, glyph_hash_key)
+@@ -119,6 +119,23 @@ START(glyph, glyph_hash_key)
      GENERIC(unsigned, flags) // glyph decoration flags
  END(GlyphHashKey)
  
 +// describes one HarfBuzz shaping call; the result depends on nothing else.
 +// text holds the run's UTF-32 codepoints plus the context HarfBuzz reads
 +// around it; the run starts item_offset codepoints into it.
-+// Fixed-width members are ordered so no padding sits between them (the hash
-+// covers their byte range).
 +// font is refed and text is duplicated when inserted; both released when dropped
 +START(shape, shape_hash_key)
 +    GENERIC(ASS_Font *, font)
@@ -129,7 +141,7 @@ index 8245eb7..39186c7 100644
  // on call to ass_cache_get(), text is a non-owning view;
  // its content is duplicated when inserted; the copy is freed when dropped
 diff --git a/libass/ass_render.c b/libass/ass_render.c
-index 9dcf5d4..12526cf 100644
+index d87da4f..4e1a85c 100644
 --- a/libass/ass_render.c
 +++ b/libass/ass_render.c
 @@ -121,7 +121,8 @@ static bool render_context_init(RenderContext *state, ASS_Renderer *priv)
@@ -155,7 +167,7 @@ index 9dcf5d4..12526cf 100644
          goto fail;
  
      if (!ass_cache_client_set_init(&priv->cache.client_set))
-@@ -313,6 +316,7 @@ void ass_renderer_done(ASS_Renderer *render_priv)
+@@ -360,6 +363,7 @@ void ass_renderer_done(ASS_Renderer *render_priv)
      ass_cache_done(render_priv->cache.outline_cache);
      ass_cache_done(render_priv->cache.face_size_metrics_cache);
      ass_cache_done(render_priv->cache.metrics_cache);
@@ -163,29 +175,31 @@ index 9dcf5d4..12526cf 100644
      ass_cache_done(render_priv->cache.font_cache);
      ass_cache_client_set_done(&render_priv->cache.client_set);
  
-@@ -4089,6 +4093,7 @@ static void check_cache_limits(ASS_Renderer *priv, CacheStore *cache)
+@@ -4148,6 +4152,7 @@ static void check_cache_limits(ASS_Renderer *priv, CacheStore *cache)
      ass_cache_cut(cache->composite_cache, cache->composite_max_size);
      ass_cache_cut(cache->bitmap_cache, cache->bitmap_max_size);
      ass_cache_cut(cache->outline_cache, cache->glyph_max);
-+    ass_cache_cut(cache->shape_cache, SHAPE_CACHE_MAX_SIZE);
++    ass_cache_cut(cache->shape_cache, cache->shape_max_size);
  }
  
  /**
 diff --git a/libass/ass_render.h b/libass/ass_render.h
-index 2002a01..63731ab 100644
+index 246b652..abb7648 100644
 --- a/libass/ass_render.h
 +++ b/libass/ass_render.h
-@@ -48,6 +48,9 @@
+@@ -48,6 +48,11 @@
  #define BITMAP_CACHE_MAX_SIZE (128 * MEGABYTE)
  #define COMPOSITE_CACHE_RATIO 2
  #define COMPOSITE_CACHE_MAX_SIZE (BITMAP_CACHE_MAX_SIZE / COMPOSITE_CACHE_RATIO)
 +// Shaping results are small (24 bytes per glyph plus the key's text); 16 MiB
 +// holds tens of thousands of runs, several frames of dense typesetting.
 +#define SHAPE_CACHE_MAX_SIZE (16 * MEGABYTE)
++// Below 96 MB of bitmap and composite caches together, this share of them.
++#define SHAPE_CACHE_RATIO 6
  
  #define PARSED_FADE (1<<0)
  #define PARSED_A    (1<<1)
-@@ -342,6 +345,7 @@ typedef struct {
+@@ -348,10 +353,12 @@ typedef struct {
      Cache *composite_cache;
      Cache *face_size_metrics_cache;
      Cache *metrics_cache;
@@ -193,8 +207,13 @@ index 2002a01..63731ab 100644
      CacheClientSet client_set;
      size_t glyph_max;
      size_t bitmap_max_size;
+     size_t composite_max_size;
++    size_t shape_max_size;
+ } CacheStore;
+ 
+ // One fully laid-out static event, cached across consecutive active frames.
 diff --git a/libass/ass_render_api.c b/libass/ass_render_api.c
-index 08ab4be..764daa8 100644
+index 08ab4be..8a91405 100644
 --- a/libass/ass_render_api.c
 +++ b/libass/ass_render_api.c
 @@ -36,6 +36,7 @@ static void ass_reconfigure(ASS_Renderer *priv)
@@ -205,8 +224,17 @@ index 08ab4be..764daa8 100644
  
      priv->width = settings->frame_width;
      priv->height = settings->frame_height;
+@@ -232,6 +233,8 @@ void ass_set_cache_limits(ASS_Renderer *render_priv, int glyph_max,
+     }
+     render_priv->cache.bitmap_max_size = bitmap_cache;
+     render_priv->cache.composite_max_size = composite_cache;
++    render_priv->cache.shape_max_size =
++        FFMIN((bitmap_cache + composite_cache) / SHAPE_CACHE_RATIO, SHAPE_CACHE_MAX_SIZE);
+ }
+ 
+ ASS_FontProvider *
 diff --git a/libass/ass_shaper.c b/libass/ass_shaper.c
-index 16daac7..c6bb928 100644
+index d56cf1e..a54c294 100644
 --- a/libass/ass_shaper.c
 +++ b/libass/ass_shaper.c
 @@ -65,6 +65,7 @@ struct ass_shaper {
@@ -545,7 +573,7 @@ index 16daac7..c6bb928 100644
  
      hb_font_funcs_t *funcs = shaper->font_funcs = hb_font_funcs_create();
 diff --git a/libass/ass_shaper.h b/libass/ass_shaper.h
-index 3167c42..97c27ab 100644
+index 087d8b9..58b57f7 100644
 --- a/libass/ass_shaper.h
 +++ b/libass/ass_shaper.h
 @@ -31,7 +31,8 @@ typedef struct ass_shaper ASS_Shaper;

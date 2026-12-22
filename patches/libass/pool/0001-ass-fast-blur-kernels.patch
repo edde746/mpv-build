@@ -56,7 +56,7 @@ index b9ce811..3805a3d 100644
          if (!(FEATURE_MASK(feature) & supported))
              return -1;
 diff --git a/libass/ass.h b/libass/ass.h
-index 851ca7c..13fae57 100644
+index 851ca7c..cc31461 100644
 --- a/libass/ass.h
 +++ b/libass/ass.h
 @@ -286,6 +286,22 @@ typedef enum {
@@ -73,7 +73,7 @@ index 851ca7c..13fae57 100644
 +     * filter coefficients to the smaller radius. This is noticeably faster for
 +     * blur-heavy content (e.g. per-frame re-blurred motion-tracked signs) at
 +     * the cost of a small, sub-perceptual change to the blurred output
-+     * (bounded well within the renderer's own blur precision budget).
++     * (at most 2/255 per pixel).
 +     *
 +     * This is incompatible with VSFilter and disabled by default.
 +     */
@@ -201,7 +201,7 @@ index 68d7aa8..b3b75b8 100644
  
  enum {
 diff --git a/libass/ass_blur.c b/libass/ass_blur.c
-index ec91a92..8af6138 100644
+index ec91a92..c5eb1dd 100644
 --- a/libass/ass_blur.c
 +++ b/libass/ass_blur.c
 @@ -145,24 +145,50 @@ typedef struct {
@@ -216,13 +216,13 @@ index ec91a92..8af6138 100644
 +    // The cascade blur always uses at least a radius-4 (9-tap) kernel, but for
 +    // small sigma the gaussian's support is far below that, so most of those
 +    // taps are near-zero.  In "fast blur" mode (ASS_FEATURE_FAST_BLUR) pick a
-+    // kernel radius matched to the actual support (max_radius = ceil(2*sigma));
++    // kernel radius matched to the actual support (max_radius = ceil(2.5*sigma));
 +    // this only applies at level 0, where the kernel radius maps directly to
-+    // output pixels.  The dropped tail stays well within the renderer's blur
-+    // precision budget (measured <= 2/255 on real content).
++    // output pixels.  With the coefficients refitted, pixels measure at most 2/255
++    // off the default kernel's (with a cap of 2*sigma it would be up to 10/255).
 +    int max_radius = 8;
 +    if (fast)
-+        max_radius = FFMINMAX((int) ceil(2.0 * sqrt(r2)), 1, 8);
++        max_radius = FFMINMAX((int) ceil(2.5 * sqrt(r2)), 1, 8);
 +
      if (r2 < 0.5) {
          blur->level = 0;

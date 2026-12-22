@@ -54,7 +54,9 @@ args_libplacebo="-Dvulkan=disabled -Ddemos=false"
 # publish-assets checks). The linux driver passes the same flag.
 args_mpv="--default-library shared -Diconv=disabled -Dlua=enabled -Dlibmpv=true -Dcplayer=false -Dmanpage-build=disabled -Dbuild-date=false"
 
-args_libass="--enable-libunibreak --disable-require-system-font-provider"
+# --enable-pthreads: configure fails when it finds no threads, instead of
+# building a libass that renders on one.
+args_libass="--enable-libunibreak --disable-require-system-font-provider --enable-pthreads"
 
 # What to append to the component's pkg-config Libs: line after install.
 pc_libs_libplacebo="-lc++"

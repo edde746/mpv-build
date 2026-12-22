@@ -644,6 +644,7 @@ private class BuildASS: BaseBuild {
         return [
             "-Dasm=\(asm ? "enabled" : "disabled")",
             "-Dlibunibreak=enabled",
+            "-Dthreads=enabled",
             "-Dcoretext=enabled",
             "-Dfontconfig=disabled",
             "-Ddirectwrite=disabled",

@@ -1,0 +1,214 @@
+ass: trim outline transforms and segment splitting on 32-bit ARM
+
+The transform has already rejected non-finite points and coordinates
+outside OUTLINE_MAX. Use the in-range conversion there: Clang otherwise
+keeps four more VFP comparisons and two possible libm calls per point.
+Keep the checked path everywhere else.
+
+Normalize the line before its dot product to avoid shifting a 64-bit
+result. In both split loops count by pointer difference and adjust the
+segment before storing it. On ARMv7 the separate counters spilled on
+each iteration and the adjustments reloaded just-stored fields.
+
+diff --git a/libass/ass_outline.c b/libass/ass_outline.c
+--- a/libass/ass_outline.c
++++ b/libass/ass_outline.c
+@@ -418,8 +418,8 @@
+             ass_outline_free(outline);
+             return false;
+         }
+-        outline->points[i].x = ass_lrint(v[0]);
+-        outline->points[i].y = ass_lrint(v[1]);
++        outline->points[i].x = ass_lrint_in_range(v[0]);
++        outline->points[i].y = ass_lrint_in_range(v[1]);
+     }
+     memcpy(outline->segments, source->segments, source->n_segments);
+     outline->n_points = source->n_points;
+@@ -457,8 +457,8 @@
+             ass_outline_free(outline);
+             return false;
+         }
+-        outline->points[i].x = ass_lrint(v[0]);
+-        outline->points[i].y = ass_lrint(v[1]);
++        outline->points[i].x = ass_lrint_in_range(v[0]);
++        outline->points[i].y = ass_lrint_in_range(v[1]);
+     }
+     memcpy(outline->segments, source->segments, source->n_segments);
+     outline->n_points = source->n_points;
+diff --git a/libass/ass_utils.h b/libass/ass_utils.h
+--- a/libass/ass_utils.h
++++ b/libass/ass_utils.h
+@@ -181,24 +181,31 @@
+ #endif
+ }
+ 
+-static inline long ass_lrint(double x)
++// For callers that have already checked the coordinate range.
++static inline long ass_lrint_in_range(double x)
+ {
+ #if defined(_MSC_VER) && !defined(__clang__) && !defined(_M_ARM64EC) && (defined(_M_X64) || _M_IX86_FP == 2)
+     // Unlike GCC and Clang, Visual C++ can't inline lrint() without -fp:fast, so
+     // we provide our own implementation
+     return _mm_cvtsd_si32(_mm_set_sd(x));
+ #elif defined(__arm__) && defined(__GNUC__) && defined(__ARM_FP) && (__ARM_FP & 8)
+-    // Clang leaves lrint as a libm call on ARMv7, including Bionic's costly
+-    // floating-point environment save/restore. VCVTR honors the current
+-    // rounding mode; keep libm's overflow/NaN result and exception behavior.
+-    if (!(x >= LONG_MIN && x <= LONG_MAX))
+-        return lrint(x);
++    // VCVTR honors the current rounding mode, without Bionic's fenv calls.
+     long result;
+     __asm__ volatile ("vcvtr.s32.f64 %0, %P1" : "=t" (result) : "w" (x));
+     return result;
+ #else
+     return lrint(x);
+ #endif
++}
++
++static inline long ass_lrint(double x)
++{
++#if defined(__arm__) && defined(__GNUC__) && defined(__ARM_FP) && (__ARM_FP & 8)
++    // Keep libm's overflow/NaN result and exception behavior.
++    if (!(x >= LONG_MIN && x <= LONG_MAX))
++        return lrint(x);
++#endif
++    return ass_lrint_in_range(x);
+ }
+ 
+ #if __has_builtin(__builtin_isnan)
+diff --git a/libass/ass_rasterizer.c b/libass/ass_rasterizer.c
+--- a/libass/ass_rasterizer.c
++++ b/libass/ass_rasterizer.c
+@@ -180,19 +180,16 @@
+     // here rather than in a second pass over the segments once they are all in
+     rectangle_update(&rst->bbox, line->x_min, line->y_min, line->x_max, line->y_max);
+ 
+-    line->a = y;
+-    line->b = -x;
+-    line->c = y * (int64_t) pt0.x - x * (int64_t) pt0.y;
+-
+     // halfplane normalization
+     int32_t abs_x = x < 0 ? -x : x;
+     int32_t abs_y = y < 0 ? -y : y;
+     uint32_t max_ab = (abs_x > abs_y ? abs_x : abs_y);
+     int shift = 30 - ilog2(max_ab);
+     max_ab <<= shift + 1;
+-    line->a *= 1 << shift;
+-    line->b *= 1 << shift;
+-    line->c *= 1 << shift;
++    // Scale before the dot product, avoiding a variable 64-bit shift.
++    line->a = y * (1 << shift);
++    line->b = -x * (1 << shift);
++    line->c = line->a * (int64_t) pt0.x + line->b * (int64_t) pt0.y;
+     line->scale = (uint64_t) 0x53333333 * (uint32_t) (max_ab * (uint64_t) max_ab >> 32) >> 32;
+     line->scale += 0x8810624D - (0xBBC6A7EF * (uint64_t) max_ab >> 32);
+     //line->scale = ((uint64_t) 1 << 61) / max_ab;
+@@ -448,15 +445,14 @@
+                                 struct segment *dst1, size_t n_dst1[2],
+                                 int winding[2], int32_t x)
+ {
+-    // Process the two contiguous input groups as separate loops so the
+-    // winding/output counters stay in registers (the [group] array params
+-    // otherwise force reloads via possible aliasing) and the per-segment
+-    // src<cmp group test disappears. Bit-identical to the single-loop form.
++    // Save both group ends before writing counts: n_src can alias either
++    // output. Derive counts from the cursors rather than spilling a pair
++    // of counters every iteration on 32-bit ARM.
+     const struct segment *grp[3] = { src, src + n_src[0], src + n_src[0] + n_src[1] };
+     for (int group = 0; group < 2; group++) {
+         const struct segment *s = grp[group], *gend = grp[group + 1];
+         int w = winding[group];
+-        size_t c0 = 0, c1 = 0;
++        struct segment *start0 = dst0, *start1 = dst1;
+         for (; s != gend; s++) {
+             int delta = 0;
+             if (!s->y_min && (s->flags & SEGFLAG_EXACT_TOP))
+@@ -465,31 +461,27 @@
+                 w += delta;
+                 if (s->x_min >= x)
+                     continue;
+-                *dst0 = *s;
+-                dst0->x_max = FFMIN(dst0->x_max, x);
+-                c0++;
+-                dst0++;
++                struct segment part = *s;
++                part.x_max = FFMIN(part.x_max, x);
++                *dst0++ = part;
+                 continue;
+             }
+             if (segment_check_left(s, x)) {
+-                *dst1 = *s;
+-                segment_move_x(dst1, x);
+-                c1++;
+-                dst1++;
++                struct segment part = *s;
++                segment_move_x(&part, x);
++                *dst1++ = part;
+                 continue;
+             }
+             if (s->flags & SEGFLAG_UL_DR)
+                 w += delta;
+             *dst0 = *s;
+             segment_split_horz(dst0, dst1, x);
+-            c0++;
+             dst0++;
+-            c1++;
+             dst1++;
+         }
+         winding[group] = w;
+-        n_dst0[group] = c0;
+-        n_dst1[group] = c1;
++        n_dst0[group] = dst0 - start0;
++        n_dst1[group] = dst1 - start1;
+     }
+ }
+ 
+@@ -505,7 +497,7 @@
+     for (int group = 0; group < 2; group++) {
+         const struct segment *s = grp[group], *gend = grp[group + 1];
+         int w = winding[group];
+-        size_t c0 = 0, c1 = 0;
++        struct segment *start0 = dst0, *start1 = dst1;
+         for (; s != gend; s++) {
+             int delta = 0;
+             if (!s->x_min && (s->flags & SEGFLAG_EXACT_LEFT))
+@@ -514,31 +506,27 @@
+                 w += delta;
+                 if (s->y_min >= y)
+                     continue;
+-                *dst0 = *s;
+-                dst0->y_max = dst0->y_max < y ? dst0->y_max : y;
+-                c0++;
+-                dst0++;
++                struct segment part = *s;
++                part.y_max = FFMIN(part.y_max, y);
++                *dst0++ = part;
+                 continue;
+             }
+             if (segment_check_top(s, y)) {
+-                *dst1 = *s;
+-                segment_move_y(dst1, y);
+-                c1++;
+-                dst1++;
++                struct segment part = *s;
++                segment_move_y(&part, y);
++                *dst1++ = part;
+                 continue;
+             }
+             if (s->flags & SEGFLAG_UL_DR)
+                 w += delta;
+             *dst0 = *s;
+             segment_split_vert(dst0, dst1, y);
+-            c0++;
+             dst0++;
+-            c1++;
+             dst1++;
+         }
+         winding[group] = w;
+-        n_dst0[group] = c0;
+-        n_dst1[group] = c1;
++        n_dst0[group] = dst0 - start0;
++        n_dst1[group] = dst1 - start1;
+     }
+ }
+ 

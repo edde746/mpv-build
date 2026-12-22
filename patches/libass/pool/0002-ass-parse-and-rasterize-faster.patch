@@ -1,5 +1,5 @@
 diff --git a/libass/ass_parse.c b/libass/ass_parse.c
-index 28d49e7..008ea22 100644
+index 28d49e7..f5018d2 100644
 --- a/libass/ass_parse.c
 +++ b/libass/ass_parse.c
 @@ -19,6 +19,7 @@
@@ -10,11 +10,7 @@ index 28d49e7..008ea22 100644
  #include <stdio.h>
  #include <stdlib.h>
  #include <string.h>
-@@ -39,13 +40,45 @@ struct arg {
- static inline int32_t argtoi32(struct arg arg)
- {
-     int32_t value;
-     mystrtoi32(&arg.start, 10, &value);
+@@ -43,9 +44,41 @@ static inline int32_t argtoi32(struct arg arg)
      return value;
  }
  
@@ -79,12 +75,13 @@ index 28d49e7..008ea22 100644
      uint32_t co = ass_bswap32(*var);
      uint32_t cn = ass_bswap32(new);
  
-@@ -154,6 +194,13 @@ static void change_color(uint32_t *var, uint32_t new, double pwr)
+@@ -154,6 +194,14 @@ static void change_color(uint32_t *var, uint32_t new, double pwr)
  // like change_color, but for alpha component only
  static inline void change_alpha(uint32_t *var, int32_t new, double pwr)
  {
 +    if (pwr == 1.) {
-+        *var = (*var & 0xFFFFFF00) | (uint8_t) new;
++        // calc_anim_int32() saturates a negative value to INT32_MIN: opaque
++        *var = (*var & 0xFFFFFF00) | (uint8_t) FFMAX(new, 0);
 +        return;
 +    } else if (pwr == 0.) {
 +        return;
@@ -93,7 +90,7 @@ index 28d49e7..008ea22 100644
      *var = (*var & 0xFFFFFF00) | (uint8_t)calc_anim_int32(new, _a(*var), pwr);
  }
  
-@@ -228,6 +275,35 @@ static bool parse_vector_clip(RenderContext *state,
+@@ -228,6 +276,35 @@ static bool parse_vector_clip(RenderContext *state,
      return true;
  }
  
@@ -129,7 +126,7 @@ index 28d49e7..008ea22 100644
  static int32_t parse_alpha_tag(char *str)
  {
      int32_t alpha = 0;
-@@ -235,7 +311,8 @@ static int32_t parse_alpha_tag(char *str)
+@@ -235,7 +312,8 @@ static int32_t parse_alpha_tag(char *str)
      while (*str == '&' || *str == 'H')
          ++str;
  
@@ -139,7 +136,7 @@ index 28d49e7..008ea22 100644
      return alpha;
  }
  
-@@ -246,7 +323,8 @@ static uint32_t parse_color_tag(char *str)
+@@ -246,7 +324,8 @@ static uint32_t parse_color_tag(char *str)
      while (*str == '&' || *str == 'H')
          ++str;
  
@@ -149,7 +146,7 @@ index 28d49e7..008ea22 100644
      return ass_bswap32((uint32_t) color);
  }
  
-@@ -554,6 +632,7 @@ char *ass_parse_tags(RenderContext *state, char *p, char *end, double pwr,
+@@ -554,6 +633,7 @@ char *ass_parse_tags(RenderContext *state, char *p, char *end, double pwr,
                  state->frz =
                      state->style->Angle;
          } else if (tag("fn")) {
@@ -157,7 +154,7 @@ index 28d49e7..008ea22 100644
              char *start = args->start;
              if (nargs && strncmp(start, "0", args->end - start)) {
                  skip_spaces(&start);
-@@ -563,7 +642,8 @@ char *ass_parse_tags(RenderContext *state, char *p, char *end, double pwr,
+@@ -563,7 +643,8 @@ char *ass_parse_tags(RenderContext *state, char *p, char *end, double pwr,
                  state->family.str = state->style->FontName;
                  state->family.len = strlen(state->style->FontName);
              }
@@ -167,7 +164,7 @@ index 28d49e7..008ea22 100644
          } else if (tag("alpha")) {
              int i;
              if (nargs) {
-@@ -826,14 +906,18 @@ char *ass_parse_tags(RenderContext *state, char *p, char *end, double pwr,
+@@ -826,14 +907,18 @@ char *ass_parse_tags(RenderContext *state, char *p, char *end, double pwr,
              int32_t val = argtoi32(*args);
              if (!nargs || !(val == 0 || val == 1 || val >= 100))
                  val = state->style->Bold;
@@ -190,7 +187,10 @@ index 28d49e7..008ea22 100644
          } else if (tag("kt")) {
              // v4++
              double val = 0;
-@@ -1154,28 +1238,64 @@ unsigned ass_get_next_char(RenderContext *state, char **str)
+@@ -1151,11 +1236,20 @@ unsigned ass_get_next_char(RenderContext *state, char **str)
+     return chr;
+ }
+ 
 -// Return 1 if the event contains tags that will apply overrides the selective
 -// style override code should not touch. Return 0 otherwise.
 -int ass_event_has_hard_overrides(char *str)
@@ -208,13 +208,11 @@ index 28d49e7..008ea22 100644
 +static int event_tag_flags(char *str)
  {
 -    // look for \pos and \move tags inside {...}
--    // mirrors ass_get_next_char, but is faster and doesn't change any global state
 +    int flags = 0;
-+    // mirrors ass_get_next_char, but is faster and doesn't change any global state
+     // mirrors ass_get_next_char, but is faster and doesn't change any global state
      while (*str) {
          if (str[0] == '\\' && str[1] != '\0') {
-             str += 2;
-         } else if (str[0] == '{') {
+@@ -1164,12 +1258,27 @@ int ass_event_has_hard_overrides(char *str)
              str++;
              while (*str && *str != '}') {
                  if (*str == '\\') {
@@ -248,13 +246,13 @@ index 28d49e7..008ea22 100644
                  }
                  str++;
              }
-         } else {
+@@ -1177,5 +1286,17 @@ int ass_event_has_hard_overrides(char *str)
              str++;
          }
      }
 -    return 0;
 +    return flags;
- }
++}
 +
 +// Return 1 if the event contains tags that will apply overrides the selective
 +// style override code should not touch. Return 0 otherwise.
@@ -266,7 +264,7 @@ index 28d49e7..008ea22 100644
 +int ass_event_has_time_dependent_tags(char *str)
 +{
 +    return event_tag_flags(str) & HAS_TIME_DEPENDENT_TAGS;
-+}
+ }
 diff --git a/libass/ass_parse.h b/libass/ass_parse.h
 index 6c96eb1..bc2580d 100644
 --- a/libass/ass_parse.h
@@ -440,9 +438,10 @@ index a0c958e..c023836 100644
  }
  
 diff --git a/libass/ass_utils.h b/libass/ass_utils.h
+index 5b7cc7a..b078d50 100644
 --- a/libass/ass_utils.h
 +++ b/libass/ass_utils.h
-@@ -193,6 +193,15 @@ static inline long ass_lrint(double x)
+@@ -181,6 +181,15 @@ static inline long ass_lrint(double x)
      // Unlike GCC and Clang, Visual C++ can't inline lrint() without -fp:fast, so
      // we provide our own implementation
      return _mm_cvtsd_si32(_mm_set_sd(x));

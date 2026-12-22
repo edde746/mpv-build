@@ -9,7 +9,12 @@
 #   parse/rasterize    parser and rasterizer speedups, no API change
 #   threads            thread-safe caches, per-event threaded rendering
 #                      (ass_set_threads), the image pool, the static-event
-#                      layout cache, and the build-system threading option;
+#                      layout cache, collision placement shared by renderers
+#                      that take turns on a track
+#                      (ass_renderer_share_placement), and the build-system
+#                      threading option;
+#                      fonts are looked up in event order, so the threads
+#                      never change which fallback font a glyph gets;
 #                      the fork's font-guard and layout-cache fixes are
 #                      folded in
 #   shape cache        HarfBuzz results cached per run (font, size, segment
@@ -43,6 +48,14 @@
 #   clipped layers     no composite for a run its clip hides whole, no shadow
 #                      for one whose shadow it hides (text that has left the
 #                      screen, a shadow thrown off it)
+#   still intervals    cache pre-collision images instead of copying whole
+#                      layouts; reuse them between moves, transforms and fades
+#   outline loops      skip redundant ARMv7 rounding checks and reduce
+#                      register pressure when splitting rasterizer segments
+#   tag integers       clamp decimal and hex arguments without 64-bit division
+#   single fills       pin unfiltered single glyphs directly, not a second copy
+#   outline storage    borrow contour data, share a point buffer and take
+#                      shorter paths for affine transforms and tile splits
 0001-ass-fast-blur-kernels.patch
 0002-ass-parse-and-rasterize-faster.patch
 0003-ass-threaded-rendering-image-pool-and-layout-cache.patch
@@ -58,3 +71,8 @@
 0013-ass-neon-bitmap-engine-for-32-bit-arm.patch
 0014-ass-no-bitmaps-for-transparent-runs.patch
 0015-ass-spare-a-run-the-layers-its-clip-hides.patch
+0016-ass-cache-images-between-transitions.patch
+0017-ass-trim-outline-and-split-loops.patch
+0018-ass-parse-tag-integers-without-division.patch
+0019-ass-emit-single-fills-directly.patch
+0020-ass-trim-outline-temporaries.patch

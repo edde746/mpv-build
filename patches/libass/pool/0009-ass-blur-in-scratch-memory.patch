@@ -197,7 +197,7 @@ index ae7017e..079733d 100644
  void ass_fix_outline(Bitmap *bm_g, Bitmap *bm_o);
  
 diff --git a/libass/ass_blur.c b/libass/ass_blur.c
-index 8af6138..c663802 100644
+index c5eb1dd..656dcfa 100644
 --- a/libass/ass_blur.c
 +++ b/libass/ass_blur.c
 @@ -196,8 +196,8 @@ static void find_best_method(BlurMethod *blur, double r2, bool fast)
@@ -243,7 +243,7 @@ index 8af6138..c663802 100644
  }
  
 diff --git a/libass/ass_render.c b/libass/ass_render.c
-index c3a82c5..ee34854 100644
+index e8f0cf4..63d8233 100644
 --- a/libass/ass_render.c
 +++ b/libass/ass_render.c
 @@ -52,6 +52,7 @@
@@ -262,7 +262,7 @@ index c3a82c5..ee34854 100644
  
      if (state->shaper)
          ass_shaper_free(state->shaper);
-@@ -2909,7 +2911,7 @@ static void render_and_combine_glyphs(RenderContext *state,
+@@ -2956,7 +2958,7 @@ static void render_and_combine_glyphs(RenderContext *state,
          bool owned_bitmaps = !info->reuse_bitmaps;
          key.owns_bitmaps = owned_bitmaps;
          CompositeHashValue *val = ass_cache_get(render_priv->cache.composite_cache,
@@ -271,7 +271,7 @@ index c3a82c5..ee34854 100644
          if (owned_bitmaps)
              info->reuse_bitmaps = val != NULL;
          else if (!key.bitmaps)
-@@ -2971,92 +2973,113 @@ int ass_be_padding(int be)
+@@ -3018,92 +3020,113 @@ int ass_be_padding(int be)
  }
  
  
@@ -456,7 +456,7 @@ index c3a82c5..ee34854 100644
  
      if (!(flags & FILTER_FILL_IN_BORDER) && !(flags & FILTER_FILL_IN_SHADOW))
          ass_fix_outline(&v->bm, &v->bm_o);
-@@ -4026,11 +4049,18 @@ static void *run_thread(void *ptr)
+@@ -4087,11 +4110,18 @@ static void *run_thread(void *ptr)
  
      pthread_cond_broadcast(&priv->main_cond);
  
@@ -476,7 +476,7 @@ index c3a82c5..ee34854 100644
  
          if (priv->shutting_down)
              break;
-@@ -4543,6 +4573,22 @@ ASS_Image *ass_render_frame(ASS_Renderer *priv, ASS_Track *track,
+@@ -4600,6 +4630,22 @@ ASS_Image *ass_render_frame(ASS_Renderer *priv, ASS_Track *track,
          return NULL;
      }
  
@@ -500,10 +500,10 @@ index c3a82c5..ee34854 100644
      const EventBlock *blocks = ass_event_blocks(track);
      int cnt = 0;
 diff --git a/libass/ass_render.h b/libass/ass_render.h
-index 63731ab..ebac755 100644
+index abb7648..b3d007e 100644
 --- a/libass/ass_render.h
 +++ b/libass/ass_render.h
-@@ -245,6 +245,7 @@ struct render_context {
+@@ -247,6 +247,7 @@ struct render_context {
      TextInfo text_info;
      ASS_Shaper *shaper;
      RasterizerData rasterizer;
@@ -511,7 +511,7 @@ index 63731ab..ebac755 100644
      CacheClient *cache_client;
      ImagePool *image_pool;
  
-@@ -489,6 +490,7 @@ struct ass_renderer {
+@@ -498,6 +499,7 @@ struct ass_renderer {
  
      RenderContext state;
      CacheStore cache;
@@ -519,8 +519,8 @@ index 63731ab..ebac755 100644
  
      BitmapEngine engine;
  
-@@ -506,6 +508,7 @@ struct ass_renderer {
-     int thread_start_failed;
+@@ -524,6 +526,7 @@ struct ass_renderer {
+     int font_cond_inited;
  
      int shutting_down;
 +    unsigned scratch_sweep;     // under mutex: bumped for the workers to sweep theirs

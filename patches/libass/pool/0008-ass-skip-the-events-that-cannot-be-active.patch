@@ -14,9 +14,9 @@ start and the latest end in the block, and a frame walks only the blocks
 whose span holds it. The frame's events are the same, in the same order.
 
 ASS_Track is a public struct and callers edit it: mpv settles the duration
-of the newest events after the fact, fills events in after
-ass_alloc_event, and drops old ones by moving the array down. So the
-blocks are trusted only as far as this goes:
+of the newest events after the fact and fills events in after
+ass_alloc_event; another caller may drop old ones by moving the array
+down. So the blocks are trusted only as far as this goes:
 - an event is looked at before it is rendered, so a span that got shorter
   costs a look at its block and nothing else;
 - the last two blocks are described again for every frame;

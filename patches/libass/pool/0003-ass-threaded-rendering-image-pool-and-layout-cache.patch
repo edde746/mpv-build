@@ -33,7 +33,7 @@ index 2bcbed9..b662e48 100644
  
      result = 0;
 diff --git a/configure.ac b/configure.ac
-index 27676b3..4344068 100644
+index 27676b3..8b9cc45 100644
 --- a/configure.ac
 +++ b/configure.ac
 @@ -13,10 +13,10 @@ AM_PROG_CC_C_O
@@ -91,7 +91,7 @@ index 27676b3..4344068 100644
 +    ])
 +])
 +
-+AS_IF([test $thread_api == none && test "x$enable_pthreads" != xno && test "x$ac_cv_header_stdatomic_h" = xyes], [
++AS_IF([test "x$thread_api" = xnone && test "x$enable_pthreads" != xno && test "x$ac_cv_header_stdatomic_h" = xyes], [
 +    AX_PTHREAD([
 +        pkg_libs="$pkg_libs $PTHREAD_LIBS"
 +        CFLAGS="$CFLAGS $PTHREAD_CFLAGS"
@@ -192,10 +192,10 @@ index 3805a3d..f0feb94 100644
  
  void ass_free_style(ASS_Track *track, int sid)
 diff --git a/libass/ass.h b/libass/ass.h
-index 13fae57..8d0bf15 100644
+index cc31461..5d84f30 100644
 --- a/libass/ass.h
 +++ b/libass/ass.h
-@@ -398,6 +398,21 @@ ASS_Renderer *ass_renderer_init(ASS_Library *);
+@@ -398,6 +398,42 @@ ASS_Renderer *ass_renderer_init(ASS_Library *);
   */
  void ass_renderer_done(ASS_Renderer *priv);
  
@@ -210,14 +210,35 @@ index 13fae57..8d0bf15 100644
 + * the renderer or its tracks. Previously returned images remain valid under
 + * the normal ass_render_frame()/ass_frame_ref() lifetime rules.
 + *
++ * Also call this after changing a track's styles, or an event's fields other
++ * than Start, Duration and the Text pointer, directly: snapshots don't notice
++ * such edits, and unchanged frames would keep showing the old rendering.
++ *
 + * \param priv renderer handle
 + */
 +void ass_renderer_clear_layout_cache(ASS_Renderer *priv);
 +
++/**
++ * \brief Keep a track's lines where another renderer put them.
++ *
++ * libass remembers the place collision handling gave an event for as long as
++ * the event is rendered with one configuration, and forgets it once another
++ * renderer renders the event. When two renderers take turns on a track, call
++ * this before one renders a track that other rendered last, and only if both
++ * are configured alike.
++ *
++ * Call only between ass_render_frame() calls, with no concurrent access to
++ * either renderer.
++ *
++ * \param priv renderer handle
++ * \param other renderer that rendered the track last
++ */
++void ass_renderer_share_placement(ASS_Renderer *priv, const ASS_Renderer *other);
++
  /**
   * \brief Set the frame size in pixels, including margins.
   * The renderer will never return images that are outside of the frame area.
-@@ -416,6 +431,20 @@ void ass_renderer_done(ASS_Renderer *priv);
+@@ -416,6 +452,20 @@ void ass_renderer_done(ASS_Renderer *priv);
   */
  void ass_set_frame_size(ASS_Renderer *priv, int w, int h);
  
@@ -239,7 +260,7 @@ index 13fae57..8d0bf15 100644
   * \brief Set the source image size in pixels.
   * This affects some ASS tags like e.g. 3D transforms and
 diff --git a/libass/ass_cache.c b/libass/ass_cache.c
-index 47069c1..38dc2d2 100644
+index 47069c1..0719e36 100644
 --- a/libass/ass_cache.c
 +++ b/libass/ass_cache.c
 @@ -23,12 +23,12 @@
@@ -490,8 +511,8 @@ index 47069c1..38dc2d2 100644
 +    _Atomic AtomicInt cache_size;
 +
 +    uintptr_t cur_frame;
- };
- 
++};
++
 +struct cache_client {
 +    CacheItem *promote_first;
 +
@@ -501,8 +522,8 @@ index 47069c1..38dc2d2 100644
 +    pthread_mutex_t mutex;
 +    pthread_cond_t cond;
 +#endif
-+};
-+
+ };
+ 
 +#define CACHE_BUCKETS (1u << 16)
  #define CACHE_ALIGN 8
  #define CACHE_ITEM_SIZE ((sizeof(CacheItem) + (CACHE_ALIGN - 1)) & ~(CACHE_ALIGN - 1))
@@ -518,7 +539,7 @@ index 47069c1..38dc2d2 100644
      cache->queue_last = &cache->queue_first;
      cache->desc = desc;
      cache->map = calloc(cache->buckets, sizeof(CacheItem *));
-@@ -374,70 +426,211 @@ Cache *ass_cache_create(const CacheDesc *desc)
+@@ -374,73 +426,229 @@ Cache *ass_cache_create(const CacheDesc *desc)
          return NULL;
      }
  
@@ -589,7 +610,7 @@ index 47069c1..38dc2d2 100644
 +    }
 +
 +    if (pthread_cond_init(&client->cond, NULL) != 0) {
-+        pthread_cond_destroy(&client->cond);
++        pthread_mutex_destroy(&client->mutex);
 +        free(client);
 +        return NULL;
 +    }
@@ -776,7 +797,25 @@ index 47069c1..38dc2d2 100644
      return value;
  }
  
-@@ -449,9 +642,13 @@ void *ass_cache_key(void *value)
++// Whether a key has an item, constructed or being constructed. Takes no
++// ownership of the key.
++bool ass_cache_contains(Cache *cache, void *key)
++{
++    const CacheDesc *desc = cache->desc;
++    size_t key_offs = CACHE_ITEM_SIZE + align_cache(desc->value_size);
++    ass_hashcode hash = desc->hash_func(key, ASS_HASH_INIT);
++    CacheItem *item = atomic_load_explicit(&cache->map[hash & (CACHE_BUCKETS - 1)],
++                                           memory_order_acquire);
++    while (item && (item->hash != hash ||
++                    !desc->compare_func(key, (char *) item + key_offs)))
++        item = atomic_load_explicit(&item->next, memory_order_acquire);
++    return item;
++}
++
+ void *ass_cache_key(void *value)
+ {
+     CacheItem *item = value_to_item(value);
+@@ -449,9 +657,13 @@ void *ass_cache_key(void *value)
  
  static inline void destroy_item(const CacheDesc *desc, CacheItem *item)
  {
@@ -792,7 +831,7 @@ index 47069c1..38dc2d2 100644
      free(item);
  }
  
-@@ -460,8 +657,17 @@ void ass_cache_inc_ref(void *value)
+@@ -460,8 +672,17 @@ void ass_cache_inc_ref(void *value)
      if (!value)
          return;
      CacheItem *item = value_to_item(value);
@@ -812,7 +851,7 @@ index 47069c1..38dc2d2 100644
  }
  
  void ass_cache_dec_ref(void *value)
-@@ -469,72 +675,118 @@ void ass_cache_dec_ref(void *value)
+@@ -469,72 +690,118 @@ void ass_cache_dec_ref(void *value)
      if (!value)
          return;
      CacheItem *item = value_to_item(value);
@@ -821,12 +860,7 @@ index 47069c1..38dc2d2 100644
 -        return;
 +    dec_ref_item(item);
 +}
- 
--    Cache *cache = item->cache;
--    if (cache) {
--        if (item->next)
--            item->next->prev = item->prev;
--        *item->prev = item->next;
++
 +void ass_cache_promote(CacheClientSet *set)
 +{
 +    for (CacheClient *client = set->first_client; client; client = client->next) {
@@ -849,7 +883,12 @@ index 47069c1..38dc2d2 100644
 +                item->queue_prev = item->cache->queue_last;
 +                *item->cache->queue_last = item;
 +                item->cache->queue_last = &item->queue_next;
-+
+ 
+-    Cache *cache = item->cache;
+-    if (cache) {
+-        if (item->next)
+-            item->next->prev = item->prev;
+-        *item->prev = item->next;
 +                ass_assert(item->queue_prev != &item->queue_next);
 +            }
  
@@ -909,9 +948,6 @@ index 47069c1..38dc2d2 100644
 +        item->prev = NULL;
 +        item->queue_prev = NULL;
 +        item->queue_next = NULL;
-+
-+        uintptr_t item_size = atomic_load_explicit(&item->size, memory_order_relaxed);
-+        atomic_fetch_sub_explicit(&cache->cache_size, item_size + (item_size == 1 ? 0 : CACHE_ITEM_SIZE), memory_order_relaxed);
  
 -        cache->cache_size -= item->size + (item->size == 1 ? 0 : CACHE_ITEM_SIZE);
 -        destroy_item(cache->desc, item);
@@ -920,6 +956,9 @@ index 47069c1..38dc2d2 100644
 -        cache->queue_first->queue_prev = &cache->queue_first;
 -    else
 -        cache->queue_last = &cache->queue_first;
++        uintptr_t item_size = atomic_load_explicit(&item->size, memory_order_relaxed);
++        atomic_fetch_sub_explicit(&cache->cache_size, item_size + (item_size == 1 ? 0 : CACHE_ITEM_SIZE), memory_order_relaxed);
++
 +        dec_ref_item(item);
 +    }
 +
@@ -972,7 +1011,7 @@ index 47069c1..38dc2d2 100644
  
  void ass_cache_done(Cache *cache)
 diff --git a/libass/ass_cache.h b/libass/ass_cache.h
-index 244f540..5069ad8 100644
+index 244f540..df29ef0 100644
 --- a/libass/ass_cache.h
 +++ b/libass/ass_cache.h
 @@ -24,8 +24,10 @@
@@ -1018,7 +1057,7 @@ index 244f540..5069ad8 100644
  } CompositeHashKey;
  
  typedef struct
-@@ -93,17 +99,32 @@ typedef struct
+@@ -93,17 +99,33 @@ typedef struct
      HashFunction hash_func;
      HashCompare compare_func;
      CacheKeyMove key_move_func;
@@ -1047,6 +1086,7 @@ index 244f540..5069ad8 100644
 +void ass_cache_client_set_done(CacheClientSet *set);
 +CacheClient *ass_cache_client_create(CacheClientSet *set);
 +void *ass_cache_get(Cache *cache, CacheClient *client, void *key, void *priv);
++bool ass_cache_contains(Cache *cache, void *key);
  void *ass_cache_key(void *value);
  void ass_cache_inc_ref(void *value);
  void ass_cache_dec_ref(void *value);
@@ -1109,7 +1149,7 @@ index 84d6f4c..8245eb7 100644
 +#undef ASS_HASH_FLUSH_RUN
 +#undef ASS_HASH_ADD_RANGE
 diff --git a/libass/ass_font.c b/libass/ass_font.c
-index aa12ca1..4323d24 100644
+index aa12ca1..573bd6b 100644
 --- a/libass/ass_font.c
 +++ b/libass/ass_font.c
 @@ -271,7 +271,38 @@ uint32_t ass_font_index_magic(FT_Face face, uint32_t symbol)
@@ -1270,7 +1310,7 @@ index aa12ca1..4323d24 100644
          }
      }
  
-@@ -465,30 +581,33 @@ static int add_face(ASS_FontSelector *fontsel, ASS_Font *font, uint32_t ch)
+@@ -465,30 +581,38 @@ static int add_face(ASS_FontSelector *fontsel, ASS_Font *font, uint32_t ch)
      }
  
      if (!face)
@@ -1309,11 +1349,16 @@ index aa12ca1..4323d24 100644
 +ASS_Font *ass_font_new(struct render_context *context, ASS_FontDesc *desc)
  {
 -    ASS_Font *font = ass_cache_get(render_priv->cache.font_cache, desc, render_priv);
-+    ASS_Font *font = ass_cache_get(context->renderer->cache.font_cache, context->cache_client, desc, context->renderer);
++    Cache *cache = context->renderer->cache.font_cache;
++    // Wait before ass_cache_get(), not in the constructor: an earlier event
++    // could be waiting for the same font.
++    if (context->font_turn > 1 && !ass_cache_contains(cache, desc))
++        ass_await_font_turn(context);
++    ASS_Font *font = ass_cache_get(cache, context->cache_client, desc, context->renderer);
      if (!font)
          return NULL;
      if (font->library)
-@@ -502,17 +621,32 @@ size_t ass_font_construct(void *key, void *value, void *priv)
+@@ -502,17 +626,32 @@ size_t ass_font_construct(void *key, void *value, void *priv)
      ASS_FontDesc *desc = key;
      ASS_Font *font = value;
  
@@ -1349,7 +1394,16 @@ index aa12ca1..4323d24 100644
      return 1;
  }
  
-@@ -652,16 +786,17 @@ int ass_font_get_index(ASS_FontSelector *fontsel, ASS_Font *font,
+@@ -639,7 +778,7 @@ static void ass_glyph_italicize(FT_Face face)
+  * Finds a face that has the requested codepoint and returns both face
+  * and glyph index.
+  */
+-int ass_font_get_index(ASS_FontSelector *fontsel, ASS_Font *font,
++int ass_font_get_index(struct render_context *context, ASS_Font *font,
+                        uint32_t symbol, int *face_index, int *glyph_index)
+ {
+     int index = 0;
+@@ -652,29 +791,43 @@ int ass_font_get_index(ASS_FontSelector *fontsel, ASS_Font *font,
          *face_index = 0;
          return 0;
      }
@@ -1372,8 +1426,26 @@ index aa12ca1..4323d24 100644
          if (index)
              *face_index = i;
      }
-@@ -675,6 +810,8 @@ int ass_font_get_index(ASS_FontSelector *fontsel, ASS_Font *font,
-         face_idx = *face_index = add_face(fontsel, font, symbol);
+ 
++    if (index == 0 && context->font_turn > 1) {
++        // A face that an earlier event of the frame adds comes first.
++        ass_await_font_turn(context);
++        n_faces = atomic_load_explicit(&font->n_faces, memory_order_acquire);
++        for (; i < n_faces && index == 0; ++i) {
++            index = ass_font_get_char_index(font, i, symbol);
++            if (index)
++                *face_index = i;
++        }
++    }
++
+     if (index == 0) {
+         int face_idx;
+         ass_msg(font->library, MSGL_INFO,
+                 "Glyph 0x%X not found, selecting one more "
+                 "font for (%.*s, %d, %d)", symbol, (int) font->desc.family.len, font->desc.family.str,
+                 font->desc.bold, font->desc.italic);
+-        face_idx = *face_index = add_face(fontsel, font, symbol);
++        face_idx = *face_index = add_face(context->renderer->fontselect, font, symbol);
          if (face_idx >= 0) {
              face = font->faces[face_idx];
 +
@@ -1381,7 +1453,7 @@ index aa12ca1..4323d24 100644
              index = ass_font_index_magic(face, symbol);
              if (index)
                  index = FT_Get_Char_Index(face, index);
-@@ -682,6 +819,26 @@ int ass_font_get_index(ASS_FontSelector *fontsel, ASS_Font *font,
+@@ -682,6 +835,26 @@ int ass_font_get_index(ASS_FontSelector *fontsel, ASS_Font *font,
                  int i;
                  ass_msg(font->library, MSGL_WARN,
                      "Glyph 0x%X not found, broken font? Trying all charmaps", symbol);
@@ -1408,7 +1480,7 @@ index aa12ca1..4323d24 100644
                  for (i = 0; i < face->num_charmaps; i++) {
                      FT_Set_Charmap(face, face->charmaps[i]);
                      index = ass_font_index_magic(face, symbol);
-@@ -690,6 +847,8 @@ int ass_font_get_index(ASS_FontSelector *fontsel, ASS_Font *font,
+@@ -690,6 +863,8 @@ int ass_font_get_index(ASS_FontSelector *fontsel, ASS_Font *font,
                      if (index) break;
                  }
              }
@@ -1417,7 +1489,7 @@ index aa12ca1..4323d24 100644
              if (index == 0) {
                  ass_msg(font->library, MSGL_ERR,
                          "Glyph 0x%X not found in font for (%.*s, %d, %d)",
-@@ -752,13 +911,31 @@ bool ass_font_get_glyph(ASS_Font *font, int face_index, int index,
+@@ -752,13 +927,31 @@ bool ass_font_get_glyph(ASS_Font *font, int face_index, int index,
  void ass_font_clear(ASS_Font *font)
  {
      int i;
@@ -1452,7 +1524,7 @@ index aa12ca1..4323d24 100644
  
  /**
 diff --git a/libass/ass_font.h b/libass/ass_font.h
-index 2388249..740dd68 100644
+index 2388249..d4984ca 100644
 --- a/libass/ass_font.h
 +++ b/libass/ass_font.h
 @@ -31,6 +31,7 @@ typedef struct ass_font ASS_Font;
@@ -1504,7 +1576,7 @@ index 2388249..740dd68 100644
  struct ass_font {
      ASS_FontDesc desc;
      ASS_Library *library;
-@@ -46,11 +81,16 @@ struct ass_font {
+@@ -46,24 +81,33 @@ struct ass_font {
      int faces_uid[ASS_FONT_MAX_FACES];
      FT_Face faces[ASS_FONT_MAX_FACES];
      struct hb_font_t *hb_fonts[ASS_FONT_MAX_FACES];
@@ -1523,8 +1595,11 @@ index 2388249..740dd68 100644
  void ass_face_set_size(FT_Face face, double size);
  int ass_face_get_weight(FT_Face face);
  FT_Long ass_face_get_style_flags(FT_Face face);
-@@ -60,10 +100,14 @@ void ass_font_get_asc_desc(ASS_Font *font, int face_index,
- int ass_font_get_index(ASS_FontSelector *fontsel, ASS_Font *font,
+ bool ass_face_is_postscript(FT_Face face);
+ void ass_font_get_asc_desc(ASS_Font *font, int face_index,
+                            int *asc, int *desc);
+-int ass_font_get_index(ASS_FontSelector *fontsel, ASS_Font *font,
++int ass_font_get_index(struct render_context *context, ASS_Font *font,
                         uint32_t symbol, int *face_index, int *glyph_index);
  uint32_t ass_font_index_magic(FT_Face face, uint32_t symbol);
 +uint32_t ass_font_get_char_index(ASS_Font *font, int face_index, uint32_t symbol);
@@ -1671,7 +1746,7 @@ index 0a97960..9bcc671 100644
  
  char *ass_load_file(struct ass_library *library, const char *fname, FileNameSource hint, size_t *bufsize);
 diff --git a/libass/ass_render.c b/libass/ass_render.c
-index b80ed87..9dcf5d4 100644
+index b80ed87..d87da4f 100644
 --- a/libass/ass_render.c
 +++ b/libass/ass_render.c
 @@ -20,6 +20,7 @@
@@ -1738,11 +1813,11 @@ index b80ed87..9dcf5d4 100644
 -    if (!(state->shaper = ass_shaper_new(priv->cache.metrics_cache, priv->cache.face_size_metrics_cache)))
 +    state->cache_client = ass_cache_client_create(&priv->cache.client_set);
 +    if (!state->cache_client)
-         return false;
- 
-+    if (!(state->shaper = ass_shaper_new(priv->cache.metrics_cache, priv->cache.face_size_metrics_cache, state->cache_client)))
 +        return false;
 +
++    if (!(state->shaper = ass_shaper_new(priv->cache.metrics_cache, priv->cache.face_size_metrics_cache, state->cache_client)))
+         return false;
+ 
 +    state->image_pool = image_pool_create();  // NULL => fall back to malloc
 +
      return ass_rasterizer_init(&priv->engine, &state->rasterizer, RASTERIZER_PRECISION);
@@ -1777,7 +1852,7 @@ index b80ed87..9dcf5d4 100644
  
      if (!render_context_init(&priv->state, priv))
          goto fail;
-@@ -161,6 +210,43 @@ ASS_Renderer *ass_renderer_init(ASS_Library *library)
+@@ -161,6 +210,48 @@ ASS_Renderer *ass_renderer_init(ASS_Library *library)
      ass_shaper_info(library);
      priv->settings.shaper = ASS_SHAPING_COMPLEX;
  
@@ -1802,6 +1877,11 @@ index b80ed87..9dcf5d4 100644
 +
 +    priv->main_cond_inited = true;
 +
++    if (pthread_cond_init(&priv->font_cond, NULL) != 0)
++        goto thread_fail;
++
++    priv->font_cond_inited = true;
++
 +    if (pthread_cond_init(&priv->pool_cond, NULL) != 0)
 +        goto thread_fail;
 +
@@ -1821,7 +1901,7 @@ index b80ed87..9dcf5d4 100644
      ass_msg(library, MSGL_V, "Initialized");
  
      return priv;
-@@ -172,28 +258,69 @@ fail:
+@@ -172,20 +263,105 @@ fail:
      return NULL;
  }
  
@@ -1846,6 +1926,45 @@ index b80ed87..9dcf5d4 100644
 +}
 +#endif
 +
++// Wait until every event before this one in the queue has its fonts. The
++// events are claimed in queue order, so each of those is being rendered, and
++// the first one that still needs fonts never waits.
++void ass_await_font_turn(RenderContext *state)
++{
++#if ENABLE_THREADS
++    if (state->font_turn <= 1)
++        return;
++
++    ASS_Renderer *priv = state->renderer;
++    pthread_mutex_lock(&priv->mutex);
++    priv->font_waiters++;
++    while (priv->fonts_settled < state->font_turn - 1)
++        pthread_cond_wait(&priv->font_cond, &priv->mutex);
++    priv->font_waiters--;
++    pthread_mutex_unlock(&priv->mutex);
++#endif
++}
++
++// The event looks up no more fonts: let the later ones.
++static void end_font_turn(RenderContext *state)
++{
++#if ENABLE_THREADS
++    if (!state->font_turn)
++        return;
++
++    ASS_Renderer *priv = state->renderer;
++    pthread_mutex_lock(&priv->mutex);
++    priv->fonts_open[state->font_turn - 1] = false;
++    int cnt = atomic_load_explicit(&priv->sent_eimgs, memory_order_relaxed);
++    while (priv->fonts_settled < cnt && !priv->fonts_open[priv->fonts_settled])
++        priv->fonts_settled++;
++    if (priv->font_waiters)
++        pthread_cond_broadcast(&priv->font_cond);
++    pthread_mutex_unlock(&priv->mutex);
++    state->font_turn = 0;
++#endif
++}
++
  void ass_renderer_done(ASS_Renderer *render_priv)
  {
      if (!render_priv)
@@ -1860,6 +1979,9 @@ index b80ed87..9dcf5d4 100644
 +        pthread_cond_destroy(&render_priv->main_cond);
 +    if (render_priv->pool_cond_inited)
 +        pthread_cond_destroy(&render_priv->pool_cond);
++    if (render_priv->font_cond_inited)
++        pthread_cond_destroy(&render_priv->font_cond);
++    free(render_priv->fonts_open);
 +#endif
 +
      ass_frame_unref(render_priv->images_root);
@@ -1885,15 +2007,16 @@ index b80ed87..9dcf5d4 100644
  
      if (render_priv->fontselect)
          ass_fontselect_free(render_priv->fontselect);
-     if (render_priv->ftlibrary)
+@@ -193,8 +369,6 @@ void ass_renderer_done(ASS_Renderer *render_priv)
          FT_Done_FreeType(render_priv->ftlibrary);
      free(render_priv->eimg);
--
--    render_context_done(&render_priv->state);
  
+-    render_context_done(&render_priv->state);
+-
      free(render_priv->settings.default_font);
      free(render_priv->settings.default_family);
-@@ -207,12 +334,108 @@ void ass_renderer_done(ASS_Renderer *render_priv)
+ 
+@@ -207,12 +381,108 @@ void ass_renderer_done(ASS_Renderer *render_priv)
   * \brief Create a new ASS_Image
   * Parameters are the same as ASS_Image fields.
   */
@@ -2006,7 +2129,7 @@ index b80ed87..9dcf5d4 100644
      if (!img) {
          if (!source)
              ass_aligned_free(bitmap);
-@@ -235,6 +458,45 @@ static ASS_Image *my_draw_bitmap(unsigned char *bitmap, int bitmap_w,
+@@ -235,6 +505,45 @@ static ASS_Image *my_draw_bitmap(unsigned char *bitmap, int bitmap_w,
      return &img->result;
  }
  
@@ -2052,7 +2175,7 @@ index b80ed87..9dcf5d4 100644
  /**
   * \brief Mapping between script and screen coordinates
   */
-@@ -386,23 +648,27 @@ static ASS_Image **render_glyph_i(RenderContext *state,
+@@ -386,23 +695,27 @@ static ASS_Image **render_glyph_i(RenderContext *state,
          // split up into left and right for karaoke, if needed
          if (lbrk > r[j].x0) {
              if (lbrk > r[j].x1) lbrk = r[j].x1;
@@ -2094,7 +2217,7 @@ index b80ed87..9dcf5d4 100644
          }
      }
  
-@@ -473,24 +739,28 @@ render_glyph(RenderContext *state, Bitmap *bm, int dst_x, int dst_y,
+@@ -473,24 +786,28 @@ render_glyph(RenderContext *state, Bitmap *bm, int dst_x, int dst_y,
      if (brk > b_x0) {           // draw left part
          if (brk > b_x1)
              brk = b_x1;
@@ -2137,7 +2260,7 @@ index b80ed87..9dcf5d4 100644
      }
      return tail;
  }
-@@ -511,6 +781,7 @@ static bool quantize_transform(double m[3][3], ASS_Vector *pos,
+@@ -511,6 +828,7 @@ static bool quantize_transform(double m[3][3], ASS_Vector *pos,
      double y0 = (bbox->y_min + bbox->y_max) / 2.0;
      double dx = (bbox->x_max - bbox->x_min) / 2.0 + 64;
      double dy = (bbox->y_max - bbox->y_min) / 2.0 + 64;
@@ -2145,7 +2268,7 @@ index b80ed87..9dcf5d4 100644
  
      // Change input coordinates' origin to (x0, y0),
      // after that transformation x:[-dx, dx], y:[-dy, dy],
-@@ -526,9 +797,11 @@ static bool quantize_transform(double m[3][3], ASS_Vector *pos,
+@@ -526,9 +844,11 @@ static bool quantize_transform(double m[3][3], ASS_Vector *pos,
      double center[2] = { m[0][2] * w, m[1][2] * w };
      // Change output coordinates' origin to center,
      // m_xz and m_yz is skipped as it becomes 0 and no longer needed.
@@ -2160,7 +2283,7 @@ index b80ed87..9dcf5d4 100644
  
      double delta[2] = {0};
      if (!first) {
-@@ -546,9 +819,11 @@ static bool quantize_transform(double m[3][3], ASS_Vector *pos,
+@@ -546,9 +866,11 @@ static bool quantize_transform(double m[3][3], ASS_Vector *pos,
      }
  
      // Minimal bounding box z coordinate
@@ -2174,7 +2297,7 @@ index b80ed87..9dcf5d4 100644
      double mul[2] = { dx * w, dy * w };  // 1 / q_x, 1 / q_y
  
      // z0 = m_zz - |m_zx| * dx - |m_zy| * dy,
-@@ -625,11 +900,15 @@ static bool quantize_transform(double m[3][3], ASS_Vector *pos,
+@@ -625,11 +947,15 @@ static bool quantize_transform(double m[3][3], ASS_Vector *pos,
      mul[0] *= w;
      mul[1] *= w;
  
@@ -2195,7 +2318,7 @@ index b80ed87..9dcf5d4 100644
      }
  
      if (first && offset) {
-@@ -720,12 +999,12 @@ static void blend_vector_clip(RenderContext *state, ASS_Image *head)
+@@ -720,12 +1046,12 @@ static void blend_vector_clip(RenderContext *state, ASS_Image *head)
  
      ASS_Vector pos;
      BitmapHashKey key;
@@ -2210,7 +2333,7 @@ index b80ed87..9dcf5d4 100644
      if (!clip_bm)
          return;
  
-@@ -1145,7 +1424,7 @@ init_render_context(RenderContext *state, ASS_Event *event)
+@@ -1145,7 +1471,7 @@ init_render_context(RenderContext *state, ASS_Event *event)
  
      ass_apply_transition_effects(state);
      state->explicit = state->evt_type != EVENT_NORMAL ||
@@ -2219,7 +2342,7 @@ index b80ed87..9dcf5d4 100644
  
      ass_reset_render_context(state, NULL);
      state->alignment = state->style->Alignment;
-@@ -1181,7 +1460,7 @@ get_outline_glyph(RenderContext *state, GlyphInfo *info)
+@@ -1181,7 +1507,7 @@ get_outline_glyph(RenderContext *state, GlyphInfo *info)
      if (info->drawing_text.str) {
          key.type = OUTLINE_DRAWING;
          key.u.drawing.text = info->drawing_text;
@@ -2228,7 +2351,7 @@ index b80ed87..9dcf5d4 100644
          if (!val || !val->valid)
              return;
  
-@@ -1204,7 +1483,7 @@ get_outline_glyph(RenderContext *state, GlyphInfo *info)
+@@ -1204,7 +1530,7 @@ get_outline_glyph(RenderContext *state, GlyphInfo *info)
          k->italic = info->italic;
          k->flags = info->flags;
  
@@ -2237,7 +2360,7 @@ index b80ed87..9dcf5d4 100644
          if (!val || !val->valid)
              return;
  
-@@ -1242,16 +1521,22 @@ size_t ass_outline_construct(void *key, void *value, void *priv)
+@@ -1242,16 +1568,22 @@ size_t ass_outline_construct(void *key, void *value, void *priv)
      case OUTLINE_GLYPH:
          {
              GlyphHashKey *k = &outline_key->u.glyph;
@@ -2262,7 +2385,7 @@ index b80ed87..9dcf5d4 100644
              break;
          }
      case OUTLINE_DRAWING:
-@@ -1332,9 +1617,18 @@ static void calc_transform_matrix(RenderContext *state,
+@@ -1332,9 +1664,18 @@ static void calc_transform_matrix(RenderContext *state,
      double fry = ASS_PI / 180 * info->fry;
      double frz = ASS_PI / 180 * info->frz;
  
@@ -2284,8 +2407,7 @@ index b80ed87..9dcf5d4 100644
  
      double fax = info->fax * info->scale_x / info->scale_y;
      double fay = info->fay * info->scale_y / info->scale_x;
-@@ -1408,8 +1702,10 @@ get_bitmap_glyph(RenderContext *state, GlyphInfo *info,
-     key.outline = info->outline;
+@@ -1409,7 +1750,9 @@ get_bitmap_glyph(RenderContext *state, GlyphInfo *info,
      if (!quantize_transform(m, pos, offset, first, &key))
          return;
  
@@ -2296,13 +2418,7 @@ index b80ed87..9dcf5d4 100644
      if (!info->bm || !info->bm->buffer)
          info->bm = NULL;
  
-@@ -1522,18 +1818,22 @@ get_bitmap_glyph(RenderContext *state, GlyphInfo *info,
-         }
- 
-         for (int i = 0; i < 3; i++) {
-             m[i][0] = ldexp(m2[i][0], -k->scale_ord_x);
-             m[i][1] = ldexp(m2[i][1], -k->scale_ord_y);
-             m[i][2] = m2[i][2];
+@@ -1528,12 +1871,16 @@ get_bitmap_glyph(RenderContext *state, GlyphInfo *info,
          }
      }
  
@@ -2321,7 +2437,7 @@ index b80ed87..9dcf5d4 100644
      if (!info->bm_o || !info->bm_o->buffer) {
          info->bm_o = NULL;
          *pos_o = *pos;
-@@ -2451,11 +2751,16 @@ static void render_and_combine_glyphs(RenderContext *state,
+@@ -2451,11 +2798,16 @@ static void render_and_combine_glyphs(RenderContext *state,
      TextInfo *text_info = &state->text_info;
      int left = render_priv->settings.left_margin;
      device_x = (device_x - left) * render_priv->par_scale_x + left;
@@ -2338,7 +2454,7 @@ index b80ed87..9dcf5d4 100644
      for (int i = 0; i < text_info->length; i++) {
          GlyphInfo *info = text_info->glyphs + i;
          if (info->starts_new_run) new_run = true;
-@@ -2491,12 +2796,17 @@ static void render_and_combine_glyphs(RenderContext *state,
+@@ -2491,12 +2843,17 @@ static void render_and_combine_glyphs(RenderContext *state,
  
              if (new_run) {
                  if (nb_bitmaps >= text_info->max_bitmaps) {
@@ -2358,7 +2474,7 @@ index b80ed87..9dcf5d4 100644
                  }
                  current_info = &combined_info[nb_bitmaps];
  
-@@ -2513,9 +2823,6 @@ static void render_and_combine_glyphs(RenderContext *state,
+@@ -2513,9 +2870,6 @@ static void render_and_combine_glyphs(RenderContext *state,
                  filter->be = info->be;
  
                  int32_t shadow_mask_x, shadow_mask_y;
@@ -2368,7 +2484,7 @@ index b80ed87..9dcf5d4 100644
                  filter->blur_x = quantize_blur(info->blur * blur_scale_x, &shadow_mask_x);
                  filter->blur_y = quantize_blur(info->blur * blur_scale_y, &shadow_mask_y);
                  if (flags & FILTER_NONZERO_SHADOW) {
-@@ -2530,12 +2837,16 @@ static void render_and_combine_glyphs(RenderContext *state,
+@@ -2530,12 +2884,16 @@ static void render_and_combine_glyphs(RenderContext *state,
                  current_info->bm = current_info->bm_o = current_info->bm_s = NULL;
                  current_info->image = NULL;
  
@@ -2390,7 +2506,7 @@ index b80ed87..9dcf5d4 100644
  
                  nb_bitmaps++;
                  new_run = false;
-@@ -2553,8 +2864,10 @@ static void render_and_combine_glyphs(RenderContext *state,
+@@ -2553,8 +2911,10 @@ static void render_and_combine_glyphs(RenderContext *state,
  
              if (current_info->bitmap_count >= current_info->max_bitmap_count) {
                  size_t new_size = 2 * current_info->max_bitmap_count;
@@ -2402,7 +2518,7 @@ index b80ed87..9dcf5d4 100644
  
                  current_info->max_bitmap_count = new_size;
              }
-@@ -2571,10 +2884,8 @@ static void render_and_combine_glyphs(RenderContext *state,
+@@ -2571,10 +2931,8 @@ static void render_and_combine_glyphs(RenderContext *state,
  
      for (int i = 0; i < nb_bitmaps; i++) {
          CombinedBitmapInfo *info = &combined_info[i];
@@ -2414,7 +2530,7 @@ index b80ed87..9dcf5d4 100644
  
          if (info->effect_type == EF_KARAOKE_KF)
              info->effect_timing = lround(d6_to_double(info->leftmost_x) +
-@@ -2591,9 +2902,22 @@ static void render_and_combine_glyphs(RenderContext *state,
+@@ -2591,9 +2949,22 @@ static void render_and_combine_glyphs(RenderContext *state,
          key.filter = info->filter;
          key.bitmap_count = info->bitmap_count;
          key.bitmaps = info->bitmaps;
@@ -2439,7 +2555,7 @@ index b80ed87..9dcf5d4 100644
  
          if (val->bm.buffer)
              info->bm = &val->bm;
-@@ -2779,13 +3103,15 @@ static void add_background(RenderContext *state, EventImages *event_images)
+@@ -2779,13 +3150,15 @@ static void add_background(RenderContext *state, EventImages *event_images)
      int h = bottom - top;
      if (w < 1 || h < 1)
          return;
@@ -2458,7 +2574,7 @@ index b80ed87..9dcf5d4 100644
                                      clr, NULL);
      if (img) {
          img->next = event_images->imgs;
-@@ -2793,6 +3119,571 @@ static void add_background(RenderContext *state, EventImages *event_images)
+@@ -2793,6 +3166,576 @@ static void add_background(RenderContext *state, EventImages *event_images)
      }
  }
  
@@ -2593,6 +2709,11 @@ index b80ed87..9dcf5d4 100644
 +        layout_snapshot_free_contents(snap);
 +        snap = next;
 +    }
++}
++
++void ass_renderer_share_placement(ASS_Renderer *priv, const ASS_Renderer *other)
++{
++    priv->render_id = other->render_id;
 +}
 +
 +// Drop snapshots that were not used in the immediately preceding frame. Detach
@@ -3030,7 +3151,7 @@ index b80ed87..9dcf5d4 100644
  /**
   * \brief Main ass rendering function, glues everything together
   * \param event event to render
-@@ -2800,9 +3691,10 @@ static void add_background(RenderContext *state, EventImages *event_images)
+@@ -2800,9 +3743,10 @@ static void add_background(RenderContext *state, EventImages *event_images)
   * Process event, appending resulting ASS_Image's to images_root.
   */
  static bool
@@ -3043,7 +3164,7 @@ index b80ed87..9dcf5d4 100644
      ASS_Renderer *render_priv = state->renderer;
      if (event->Style >= render_priv->track->n_styles) {
          ass_msg(render_priv->library, MSGL_WARN, "No style found");
-@@ -2813,13 +3705,52 @@ ass_render_event(RenderContext *state, ASS_Event *event,
+@@ -2813,13 +3757,52 @@ ass_render_event(RenderContext *state, ASS_Event *event,
          return false;
      }
  
@@ -3097,7 +3218,21 @@ index b80ed87..9dcf5d4 100644
      if (text_info->length == 0) {
          // no valid symbols in the event; this can be smth like {comment}
          free_render_context(state);
-@@ -2843,7 +3774,7 @@ ass_render_event(RenderContext *state, ASS_Event *event,
+@@ -2831,19 +3814,20 @@ ass_render_event(RenderContext *state, ASS_Event *event,
+     // Find shape runs and shape text
+     ass_shaper_set_base_direction(state->shaper,
+             ass_resolve_base_direction(state->font_encoding));
+-    ass_shaper_find_runs(state->shaper, render_priv, text_info->glyphs,
++    ass_shaper_find_runs(state->shaper, state, text_info->glyphs,
+             text_info->length);
+     if (!ass_shaper_shape(state->shaper, text_info)) {
+         ass_msg(render_priv->library, MSGL_ERR, "Failed to shape text");
+         free_render_context(state);
+         return false;
+     }
++    end_font_turn(state);
+ 
+     retrieve_glyphs(state);
  
      preliminary_layout(state);
  
@@ -3106,7 +3241,7 @@ index b80ed87..9dcf5d4 100644
  
      int MarginL =
          (event->MarginL) ? event->MarginL : state->style->MarginL;
-@@ -2868,14 +3799,13 @@ ass_render_event(RenderContext *state, ASS_Event *event,
+@@ -2868,14 +3852,13 @@ ass_render_event(RenderContext *state, ASS_Event *event,
      align_lines(state, max_text_width);
  
      // determine text bounding box
@@ -3123,7 +3258,7 @@ index b80ed87..9dcf5d4 100644
  
      // handle positioned events first: an event can be both positioned and
      // scrolling, and the scrolling effect overrides the position on one axis
-@@ -2992,9 +3922,31 @@ ass_render_event(RenderContext *state, ASS_Event *event,
+@@ -2992,9 +3975,31 @@ ass_render_event(RenderContext *state, ASS_Event *event,
  
      calculate_rotation_params(state, &bbox, device_x, device_y);
  
@@ -3156,7 +3291,7 @@ index b80ed87..9dcf5d4 100644
      // VSFilter does *not* shift lines with a border > margin to be within the
      // frame, so negative values for top and left may occur
      event_images->top = device_y - text_info->lines[0].asc - text_info->border_top;
-@@ -3007,11 +3959,36 @@ ass_render_event(RenderContext *state, ASS_Event *event,
+@@ -3007,11 +4012,36 @@ ass_render_event(RenderContext *state, ASS_Event *event,
          + 2 * text_info->border_x + 0.5;
      event_images->detect_collisions = state->detect_collisions;
      event_images->shift_direction = (valign == VALIGN_SUB) ? -1 : 1;
@@ -3197,12 +3332,20 @@ index b80ed87..9dcf5d4 100644
  
      ass_shaper_cleanup(state->shaper, text_info);
      free_render_context(state);
-@@ -3019,6 +3996,91 @@ ass_render_event(RenderContext *state, ASS_Event *event,
+@@ -3019,6 +4049,97 @@ ass_render_event(RenderContext *state, ASS_Event *event,
      return true;
  }
  
 +#if ENABLE_THREADS
 +#define MIN_THREADED_EVENTS 2
++
++static void render_queued_event(RenderContext *state, size_t n)
++{
++    ASS_Renderer *priv = state->renderer;
++    state->font_turn = priv->fonts_open[n] ? n + 1 : 0;
++    ass_render_event(state, priv->eimg + n);
++    end_font_turn(state);   // it may have returned early
++}
 +
 +static void *run_thread(void *ptr)
 +{
@@ -3257,9 +3400,7 @@ index b80ed87..9dcf5d4 100644
 +                pthread_mutex_unlock(&priv->mutex);
 +            }
 +
-+            EventImages *imgs = priv->eimg + got_eimg;
-+
-+            ass_render_event(&state, imgs);
++            render_queued_event(&state, got_eimg);
 +            completed++;
 +        }
 +
@@ -3289,7 +3430,7 @@ index b80ed87..9dcf5d4 100644
  /**
   * \brief Check cache limits and reset cache if they are exceeded
   */
-@@ -3029,21 +4091,6 @@ static void check_cache_limits(ASS_Renderer *priv, CacheStore *cache)
+@@ -3029,21 +4150,6 @@ static void check_cache_limits(ASS_Renderer *priv, CacheStore *cache)
      ass_cache_cut(cache->outline_cache, cache->glyph_max);
  }
  
@@ -3311,7 +3452,7 @@ index b80ed87..9dcf5d4 100644
  /**
   * \brief Start a new frame
   */
-@@ -3075,8 +4122,6 @@ ass_start_frame(ASS_Renderer *render_priv, ASS_Track *track,
+@@ -3075,8 +4181,6 @@ ass_start_frame(ASS_Renderer *render_priv, ASS_Track *track,
              render_priv->fontselect, render_priv->num_emfonts);
      }
  
@@ -3320,7 +3461,7 @@ index b80ed87..9dcf5d4 100644
      // PAR correction
      double par = render_priv->settings.par;
      bool lr_track = track->LayoutResX > 0 && track->LayoutResY > 0;
-@@ -3096,6 +4141,44 @@ ass_start_frame(ASS_Renderer *render_priv, ASS_Track *track,
+@@ -3096,6 +4200,44 @@ ass_start_frame(ASS_Renderer *render_priv, ASS_Track *track,
      render_priv->prev_images_root = render_priv->images_root;
      render_priv->images_root = NULL;
  
@@ -3365,7 +3506,7 @@ index b80ed87..9dcf5d4 100644
      check_cache_limits(render_priv, &render_priv->cache);
  
      return true;
-@@ -3125,6 +4208,11 @@ static ASS_RenderPriv *get_render_priv(ASS_Renderer *render_priv,
+@@ -3125,6 +4267,11 @@ static ASS_RenderPriv *get_render_priv(ASS_Renderer *render_priv,
              return NULL;
      }
      if (render_priv->render_id != event->render_priv->render_id) {
@@ -3377,7 +3518,7 @@ index b80ed87..9dcf5d4 100644
          memset(event->render_priv, 0, sizeof(ASS_RenderPriv));
          event->render_priv->render_id = render_priv->render_id;
      }
-@@ -3132,6 +4220,20 @@ static ASS_RenderPriv *get_render_priv(ASS_Renderer *render_priv,
+@@ -3132,6 +4279,20 @@ static ASS_RenderPriv *get_render_priv(ASS_Renderer *render_priv,
      return event->render_priv;
  }
  
@@ -3398,12 +3539,12 @@ index b80ed87..9dcf5d4 100644
  static int overlap(Rect *s1, Rect *s2)
  {
      if (s1->y0 >= s2->y1 || s2->y0 >= s1->y1 ||
-@@ -3343,6 +4445,48 @@ static int ass_detect_change(ASS_Renderer *priv)
+@@ -3343,6 +4504,46 @@ static int ass_detect_change(ASS_Renderer *priv)
      return diff;
  }
  
 +#if ENABLE_THREADS
-+static bool start_threads(ASS_Renderer *priv)
++static void start_threads(ASS_Renderer *priv)
 +{
 +    // The calling thread renders from the same queue, so the pool only needs
 +    // N - 1 workers to honor ass_set_threads(N).
@@ -3411,18 +3552,18 @@ index b80ed87..9dcf5d4 100644
 +        priv->settings.threads - 1 : 0;
 +
 +    if (priv->n_threads == workers || priv->thread_start_failed)
-+        return true;
++        return;
 +
 +    join_threads(priv);
 +
 +    priv->shutting_down = 0;
 +
 +    if (!workers)
-+        return true;
++        return;
 +
 +    if (!(priv->threads = calloc(workers, sizeof(pthread_t)))) {
 +        ass_msg(priv->library, MSGL_ERR, "Allocation failure");
-+        return false;
++        return;     // no workers: the frame is rendered serially
 +    }
 +
 +    for (priv->n_threads = 0; priv->n_threads < workers; priv->n_threads++) {
@@ -3431,7 +3572,7 @@ index b80ed87..9dcf5d4 100644
 +            ass_msg(priv->library, MSGL_WARN, "Thread startup failure");
 +            priv->thread_start_failed = 1;
 +            pthread_mutex_unlock(&priv->mutex);
-+            return true;
++            return;
 +        }
 +    }
 +
@@ -3439,15 +3580,13 @@ index b80ed87..9dcf5d4 100644
 +    while (priv->started_threads < priv->n_threads && !priv->thread_start_failed)
 +        pthread_cond_wait(&priv->main_cond, &priv->mutex);
 +    pthread_mutex_unlock(&priv->mutex);
-+
-+    return true;
 +}
 +#endif
 +
  /**
   * \brief free a single image.
   * \param img image as returned by ass_render_frame().
-@@ -3356,8 +4500,21 @@ static ASS_Image *ass_free_image(ASS_Image *img) {
+@@ -3356,8 +4557,21 @@ static ASS_Image *ass_free_image(ASS_Image *img) {
  
      ASS_ImagePriv *priv = (ASS_ImagePriv *) img;
      ass_cache_dec_ref(priv->source);
@@ -3471,7 +3610,7 @@ index b80ed87..9dcf5d4 100644
  
      return next;
  }
-@@ -3393,14 +4550,97 @@ ASS_Image *ass_render_frame(ASS_Renderer *priv, ASS_Track *track,
+@@ -3393,14 +4607,109 @@ ASS_Image *ass_render_frame(ASS_Renderer *priv, ASS_Track *track,
                      realloc(priv->eimg,
                              priv->eimg_size * sizeof(EventImages));
              }
@@ -3492,8 +3631,15 @@ index b80ed87..9dcf5d4 100644
 +    // Do not allocate and initialize the worker pool until a frame can actually
 +    // use it. Once a pool exists, still run start_threads on light frames so a
 +    // changed ass_set_threads setting tears down/reconfigures it promptly.
-+    if ((parallel || priv->n_threads) && !start_threads(priv))
-+        return NULL;
++    if (parallel || priv->n_threads)
++        start_threads(priv);
++
++    if (parallel && priv->fonts_open_size < cnt) {
++        if (ASS_REALLOC_ARRAY(priv->fonts_open, priv->eimg_size))
++            priv->fonts_open_size = priv->eimg_size;
++        else
++            parallel = false;
++    }
 +
 +    // Waking the worker pool is disproportionately expensive for tiny active
 +    // event sets; the serial path is byte-identical and much cheaper there.
@@ -3502,6 +3648,10 @@ index b80ed87..9dcf5d4 100644
 +
 +        while (priv->active_threads)
 +            pthread_cond_wait(&priv->main_cond, &priv->mutex);
++
++        for (int i = 0; i < cnt; i++)
++            priv->fonts_open[i] = true;
++        priv->fonts_settled = 0;
 +
 +        atomic_store_explicit(&priv->processing_eimgs, cnt, memory_order_release);
 +        atomic_store_explicit(&priv->sent_eimgs, cnt, memory_order_release);
@@ -3519,7 +3669,8 @@ index b80ed87..9dcf5d4 100644
 +        // the main thread steal events from the same atomic queue instead of
 +        // blocking idle until they finish. This adds one more renderer for
 +        // large event sets, but still incurs queue and synchronization costs.
-+        // Output is independent of which thread renders which event.
++        // Output is independent of which thread renders which event: the one
++        // thing that depends on their order, the font lookups, keeps it.
 +        pthread_mutex_unlock(&priv->mutex);
 +
 +        bool main_done_all = false;
@@ -3528,7 +3679,7 @@ index b80ed87..9dcf5d4 100644
 +        while ((got_eimg = atomic_fetch_add_explicit(&priv->next_eimg, 1,
 +                        memory_order_relaxed)) <
 +                atomic_load_explicit(&priv->sent_eimgs, memory_order_relaxed)) {
-+            ass_render_event(&priv->state, priv->eimg + got_eimg);
++            render_queued_event(&priv->state, got_eimg);
 +            completed++;
 +        }
 +
@@ -3575,7 +3726,7 @@ index b80ed87..9dcf5d4 100644
      // call fix_collisions for each group of events with the same layer
      EventImages *last = priv->eimg;
 diff --git a/libass/ass_render.h b/libass/ass_render.h
-index e1eb7d2..2002a01 100644
+index e1eb7d2..246b652 100644
 --- a/libass/ass_render.h
 +++ b/libass/ass_render.h
 @@ -20,6 +20,8 @@
@@ -3667,7 +3818,20 @@ index e1eb7d2..2002a01 100644
  
      ASS_Event *event;
      ASS_Style *style;
-@@ -303,11 +342,106 @@ typedef struct {
+@@ -292,6 +331,12 @@ struct render_context {
+     double border_scale_y;
+     double blur_scale_x;
+     double blur_scale_y;
++
++    // 1 + the place in the frame's queue of the event being rendered, until
++    // that event has all its fonts; 0 otherwise, and in a serial frame.
++    // Fonts and fallback faces are looked up in queue order, because which
++    // one a lookup finds depends on the ones added before.
++    int font_turn;
+ };
+ 
+ typedef struct render_context RenderContext;
+@@ -303,11 +348,106 @@ typedef struct {
      Cache *composite_cache;
      Cache *face_size_metrics_cache;
      Cache *metrics_cache;
@@ -3774,7 +3938,7 @@ index e1eb7d2..2002a01 100644
  struct ass_renderer {
      ASS_Library *library;
      FT_Library ftlibrary;
-@@ -316,11 +450,28 @@ struct ass_renderer {
+@@ -316,9 +456,26 @@ struct ass_renderer {
      ASS_Settings settings;
      int render_id;
  
@@ -3802,9 +3966,7 @@ index e1eb7d2..2002a01 100644
      EventImages *eimg;          // temporary buffer for sorting rendered events
      int eimg_size;              // allocated buffer size
  
-     // frame-global data
-     int width, height;          // screen dimensions (the whole frame from ass_set_frame_size)
-@@ -338,11 +489,33 @@ struct ass_renderer {
+@@ -338,11 +495,42 @@ struct ass_renderer {
      BitmapEngine engine;
  
      ASS_Style user_override_style;
@@ -3819,6 +3981,15 @@ index e1eb7d2..2002a01 100644
 +    pthread_t *threads;
 +
 +    int thread_start_failed;
++
++    // Under mutex: which events of the queue may still look up fonts, and
++    // how many events at its head no longer do.
++    bool *fonts_open;
++    int fonts_open_size;
++    int fonts_settled;
++    int font_waiters;
++    pthread_cond_t font_cond;
++    int font_cond_inited;
 +
 +    int shutting_down;
 +    _Atomic AtomicInt processing_eimgs, sent_eimgs, next_eimg;
@@ -3838,7 +4009,13 @@ index e1eb7d2..2002a01 100644
  } RenderPriv;
  
  typedef struct {
-@@ -360,4 +533,8 @@ ASS_Vector ass_layout_res(ASS_Renderer *render_priv);
+@@ -355,9 +543,14 @@ typedef struct {
+ void ass_reset_render_context(RenderContext *state, ASS_Style *style);
+ void ass_frame_ref(ASS_Image *img);
+ void ass_frame_unref(ASS_Image *img);
++void ass_await_font_turn(RenderContext *state);
+ ASS_Vector ass_layout_res(ASS_Renderer *render_priv);
+ 
  // XXX: this is actually in ass.c, includes should be fixed later on
  void ass_lazy_track_init(ASS_Library *lib, ASS_Track *track);
  
@@ -3926,7 +4103,7 @@ index ee1620a..08ab4be 100644
  
  void ass_set_line_position(ASS_Renderer *priv, double line_position)
 diff --git a/libass/ass_shaper.c b/libass/ass_shaper.c
-index d733d5d..16daac7 100644
+index d733d5d..d56cf1e 100644
 --- a/libass/ass_shaper.c
 +++ b/libass/ass_shaper.c
 @@ -65,6 +65,7 @@ struct ass_shaper {
@@ -4210,6 +4387,24 @@ index d733d5d..16daac7 100644
      }
  
      free(joins);
+@@ -852,7 +910,7 @@ static void ass_shaper_skip_characters(GlyphInfo *glyphs, size_t len)
+ /**
+  * \brief Find shape runs according to the event's selected fonts
+  */
+-void ass_shaper_find_runs(ASS_Shaper *shaper, ASS_Renderer *render_priv,
++void ass_shaper_find_runs(ASS_Shaper *shaper, struct render_context *state,
+                           GlyphInfo *glyphs, size_t len)
+ {
+     int i;
+@@ -866,7 +924,7 @@ void ass_shaper_find_runs(ASS_Shaper *shaper, ASS_Renderer *render_priv,
+         GlyphInfo *info = glyphs + i;
+         if (!info->drawing_text.str && !info->skip) {
+             // get font face and glyph index
+-            ass_font_get_index(render_priv->fontselect, info->font,
++            ass_font_get_index(state, info->font,
+                     info->symbol, &info->face_index, &info->glyph_index);
+         }
+         if (i > 0) {
 @@ -939,6 +997,33 @@ void ass_shaper_set_whole_text_layout(ASS_Shaper *shaper, bool enable)
              WHOLE_TEXT_LAYOUT_IMPLICIT : WHOLE_TEXT_LAYOUT_OFF;
  }
@@ -4360,10 +4555,10 @@ index d733d5d..16daac7 100644
      // Create reorder map line-by-line or run-by-run
      int last_break = 0;
 diff --git a/libass/ass_shaper.h b/libass/ass_shaper.h
-index 06f868d..3167c42 100644
+index 06f868d..087d8b9 100644
 --- a/libass/ass_shaper.h
 +++ b/libass/ass_shaper.h
-@@ -31,7 +31,7 @@ typedef struct ass_shaper ASS_Shaper;
+@@ -31,11 +31,11 @@ typedef struct ass_shaper ASS_Shaper;
  #endif
  
  void ass_shaper_info(ASS_Library *lib);
@@ -4372,6 +4567,11 @@ index 06f868d..3167c42 100644
  void ass_shaper_free(ASS_Shaper *shaper);
  bool ass_create_hb_font(ASS_Font *font, int index);
  void ass_shaper_set_kerning(ASS_Shaper *shaper, bool kern);
+-void ass_shaper_find_runs(ASS_Shaper *shaper, ASS_Renderer *render_priv,
++void ass_shaper_find_runs(ASS_Shaper *shaper, struct render_context *state,
+                           GlyphInfo *glyphs, size_t len);
+ void ass_shaper_set_base_direction(ASS_Shaper *shaper, FriBidiParType dir);
+ void ass_shaper_set_language(ASS_Shaper *shaper, const char *code);
 diff --git a/libass/ass_threading.h b/libass/ass_threading.h
 new file mode 100644
 index 0000000..2adbfb4
@@ -4788,7 +4988,7 @@ index b078d50..11eba22 100644
  #if DEBUG_LEVEL >= 3
      #define ASSUME(x) assert(x)
  #elif __has_builtin(__builtin_assume)
-@@ -257,7 +263,93 @@ static inline int mystrtod(char **p, double *res)
+@@ -266,7 +272,93 @@ static inline int mystrtod(char **p, double *res)
  static inline int mystrtoi32(char **p, int base, int32_t *res)
  {
      char *start = *p;
@@ -4884,14 +5084,15 @@ index b078d50..11eba22 100644
      return *p != start;
  }
 diff --git a/libass/libass.sym b/libass/libass.sym
-index 4cc6215..1b5a3bd 100644
+index 4cc6215..f5914a7 100644
 --- a/libass/libass.sym
 +++ b/libass/libass.sym
-@@ -6,8 +6,10 @@ ass_set_extract_fonts
+@@ -6,8 +6,11 @@ ass_set_extract_fonts
  ass_set_style_overrides
  ass_renderer_init
  ass_renderer_done
 +ass_renderer_clear_layout_cache
++ass_renderer_share_placement
  ass_set_frame_size
  ass_set_storage_size
 +ass_set_threads

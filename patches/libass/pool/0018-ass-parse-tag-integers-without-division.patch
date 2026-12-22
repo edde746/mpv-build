@@ -1,0 +1,100 @@
+ass: use a saturating 32-bit accumulator for override integers
+
+Avoid __aeabi_uldivmod on each decimal and hexadecimal argument. Keep
+consuming digits past saturation and preserve the locale fallback.
+
+diff --git a/libass/ass_utils.h b/libass/ass_utils.h
+--- a/libass/ass_utils.h
++++ b/libass/ass_utils.h
+@@ -280,11 +280,8 @@
+ {
+     char *start = *p;
+ 
+-    // Locale-independent fast path for the bases libass uses (10 and 16).
+-    // It reproduces strtoll()'s contract exactly: C-locale leading whitespace,
+-    // optional sign, optional "0x"/"0X" prefix for base 16, digit accumulation
+-    // with overflow clamped to LLONG_MIN/MAX, and *p left at the first
+-    // unconsumed char (or unchanged if no digits).
++    // Same value and end pointer as strtoll() clamped to int32_t.
++    // Only bases 10 and 16 are used by the override parser.
+     //
+     // IMPORTANT: on macOS/BSD strtoll() skips *locale-dependent* leading
+     // whitespace (LC_CTYPE isspace), so under a UTF-8 locale it skips high
+@@ -295,9 +292,10 @@
+     // leading-whitespace region we delegate the whole call to strtoll. Normal
+     // numeric arguments never start with a high byte, so the fast path is used
+     // in practice.
+-    for (unsigned char *t = (unsigned char *) start; ; ++t) {
+-        unsigned char c = *t;
+-        if (c >= 0x80) {
++    char *s = start;
++    for (;; ++s) {
++        unsigned char c = (unsigned char) *s;
++        if (c >= 0x80 || (base != 10 && base != 16)) {
+             long long v = strtoll(start, p, base);
+             *res = FFMINMAX(v, INT32_MIN, INT32_MAX);
+             return *p != start;
+@@ -306,11 +304,6 @@
+               c == '\v' || c == '\f' || c == '\r'))
+             break;
+     }
+-
+-    char *s = start;
+-    while (*s == ' '  || *s == '\t' || *s == '\n' ||
+-           *s == '\v' || *s == '\f' || *s == '\r')
+-        ++s;
+ 
+     bool neg = false;
+     if (*s == '+') {
+@@ -327,13 +320,12 @@
+             s += 2;
+     }
+ 
+-    unsigned long long cutoff = neg ? (unsigned long long) LLONG_MAX + 1ull
+-                                    : (unsigned long long) LLONG_MAX;
+-    int cutlim = cutoff % (unsigned) base;
+-    cutoff /= (unsigned) base;
+-
+-    unsigned long long acc = 0;
+-    int any = 0;
++    // No 64-bit division on ARMv7. At or below cutoff one more digit
++    // fits in uint32_t. Above it every next digit saturates the result,
++    // but we still need to consume the entire digit string.
++    const uint32_t cutoff = base == 10 ? INT32_MAX / 10 : INT32_MAX / 16;
++    uint32_t acc = 0;
++    char *digits = s;
+     for (;; ++s) {
+         unsigned char c = (unsigned char) *s;
+         int dig;
+@@ -347,26 +339,14 @@
+             break;
+         if (dig >= base)
+             break;
+-        if (any < 0)
+-            continue;
+-        if (acc > cutoff || (acc == cutoff && dig > cutlim)) {
+-            any = -1;
+-        } else {
+-            any = 1;
+-            acc = acc * (unsigned) base + dig;
+-        }
++        acc = acc > cutoff ? (uint32_t) INT32_MAX + 1 : acc * (unsigned) base + dig;
+     }
+ 
+-    long long temp_res;
+-    if (any < 0)
+-        temp_res = neg ? LLONG_MIN : LLONG_MAX;
+-    else if (any > 0)
+-        temp_res = neg ? -(long long) acc : (long long) acc;
++    *p = s == digits ? start : s;
++    if (acc > INT32_MAX)
++        *res = neg ? INT32_MIN : INT32_MAX;
+     else
+-        temp_res = 0;
+-
+-    *p = any ? s : start;
+-    *res = FFMINMAX(temp_res, INT32_MIN, INT32_MAX);
++        *res = neg ? -(int32_t) acc : (int32_t) acc;
+     return *p != start;
+ }
+ 

@@ -30,10 +30,10 @@ the Fold, all of them where they are alike. ass_set_threads with a number
 is unchanged.
 
 diff --git a/libass/ass.h b/libass/ass.h
-index c98c086..893e3a2 100644
+index 2a33e36..4a8eefe 100644
 --- a/libass/ass.h
 +++ b/libass/ass.h
-@@ -434,6 +434,9 @@ void ass_set_frame_size(ASS_Renderer *priv, int w, int h);
+@@ -455,6 +455,9 @@ void ass_set_frame_size(ASS_Renderer *priv, int w, int h);
  /**
   * \brief Set the number of threads to use during rendering. Default is 0,
   * meaning the number of available logical cores if known, otherwise 1.
@@ -44,10 +44,10 @@ index c98c086..893e3a2 100644
   * \param threads number of threads
   *
 diff --git a/libass/ass_render.c b/libass/ass_render.c
-index ee34854..53b0956 100644
+index 63d8233..76290aa 100644
 --- a/libass/ass_render.c
 +++ b/libass/ass_render.c
-@@ -244,6 +244,7 @@ ASS_Renderer *ass_renderer_init(ASS_Library *library)
+@@ -249,6 +249,7 @@ ASS_Renderer *ass_renderer_init(ASS_Library *library)
      atomic_init(&priv->processing_eimgs, 0);
      atomic_init(&priv->sent_eimgs, 0);
      atomic_init(&priv->next_eimg, 0);
@@ -55,7 +55,7 @@ index ee34854..53b0956 100644
  
  thread_fail:
      if (!priv->pool_cond_inited) {
-@@ -4079,7 +4080,10 @@ static void *run_thread(void *ptr)
+@@ -4140,7 +4141,10 @@ static void *run_thread(void *ptr)
              // event). Done before rendering so the sibling wakes during this
              // render. Frames the main thread can handle alone never reach here
              // (no slot grabbed -> no cascade), so they don't wake the pool.
@@ -67,7 +67,7 @@ index ee34854..53b0956 100644
                  cascaded = true;
                  pthread_mutex_lock(&priv->mutex);
                  pthread_cond_signal(&priv->pool_cond);
-@@ -4219,6 +4223,16 @@ ass_start_frame(ASS_Renderer *render_priv, ASS_Track *track,
+@@ -4278,6 +4282,16 @@ ass_start_frame(ASS_Renderer *render_priv, ASS_Track *track,
      return true;
  }
  
@@ -84,7 +84,7 @@ index ee34854..53b0956 100644
  static int cmp_event_layer(const void *p1, const void *p2)
  {
      ASS_Event *e1 = ((EventImages *) p1)->event;
-@@ -4616,7 +4630,15 @@ ASS_Image *ass_render_frame(ASS_Renderer *priv, ASS_Track *track,
+@@ -4673,7 +4687,15 @@ ASS_Image *ass_render_frame(ASS_Renderer *priv, ASS_Track *track,
      }
  
  #if ENABLE_THREADS
@@ -101,7 +101,18 @@ index ee34854..53b0956 100644
  
      // Do not allocate and initialize the worker pool until a frame can actually
      // use it. Once a pool exists, still run start_threads on light frames so a
-@@ -4635,6 +4657,8 @@ ASS_Image *ass_render_frame(ASS_Renderer *priv, ASS_Track *track,
+@@ -4696,13 +4718,17 @@ ASS_Image *ass_render_frame(ASS_Renderer *priv, ASS_Track *track,
+         while (priv->active_threads)
+             pthread_cond_wait(&priv->main_cond, &priv->mutex);
+ 
++        // An event with cached images looks up no fonts.
+         for (int i = 0; i < cnt; i++)
+-            priv->fonts_open[i] = true;
+-        priv->fonts_settled = 0;
++            priv->fonts_open[i] = !event_images_cached(priv, priv->eimg[i].event);
++        for (priv->fonts_settled = 0; !priv->fonts_open[priv->fonts_settled]; )
++            priv->fonts_settled++;
+ 
          atomic_store_explicit(&priv->processing_eimgs, cnt, memory_order_release);
          atomic_store_explicit(&priv->sent_eimgs, cnt, memory_order_release);
          atomic_store_explicit(&priv->next_eimg, 0, memory_order_release);
@@ -111,10 +122,10 @@ index ee34854..53b0956 100644
          // Wake ONE worker (not all of them). Workers cascade: each one that
          // actually grabs an event wakes one more, but only while work remains,
 diff --git a/libass/ass_render.h b/libass/ass_render.h
-index ebac755..6a7648c 100644
+index b3d007e..e3be646 100644
 --- a/libass/ass_render.h
 +++ b/libass/ass_render.h
-@@ -510,6 +510,8 @@ struct ass_renderer {
+@@ -528,6 +528,8 @@ struct ass_renderer {
      int shutting_down;
      unsigned scratch_sweep;     // under mutex: bumped for the workers to sweep theirs
      _Atomic AtomicInt processing_eimgs, sent_eimgs, next_eimg;

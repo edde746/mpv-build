@@ -1,0 +1,219 @@
+ass: borrow contour topology and streamline affine rasterization
+
+Use one point buffer for both outlines on bitmap misses. Skip perspective
+setup and per-point checks for the bounded affine case, and copy segments
+strictly inside the first partition without clipping.
+
+diff --git a/libass/ass_render.c b/libass/ass_render.c
+--- a/libass/ass_render.c
++++ b/libass/ass_render.c
+@@ -962,6 +962,21 @@
+     m[1][0] = key->matrix_y.x * q_x;
+     m[1][1] = key->matrix_y.y * q_y;
+ 
++    double center[2] = {
++        key->offset.x * (64 >> SUBPIXEL_ORDER),
++        key->offset.y * (64 >> SUBPIXEL_ORDER),
++    };
++    if (!key->matrix_z.x && !key->matrix_z.y) {
++        // Only the first two rows are consumed. quantize_transform caps
++        // each coefficient at 10^6 and the control box bounds distances
++        // from (x0,y0) by dx,dy. Thus |output| <= 2e6 * POSITION_PRECISION
++        // + 64 before roundoff, well inside OUTLINE_MAX even accounting
++        // for cancellation. No need to test every transformed point.
++        for (int i = 0; i < 2; i++)
++            m[i][2] = center[i] - (m[i][0] * x0 + m[i][1] * y0);
++        return;
++    }
++
+     int32_t qmx = abs(key->matrix_x.x) + abs(key->matrix_x.y);
+     int32_t qmy = abs(key->matrix_y.x) + abs(key->matrix_y.y);
+     double scale_z = 1.0 / POSITION_PRECISION / FFMAX(qmx, qmy);
+@@ -972,10 +987,6 @@
+     m[2][2] = 1 + fabs(m[2][0]) * dx + fabs(m[2][1]) * dy;
+     m[2][2] = FFMIN(m[2][2], MAX_PERSP_SCALE);
+ 
+-    double center[2] = {
+-        key->offset.x * (64 >> SUBPIXEL_ORDER),
+-        key->offset.y * (64 >> SUBPIXEL_ORDER),
+-    };
+     for (int i = 0; i < 2; i++)
+         for (int j = 0; j < 3; j++)
+             m[i][j] += m[2][j] * center[i];
+@@ -1887,19 +1898,35 @@
+     double m[3][3];
+     restore_transform(m, k);
+ 
+-    ASS_Outline outline[2];
+-    if (k->matrix_z.x || k->matrix_z.y) {
+-        ass_outline_transform_3d(&outline[0], &k->outline->outline[0], m);
+-        ass_outline_transform_3d(&outline[1], &k->outline->outline[1], m);
++    // Rasterization only reads these views. Borrow the segment lists and
++    // transform both sets of points into one temporary buffer.
++    const ASS_Outline *src = k->outline->outline;
++    size_t count = src[0].n_points + src[1].n_points;
++    ASS_Vector local[64];
++    ASS_Vector *points = count <= sizeof(local) / sizeof(*local) ?
++        local : ass_realloc_array(NULL, count, sizeof(*points));
++    if (points) {
++        ASS_Outline outline[2];
++        ASS_Vector *dst = points;
++        for (int i = 0; i < 2; i++) {
++            outline[i] = src[i];
++            outline[i].points = dst;
++            if (src[i].n_points) {
++                if (!k->matrix_z.x && !k->matrix_z.y)
++                    ass_outline_transform_2d(dst, &src[i], m);
++                else if (!ass_outline_transform_3d(dst, &src[i], m))
++                    ass_outline_clear(&outline[i]);
++                dst += src[i].n_points;
++            }
++        }
++        if (!ass_outline_to_bitmap(state, bm, &outline[0], &outline[1]))
++            memset(bm, 0, sizeof(*bm));
++        if (points != local)
++            free(points);
+     } else {
+-        ass_outline_transform_2d(&outline[0], &k->outline->outline[0], m);
+-        ass_outline_transform_2d(&outline[1], &k->outline->outline[1], m);
++        state->alloc_error = true;
++        memset(bm, 0, sizeof(*bm));
+     }
+-
+-    if (!ass_outline_to_bitmap(state, bm, &outline[0], &outline[1]))
+-        memset(bm, 0, sizeof(*bm));
+-    ass_outline_free(&outline[0]);
+-    ass_outline_free(&outline[1]);
+ 
+     return sizeof(BitmapHashKey) + sizeof(Bitmap) + bitmap_size(bm) +
+            sizeof(OutlineHashValue) + outline_size(&k->outline->outline[0]) + outline_size(&k->outline->outline[1]);
+diff --git a/libass/ass_outline.h b/libass/ass_outline.h
+--- a/libass/ass_outline.h
++++ b/libass/ass_outline.h
+@@ -107,9 +107,12 @@
+ // creates a new outline for the result
+ bool ass_outline_scale_pow2(ASS_Outline *outline, const ASS_Outline *source,
+                             int scale_ord_x, int scale_ord_y);
+-bool ass_outline_transform_2d(ASS_Outline *outline, const ASS_Outline *source,
++
++// dst must hold source->n_points vectors. Segment topology is unchanged.
++// For 2D the caller guarantees the result fits OUTLINE_MAX (restore_transform).
++void ass_outline_transform_2d(ASS_Vector *dst, const ASS_Outline *source,
+                               const double m[2][3]);
+-bool ass_outline_transform_3d(ASS_Outline *outline, const ASS_Outline *source,
++bool ass_outline_transform_3d(ASS_Vector *dst, const ASS_Outline *source,
+                               const double m[3][3]);
+ 
+ // info queries
+diff --git a/libass/ass_outline.c b/libass/ass_outline.c
+--- a/libass/ass_outline.c
++++ b/libass/ass_outline.c
+@@ -394,55 +394,27 @@
+ 
+ /*
+  * \brief Transform outline by 2x3 matrix
+- * Result outline should be uninitialized or empty.
+- * Source outline can be NULL.
+  */
+-bool ass_outline_transform_2d(ASS_Outline *outline, const ASS_Outline *source,
++void ass_outline_transform_2d(ASS_Vector *dst, const ASS_Outline *source,
+                               const double m[2][3])
+ {
+-    if (!source || !source->n_points) {
+-        ass_outline_clear(outline);
+-        return true;
+-    }
+-
+-    if (!ass_outline_alloc(outline, source->n_points, source->n_segments))
+-        return false;
+-
+     const ASS_Vector *pt = source->points;
+     for (size_t i = 0; i < source->n_points; i++) {
+         double v[2];
+         for (int k = 0; k < 2; k++)
+             v[k] = m[k][0] * pt[i].x + m[k][1] * pt[i].y + m[k][2];
+ 
+-        if (!(fabs(v[0]) < OUTLINE_MAX && fabs(v[1]) < OUTLINE_MAX)) {
+-            ass_outline_free(outline);
+-            return false;
+-        }
+-        outline->points[i].x = ass_lrint_in_range(v[0]);
+-        outline->points[i].y = ass_lrint_in_range(v[1]);
++        dst[i].x = ass_lrint_in_range(v[0]);
++        dst[i].y = ass_lrint_in_range(v[1]);
+     }
+-    memcpy(outline->segments, source->segments, source->n_segments);
+-    outline->n_points = source->n_points;
+-    outline->n_segments = source->n_segments;
+-    return true;
+ }
+ 
+ /*
+  * \brief Apply perspective transform by 3x3 matrix to the outline
+- * Result outline should be uninitialized or empty.
+- * Source outline can be NULL.
+  */
+-bool ass_outline_transform_3d(ASS_Outline *outline, const ASS_Outline *source,
++bool ass_outline_transform_3d(ASS_Vector *dst, const ASS_Outline *source,
+                               const double m[3][3])
+ {
+-    if (!source || !source->n_points) {
+-        ass_outline_clear(outline);
+-        return true;
+-    }
+-
+-    if (!ass_outline_alloc(outline, source->n_points, source->n_segments))
+-        return false;
+-
+     const ASS_Vector *pt = source->points;
+     for (size_t i = 0; i < source->n_points; i++) {
+         double v[3];
+@@ -453,16 +425,11 @@
+         v[0] *= w;
+         v[1] *= w;
+ 
+-        if (!(fabs(v[0]) < OUTLINE_MAX && fabs(v[1]) < OUTLINE_MAX)) {
+-            ass_outline_free(outline);
++        if (!(fabs(v[0]) < OUTLINE_MAX && fabs(v[1]) < OUTLINE_MAX))
+             return false;
+-        }
+-        outline->points[i].x = ass_lrint_in_range(v[0]);
+-        outline->points[i].y = ass_lrint_in_range(v[1]);
++        dst[i].x = ass_lrint_in_range(v[0]);
++        dst[i].y = ass_lrint_in_range(v[1]);
+     }
+-    memcpy(outline->segments, source->segments, source->n_segments);
+-    outline->n_points = source->n_points;
+-    outline->n_segments = source->n_segments;
+     return true;
+ }
+ 
+diff --git a/libass/ass_rasterizer.c b/libass/ass_rasterizer.c
+--- a/libass/ass_rasterizer.c
++++ b/libass/ass_rasterizer.c
+@@ -457,6 +457,13 @@
+             int delta = 0;
+             if (!s->y_min && (s->flags & SEGFLAG_EXACT_TOP))
+                 delta = s->a < 0 ? 1 : -1;
++            // Even a clipped, inexact bound encloses the segment. Strict
++            // separation also rules out an edge lying on the split itself.
++            if (s->x_max < x) {
++                w += delta;
++                *dst0++ = *s;
++                continue;
++            }
+             if (segment_check_right(s, x)) {
+                 w += delta;
+                 if (s->x_min >= x)
+@@ -502,6 +509,11 @@
+             int delta = 0;
+             if (!s->x_min && (s->flags & SEGFLAG_EXACT_LEFT))
+                 delta = s->b < 0 ? 1 : -1;
++            if (s->y_max < y) {
++                w += delta;
++                *dst0++ = *s;
++                continue;
++            }
+             if (segment_check_bottom(s, y)) {
+                 w += delta;
+                 if (s->y_min >= y)

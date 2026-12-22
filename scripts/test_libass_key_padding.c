@@ -8,8 +8,8 @@
 // again. The frame came out the same but was reported as changed, on other
 // threads always.
 //
-// An event with a finished \t is rendered through the whole pipeline on every
-// frame (no layout snapshot), so every frame looks its glyphs up again. Fill
+// Drop the image snapshot before each render so that even a finished \t
+// takes the full pipeline and looks its glyphs up again. Fill
 // the stack with another byte before each render: the frames must be reported
 // unchanged. Meaningful on ARMv7 (cross-compile with the Android ARMv7
 // compiler against the patched libass and its dependencies, and run on a
@@ -65,6 +65,7 @@ int main(int argc, char **argv)
     int failed = 0;
     for (size_t i = 0; i < sizeof(fill); i++) {
         int changed = -1;
+        ass_renderer_clear_layout_cache(r);
         fill_stack(fill[i]);
         ASS_Image *img = ass_render_frame(r, t, 1000 + 40 * (long long)i, &changed);
         if (!img) {
