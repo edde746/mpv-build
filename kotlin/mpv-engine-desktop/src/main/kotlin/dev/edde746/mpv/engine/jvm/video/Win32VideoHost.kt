@@ -57,7 +57,7 @@ internal class Win32VideoHost(private val windowClass: String, private val log: 
     @OptIn(UnsafeNativeHandleApi::class)
     override fun attach(window: DirectCompositionWindowScope, onReady: () -> Unit) {
         if (parentHwnd != 0L) return
-        val parent = window.hwnd
+        val parent = window.nativeSurfaceHandle
         parentHwnd = parent
         val created = CompletableFuture<Long>().also { this.created = it }
         Thread({

@@ -63,6 +63,8 @@ internal class WaylandVideoHost(private val log: EngineLog) : VideoHost {
         try {
             val display = MemorySegment.ofAddress(window.nativeDisplayHandle)
             val parent = MemorySegment.ofAddress(window.nativeSurfaceHandle)
+            // A window that failed or was lost has no handles, while its UI thread still runs tasks such as this one.
+            check(display.address() != 0L && parent.address() != 0L) { "the window has ended" }
             plane = VideoPlane.create(display, parent, window::requestCommit, log).also {
                 it.setHdrAllowed(hdrAllowed)
                 it.setToneMapping(toneMapping)
