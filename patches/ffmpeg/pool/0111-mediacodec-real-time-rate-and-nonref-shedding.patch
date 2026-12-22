@@ -132,10 +132,10 @@ index 14e3e6f..4c67672 100644
   * at `surface` (an android.view.Surface jobject) without recreating it, and
 diff --git a/libavcodec/mediacodec_shed.c b/libavcodec/mediacodec_shed.c
 new file mode 100644
-index 0000000..9e6f7e6
+index 0000000..9f0907c
 --- /dev/null
 +++ b/libavcodec/mediacodec_shed.c
-@@ -0,0 +1,491 @@
+@@ -0,0 +1,462 @@
 +/*
 + * Android MediaCodec pre-decode frame shedding
 + *
@@ -162,6 +162,7 @@ index 0000000..9e6f7e6
 +#include <string.h>
 +
 +#include "libavutil/log.h"
++#include "libavutil/macros.h"
 +#include "libavutil/mem.h"
 +
 +#include "avcodec.h"
@@ -217,11 +218,13 @@ index 0000000..9e6f7e6
 +                return 0;
 +            slices++;
 +            break;
-+        // Parameter sets and the SVC/MVC extension carriers ride along
-+        // with pictures: never lose them, and never reason about layered
-+        // streams from the base layer's ref_idc alone.
++        // Parameter sets, sequence ends and the SVC/MVC extension carriers
++        // ride along with pictures: never lose them, and never reason about
++        // layered streams from the base layer's ref_idc alone.
 +        case H264_NAL_SPS:
 +        case H264_NAL_PPS:
++        case H264_NAL_END_SEQUENCE:
++        case H264_NAL_END_STREAM:
 +        case H264_NAL_SPS_EXT:
 +        case H264_NAL_PREFIX:
 +        case H264_NAL_SUB_SPS:
@@ -258,12 +261,35 @@ index 0000000..9e6f7e6
 +    }
 +}
 +
++// Record what the SPSs of an access unit declare as their number of
++// sub-layers. Which of several the pictures refer to is not looked up: the
++// highest count is the safe one, it only keeps more. Parameter sets precede
++// the first slice, so the scan ends there.
++void ff_mediacodec_shed_hevc_follow_sps(const uint8_t *data, int size,
++                                        int *max_sub_layers_minus1)
++{
++    int pos = 0, nal, max = -1;
++
++    while ((nal = annexb_next_nal(data, size, &pos)) >= 0 && nal + 3 <= size) {
++        int type     = (data[nal] >> 1) & 0x3f;
++        int layer_id = ((data[nal] & 1) << 5) | (data[nal + 1] >> 3);
++        if (type <= HEVC_NAL_RSV_VCL31)
++            break;
++        // sps_video_parameter_set_id(4) sps_max_sub_layers_minus1(3) ...
++        if (type == HEVC_NAL_SPS && layer_id == 0)
++            max = FFMAX(max, (data[nal + 2] >> 1) & 7);
++    }
++    if (max >= 0)
++        *max_sub_layers_minus1 = max;
++}
++
 +// A sub-layer non-reference picture may still be referenced by pictures of
 +// a *higher* sub-layer, so only pictures of the highest sub-layer the SPS
-+// declares are safe to shed. *max_sub_layers_minus1 follows any SPS in the
-+// access unit (and an access unit carrying parameter sets is always kept).
++// declares are safe to shed. An access unit carrying parameter sets or the
++// end of the sequence, which decides how the next CRA picture is decoded, is
++// always kept.
 +int ff_mediacodec_shed_hevc_droppable(const uint8_t *data, int size,
-+                                      int *max_sub_layers_minus1)
++                                      int max_sub_layers_minus1)
 +{
 +    int pos = 0, nal, slices = 0;
 +
@@ -276,20 +302,15 @@ index 0000000..9e6f7e6
 +        temporal_id = (data[nal + 1] & 7) - 1;
 +        if (temporal_id < 0)
 +            return 0;
-+        if (type == HEVC_NAL_SPS) {
-+            // sps_video_parameter_set_id(4) sps_max_sub_layers_minus1(3) ...
-+            if (nal + 3 <= size && layer_id == 0)
-+                *max_sub_layers_minus1 = (data[nal + 2] >> 1) & 7;
-+            return 0;
-+        }
-+        if (type == HEVC_NAL_VPS || type == HEVC_NAL_PPS)
++        if (type == HEVC_NAL_VPS || type == HEVC_NAL_SPS || type == HEVC_NAL_PPS ||
++            type == HEVC_NAL_EOS_NUT || type == HEVC_NAL_EOB_NUT)
 +            return 0;
 +        if (type <= HEVC_NAL_RSV_VCL31) {
 +            if (layer_id != 0)
 +                return 0;
 +            if (!hevc_nal_is_sub_layer_nonref(type))
 +                return 0;
-+            if (*max_sub_layers_minus1 < 0 || temporal_id != *max_sub_layers_minus1)
++            if (max_sub_layers_minus1 < 0 || temporal_id != max_sub_layers_minus1)
 +                return 0;
 +            slices++;
 +        }
@@ -319,15 +340,34 @@ index 0000000..9e6f7e6
 +    return v;
 +}
 +
-+// Whether the frame starting at data is a shown inter frame that refreshes
-+// no reference slot: uncompressed_header() up to refresh_frame_flags, which
-+// for a shown non-intra frame follows reset_frame_context directly.
-+int ff_mediacodec_shed_vp9_frame_droppable(const uint8_t *data, int size)
++// Whether a superframe index (Annex B of the VP9 spec) trails the packet: a
++// marker byte, the sizes of the frames it lists, the same marker. The sizes
++// are not looked at.
++static int vp9_has_superframe_index(const uint8_t *data, int size)
++{
++    int marker, index_size;
++
++    if (size < 1)
++        return 0;
++    marker = data[size - 1];
++    if ((marker & 0xe0) != 0xc0)
++        return 0;
++    index_size = 2 + (((marker >> 3) & 3) + 1) * ((marker & 7) + 1);
++    return size >= index_size && data[size - index_size] == marker;
++}
++
++// Whether the packet is one shown inter frame that refreshes no reference
++// slot: uncompressed_header() up to refresh_frame_flags, which for a shown
++// non-intra frame follows reset_frame_context directly. A superframe carries
++// hidden reference frames beside its shown one and is kept.
++int ff_mediacodec_shed_vp9_droppable(const uint8_t *data, int size)
 +{
 +    ShedBits b = { data, size, 0 };
 +    int ok = 1, profile, frame_type, show_frame, error_resilient;
 +    unsigned refresh;
 +
++    if (vp9_has_superframe_index(data, size))
++        return 0;
 +    if (shed_bits_read(&b, 2, &ok) != 2 || !ok)  // frame_marker
 +        return 0;
 +    profile  = shed_bits_read(&b, 1, &ok);
@@ -350,91 +390,6 @@ index 0000000..9e6f7e6
 +    return ok && refresh == 0;
 +}
 +
-+// A superframe index (Annex B of the VP9 spec) trails the frames it lists:
-+// marker byte, N sizes of M bytes each (little endian), the same marker.
-+static int vp9_superframe_index(const uint8_t *data, int size,
-+                                int *frames, int *mag, int *index_size)
-+{
-+    uint8_t marker;
-+    if (size < 1)
-+        return 0;
-+    marker = data[size - 1];
-+    if ((marker & 0xe0) != 0xc0)
-+        return 0;
-+    *frames = (marker & 7) + 1;
-+    *mag = ((marker >> 3) & 3) + 1;
-+    *index_size = 2 + *mag * *frames;
-+    if (size < *index_size || data[size - *index_size] != marker)
-+        return 0;
-+    return 1;
-+}
-+
-+// Shed the shown frame of a VP9 packet. A superframe keeps its leading
-+// (hidden reference) frames and gets its index rewritten in place for one
-+// frame fewer; a plain frame packet is emptied.
-+int ff_mediacodec_shed_vp9_packet(AVPacket *pkt)
-+{
-+    int frames = 1, mag = 0, index_size = 0;
-+    int i, kept = 0, last_offset, last_size;
-+    uint32_t sizes[8];
-+
-+    if (pkt->size <= 0)
-+        return 0;
-+    if (vp9_superframe_index(pkt->data, pkt->size, &frames, &mag, &index_size)) {
-+        const uint8_t *idx = pkt->data + pkt->size - index_size + 1;
-+        int total = 0;
-+        for (i = 0; i < frames; i++) {
-+            uint32_t sz = 0;
-+            for (int j = 0; j < mag; j++)
-+                sz |= (uint32_t)idx[i * mag + j] << (8 * j);
-+            sizes[i] = sz;
-+            total += sz;
-+            if (sz == 0 || total > pkt->size - index_size)
-+                return 0;
-+        }
-+        if (total != pkt->size - index_size)
-+            return 0;
-+        for (i = 0; i < frames - 1; i++)
-+            kept += sizes[i];
-+        last_offset = kept;
-+        last_size = sizes[frames - 1];
-+    } else {
-+        last_offset = 0;
-+        last_size = pkt->size;
-+    }
-+
-+    if (!ff_mediacodec_shed_vp9_frame_droppable(pkt->data + last_offset, last_size))
-+        return 0;
-+
-+    if (frames == 1) {
-+        pkt->size = 0;
-+        return 1;
-+    }
-+    if (frames == 2) {
-+        // The packet's buffer may be shared with the demuxer: shorten the
-+        // view, never touch the bytes past it.
-+        pkt->size = kept;
-+        return 1;
-+    }
-+    // Rebuild the index for frames - 1 entries behind the kept frames. It is
-+    // shorter than the old one and the removed frame freed at least a byte,
-+    // so it fits in place.
-+    if (av_packet_make_writable(pkt) < 0)
-+        return AVERROR(ENOMEM);
-+    {
-+        int n = frames - 1;
-+        uint8_t marker = 0xc0 | ((mag - 1) << 3) | (n - 1);
-+        uint8_t *w = pkt->data + kept;
-+        *w++ = marker;
-+        for (i = 0; i < n; i++)
-+            for (int j = 0; j < mag; j++)
-+                *w++ = (sizes[i] >> (8 * j)) & 0xff;
-+        *w++ = marker;
-+        pkt->size = (int)(w - pkt->data);
-+    }
-+    return 1;
-+}
-+
 +#if CONFIG_AV1_MEDIACODEC_DECODER
 +// --- AV1 -----------------------------------------------------------------------
 +//
@@ -452,6 +407,17 @@ index 0000000..9e6f7e6
 +    if (unit->type == AV1_OBU_FRAME_HEADER)
 +        return &obu->obu.frame_header;
 +    return NULL;
++}
++
++// Give the reader the av1C sequence header, when the container carries one.
++// A container that does may leave it out of the packets, key frames included.
++static void av1_read_extradata(MediaCodecShedContext *sh, AVCodecContext *avctx)
++{
++    if (!avctx->extradata || avctx->extradata_size <= 0)
++        return;
++    if (ff_cbs_read_extradata_from_codec(sh->cbs, sh->frag, avctx) < 0)
++        av_log(avctx, AV_LOG_VERBOSE, "AV1 extradata not decomposed\n");
++    ff_cbs_fragment_reset(sh->frag);
 +}
 +
 +// A stream the reader keeps failing on is one it will never shed; stop
@@ -550,23 +516,20 @@ index 0000000..9e6f7e6
 +            av_freep(&sh->frag);
 +            return 0;
 +        }
-+        if (avctx->extradata && avctx->extradata_size > 0) {
-+            // The av1C sequence header, when the container carries one; the
-+            // first temporal unit repeats it anyway.
-+            if (ff_cbs_read_extradata_from_codec(sh->cbs, sh->frag, avctx) < 0)
-+                av_log(avctx, AV_LOG_VERBOSE, "AV1 extradata not decomposed\n");
-+            ff_cbs_fragment_reset(sh->frag);
-+        }
++        av1_read_extradata(sh, avctx);
 +    }
 +#endif
 +    return 0;
 +}
 +
-+void ff_mediacodec_shed_flush(MediaCodecShedContext *sh)
++void ff_mediacodec_shed_flush(MediaCodecShedContext *sh, AVCodecContext *avctx)
 +{
 +#if CONFIG_AV1_MEDIACODEC_DECODER
-+    if (sh->cbs)
++    if (sh->cbs) {
++        // This drops the sequence header along with the reference state.
 +        ff_cbs_flush(sh->cbs);
++        av1_read_extradata(sh, avctx);
++    }
 +#endif
 +}
 +
@@ -590,11 +553,16 @@ index 0000000..9e6f7e6
 +            ff_cbs_fragment_reset(sh->frag);
 +    }
 +#endif
++    if (sh->codec_id == AV_CODEC_ID_HEVC)
++        ff_mediacodec_shed_hevc_follow_sps(pkt->data, pkt->size,
++                                           &sh->hevc_max_sub_layers_minus1);
 +}
 +
 +int ff_mediacodec_shed_packet(MediaCodecShedContext *sh, AVCodecContext *avctx,
 +                              AVPacket *pkt)
 +{
++    int droppable = 0;
++
 +    if (pkt->size <= 0)
 +        return 0;
 +
@@ -605,34 +573,37 @@ index 0000000..9e6f7e6
 +        return av1_shed(sh, avctx, pkt);
 +#endif
 +
++    // A key frame packet is where a new SPS arrives.
++    ff_mediacodec_shed_observe(sh, avctx, pkt);
++
 +    // A key frame is a reference by construction, and the cheapest test.
 +    if (pkt->flags & AV_PKT_FLAG_KEY)
 +        return 0;
 +
 +    switch (sh->codec_id) {
 +    case AV_CODEC_ID_H264:
-+        if (!ff_mediacodec_shed_h264_droppable(pkt->data, pkt->size))
-+            return 0;
-+        pkt->size = 0;
-+        return 1;
++        droppable = ff_mediacodec_shed_h264_droppable(pkt->data, pkt->size);
++        break;
 +    case AV_CODEC_ID_HEVC:
-+        if (!ff_mediacodec_shed_hevc_droppable(pkt->data, pkt->size,
-+                                               &sh->hevc_max_sub_layers_minus1))
-+            return 0;
-+        pkt->size = 0;
-+        return 1;
++        droppable = ff_mediacodec_shed_hevc_droppable(pkt->data, pkt->size,
++                                                      sh->hevc_max_sub_layers_minus1);
++        break;
 +    case AV_CODEC_ID_VP9:
-+        return ff_mediacodec_shed_vp9_packet(pkt);
++        droppable = ff_mediacodec_shed_vp9_droppable(pkt->data, pkt->size);
++        break;
 +    default:
-+        return 0;
++        break;
 +    }
++    if (droppable)
++        pkt->size = 0;
++    return droppable;
 +}
 diff --git a/libavcodec/mediacodec_shed.h b/libavcodec/mediacodec_shed.h
 new file mode 100644
-index 0000000..a68c5e0
+index 0000000..383fd87
 --- /dev/null
 +++ b/libavcodec/mediacodec_shed.h
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,87 @@
 +/*
 + * Android MediaCodec pre-decode frame shedding
 + *
@@ -664,17 +635,16 @@ index 0000000..a68c5e0
 +/*
 + * A hardware decoder cannot skip frames the way a software one honours
 + * AVDiscard: MediaCodec decodes everything it is handed. The only way to
-+ * spend less decoder time is to hand it less. These helpers remove, from an
-+ * access unit about to be queued, the one shown frame that no later frame
-+ * can reference -- a frame that refreshes no reference slot (AV1, VP9), a
++ * spend less decoder time is to hand it less. These helpers pick out the
++ * access units whose only frame is a shown one that no later frame can
++ * reference -- a frame that refreshes no reference slot (AV1, VP9), a
 + * nal_ref_idc == 0 picture (H.264), or a sub-layer non-reference picture of
 + * the highest temporal sub-layer (HEVC). Not decoding such a frame cannot
 + * corrupt anything that follows; that is the whole safety argument, so
 + * every helper fails open: anything it does not fully understand is kept.
 + *
-+ * A VP9 superframe's hidden frames stay in the packet when its shown frame
-+ * is shed: the packet is truncated to them, never reordered. AV1 is shed by
-+ * whole temporal units only (see av1_shed).
++ * Only whole packets are shed: a VP9 superframe or an AV1 temporal unit that
++ * also carries hidden frames goes to the codec as it is (see av1_shed).
 + */
 +
 +typedef struct MediaCodecShedContext {
@@ -687,46 +657,45 @@ index 0000000..a68c5e0
 +    struct CodedBitstreamFragment *frag;
 +    int cbs_failures;   // consecutive units the reader refused
 +
-+    // HEVC: sps_max_sub_layers_minus1 of the last SPS seen, -1 until one has.
++    // HEVC: sps_max_sub_layers_minus1 of the last SPS seen, the highest where
++    // an access unit carries several, -1 until one has been.
 +    int hevc_max_sub_layers_minus1;
 +} MediaCodecShedContext;
 +
 +int ff_mediacodec_shed_init(MediaCodecShedContext *sh, AVCodecContext *avctx);
-+void ff_mediacodec_shed_flush(MediaCodecShedContext *sh);
++void ff_mediacodec_shed_flush(MediaCodecShedContext *sh, AVCodecContext *avctx);
 +void ff_mediacodec_shed_uninit(MediaCodecShedContext *sh);
 +
 +/**
-+ * Follow the stream for the parsers that keep state (AV1). Cheap; call for
-+ * every packet that will be queued, whether or not shedding is wanted.
++ * Follow the stream for the parsers that keep state (AV1, HEVC). Cheap; call
++ * for every packet that ff_mediacodec_shed_packet is not asked about.
 + */
 +void ff_mediacodec_shed_observe(MediaCodecShedContext *sh, AVCodecContext *avctx,
 +                                const AVPacket *pkt);
 +
 +/**
-+ * Remove the shown non-reference frame from pkt when there is one. On
-+ * return pkt->size is 0 when the whole access unit was that frame, smaller
-+ * when a VP9 superframe's hidden frames were kept, unchanged when nothing
-+ * could be shed.
++ * Empty pkt (pkt->size becomes 0) when it holds nothing but one shown
++ * non-reference frame.
 + *
-+ * @return 1 when a frame was shed, 0 when the packet is untouched, < 0 on an
-+ *         allocation failure (pkt untouched).
++ * @return 1 when the frame was shed, 0 when the packet is untouched.
 + */
 +int ff_mediacodec_shed_packet(MediaCodecShedContext *sh, AVCodecContext *avctx,
 +                              AVPacket *pkt);
 +
 +// Bitstream classifiers, exported for the host regression.
 +int ff_mediacodec_shed_h264_droppable(const uint8_t *data, int size);
++void ff_mediacodec_shed_hevc_follow_sps(const uint8_t *data, int size,
++                                        int *max_sub_layers_minus1);
 +int ff_mediacodec_shed_hevc_droppable(const uint8_t *data, int size,
-+                                      int *max_sub_layers_minus1);
-+int ff_mediacodec_shed_vp9_frame_droppable(const uint8_t *data, int size);
-+int ff_mediacodec_shed_vp9_packet(AVPacket *pkt);
++                                      int max_sub_layers_minus1);
++int ff_mediacodec_shed_vp9_droppable(const uint8_t *data, int size);
 +
 +#endif /* AVCODEC_MEDIACODEC_SHED_H */
 diff --git a/libavcodec/mediacodec_wrapper.c b/libavcodec/mediacodec_wrapper.c
-index fa54396..035a8e2 100644
+index 403be32..ff89b69 100644
 --- a/libavcodec/mediacodec_wrapper.c
 +++ b/libavcodec/mediacodec_wrapper.c
-@@ -1919,6 +1919,7 @@ typedef struct FFAMediaCodecNdk {
+@@ -1932,6 +1932,7 @@ typedef struct FFAMediaCodecNdk {
      media_status_t (*signalEndOfInputStream)(AMediaCodec *);
      media_status_t (*setAsyncNotifyCallback)(AMediaCodec *,
              struct AMediaCodecOnAsyncNotifyCallback callback, void *userdata);
@@ -734,7 +703,7 @@ index fa54396..035a8e2 100644
  
      // Available since API level 33. Declared locally: the NDK typedef is
      // guarded by __ANDROID_API__, and the symbol is resolved at run time.
-@@ -2165,6 +2166,7 @@ static inline FFAMediaCodec *ndk_codec_create(int method, const char *arg) {
+@@ -2178,6 +2179,7 @@ static inline FFAMediaCodec *ndk_codec_create(int method, const char *arg) {
      GET_SYMBOL(signalEndOfInputStream)
      GET_SYMBOL(setAsyncNotifyCallback)
      GET_SYMBOL(setOnFrameRenderedCallback)
@@ -742,7 +711,7 @@ index fa54396..035a8e2 100644
  
  #undef GET_SYMBOL
  
-@@ -2612,6 +2614,28 @@ static int mediacodec_ndk_setOutputSurface(FFAMediaCodec *ctx, FFANativeWindow *
+@@ -2625,6 +2627,28 @@ static int mediacodec_ndk_setOutputSurface(FFAMediaCodec *ctx, FFANativeWindow *
      return 0;
  }
  
@@ -771,7 +740,7 @@ index fa54396..035a8e2 100644
  static const FFAMediaFormat media_format_ndk = {
      .class = &amediaformat_ndk_class,
  
-@@ -2676,6 +2700,7 @@ static const FFAMediaCodec media_codec_ndk = {
+@@ -2689,6 +2713,7 @@ static const FFAMediaCodec media_codec_ndk = {
      .setAsyncNotifyCallback = mediacodec_ndk_setAsyncNotifyCallback,
      .setOnFrameRenderedCallback = mediacodec_ndk_setOnFrameRenderedCallback,
      .setOutputSurface = mediacodec_ndk_setOutputSurface,
@@ -812,7 +781,7 @@ index 911069e..1cdf601 100644
  
  enum FFAMediaFormatColorRange {
 diff --git a/libavcodec/mediacodecdec.c b/libavcodec/mediacodecdec.c
-index c7a7c42..96a7f76 100644
+index fcaeb4f..947cf8c 100644
 --- a/libavcodec/mediacodecdec.c
 +++ b/libavcodec/mediacodecdec.c
 @@ -45,6 +45,7 @@
@@ -867,7 +836,7 @@ index c7a7c42..96a7f76 100644
  
          if ((ret = h2645_ps_to_nalu(vps->data, vps->data_size, &vps_data, &vps_data_size)) < 0 ||
              (ret = h2645_ps_to_nalu(sps->data, sps->data_size, &sps_data, &sps_data_size)) < 0 ||
-@@ -804,6 +818,15 @@ static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
+@@ -806,6 +820,15 @@ static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
      if (s->use_ndk_codec < 0)
          s->use_ndk_codec = !av_jni_get_java_vm(avctx);
  
@@ -883,7 +852,7 @@ index c7a7c42..96a7f76 100644
      format = ff_AMediaFormat_new(s->use_ndk_codec);
      if (!format) {
          av_log(avctx, AV_LOG_ERROR, "Failed to create media format\n");
-@@ -937,6 +960,9 @@ static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
+@@ -939,6 +962,9 @@ static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
      }
      if (s->operating_rate > 0)
          ff_AMediaFormat_setInt32(format, "operating-rate", s->operating_rate);
@@ -893,7 +862,7 @@ index c7a7c42..96a7f76 100644
  
      s->ctx = av_mallocz(sizeof(*s->ctx));
      if (!s->ctx) {
-@@ -1078,6 +1104,33 @@ static int mediacodec_receive_frame(AVCodecContext *avctx, AVFrame *frame)
+@@ -1080,6 +1106,25 @@ static int mediacodec_receive_frame(AVCodecContext *avctx, AVFrame *frame)
              }
          }
  #endif
@@ -904,18 +873,10 @@ index c7a7c42..96a7f76 100644
 +            // The parser follows every packet regardless so its stream
 +            // state is right when a request does arrive.
 +            if (avctx->skip_frame >= AVDISCARD_NONREF) {
-+                int64_t pts = s->buffered_pkt.pts;
-+                ret = ff_mediacodec_shed_packet(&s->shed, avctx, &s->buffered_pkt);
-+                if (ret < 0) {
-+                    av_packet_unref(&s->buffered_pkt);
-+                    return ret;
-+                }
-+                if (ret > 0) {
-+                    ff_mediacodec_dec_input_dropped(avctx, s->ctx, pts);
-+                    av_log(avctx, AV_LOG_TRACE, "Shed frame pts=%"PRId64" (%s)\n",
-+                           pts, s->buffered_pkt.size ? "references kept" : "whole unit");
-+                }
-+                if (!s->buffered_pkt.size) {
++                if (ff_mediacodec_shed_packet(&s->shed, avctx, &s->buffered_pkt)) {
++                    ff_mediacodec_dec_input_dropped(avctx, s->ctx, s->buffered_pkt.pts);
++                    av_log(avctx, AV_LOG_TRACE, "Shed frame pts=%"PRId64"\n",
++                           s->buffered_pkt.pts);
 +                    av_packet_unref(&s->buffered_pkt);
 +                    continue;
 +                }
@@ -927,16 +888,16 @@ index c7a7c42..96a7f76 100644
          if (ret == AVERROR_EOF) {
              AVPacket null_pkt = { 0 };
              ret = ff_mediacodec_dec_send(avctx, s->ctx, &null_pkt, true);
-@@ -1099,6 +1152,8 @@ static void mediacodec_decode_flush(AVCodecContext *avctx)
+@@ -1101,6 +1146,8 @@ static void mediacodec_decode_flush(AVCodecContext *avctx)
      MediaCodecH264DecContext *s = avctx->priv_data;
  
      av_packet_unref(&s->buffered_pkt);
 +    if (s->shed_inited)
-+        ff_mediacodec_shed_flush(&s->shed);
++        ff_mediacodec_shed_flush(&s->shed, avctx);
  
      ff_mediacodec_dec_flush(avctx, s->ctx);
- }
-@@ -1147,6 +1202,8 @@ static const AVOption ff_mediacodec_vdec_options[] = {
+     s->ctx->key_wait = 0;
+@@ -1139,6 +1186,8 @@ static const AVOption ff_mediacodec_vdec_options[] = {
                     OFFSET(use_ndk_codec), AV_OPT_TYPE_BOOL, {.i64 = -1}, -1, 1, VD },
      { "operating_rate", "The desired operating rate that the codec will need to operate at, zero for unspecified",
              OFFSET(operating_rate), AV_OPT_TYPE_INT, {.i64 = 0}, 0, INT_MAX, VD },
@@ -946,10 +907,10 @@ index c7a7c42..96a7f76 100644
                        OFFSET(dolby_vision), AV_OPT_TYPE_BOOL, {.i64 = 1}, 0, 1, VD },
      { "dv_p7_mode", "Dolby Vision profile 7 handling",
 diff --git a/libavcodec/mediacodecdec_common.c b/libavcodec/mediacodecdec_common.c
-index 25fc2b8..549021e 100644
+index d946d31..4527376 100644
 --- a/libavcodec/mediacodecdec_common.c
 +++ b/libavcodec/mediacodecdec_common.c
-@@ -778,6 +778,8 @@ static int mediacodec_dec_flush_codec(AVCodecContext *avctx, MediaCodecDecContex
+@@ -783,6 +783,8 @@ static int mediacodec_dec_flush_codec(AVCodecContext *avctx, MediaCodecDecContex
      atomic_fetch_add(&s->serial, 1);
      atomic_init(&s->hw_buffer_count, 0);
      s->current_input_buffer = -1;
@@ -958,7 +919,7 @@ index 25fc2b8..549021e 100644
  
      status = ff_AMediaCodec_flush(codec);
      if (status < 0) {
-@@ -1156,6 +1158,20 @@ int ff_mediacodec_dec_receive(AVCodecContext *avctx, MediaCodecDecContext *s,
+@@ -1178,6 +1180,20 @@ int ff_mediacodec_dec_receive(AVCodecContext *avctx, MediaCodecDecContext *s,
                  " flags=%" PRIu32 "\n", index, info.offset, info.size,
                  info.presentationTimeUs, info.flags);
  
@@ -979,7 +940,7 @@ index 25fc2b8..549021e 100644
          if (info.flags & ff_AMediaCodec_getBufferFlagEndOfStream(codec)) {
              s->eos = 1;
          }
-@@ -1289,3 +1303,30 @@ int ff_mediacodec_dec_is_flushing(AVCodecContext *avctx, MediaCodecDecContext *s
+@@ -1311,3 +1327,30 @@ int ff_mediacodec_dec_is_flushing(AVCodecContext *avctx, MediaCodecDecContext *s
  {
      return s->flushing;
  }
@@ -1011,7 +972,7 @@ index 25fc2b8..549021e 100644
 +    *pending = s->pending_drops;
 +}
 diff --git a/libavcodec/mediacodecdec_common.h b/libavcodec/mediacodecdec_common.h
-index fec4fe9..2b92d6f 100644
+index 549b310..b680c6f 100644
 --- a/libavcodec/mediacodecdec_common.h
 +++ b/libavcodec/mediacodecdec_common.h
 @@ -41,6 +41,10 @@
@@ -1025,7 +986,7 @@ index fec4fe9..2b92d6f 100644
  typedef struct MediaCodecDecContext {
  
      AVCodecContext *avctx;
-@@ -92,6 +96,13 @@ typedef struct MediaCodecDecContext {
+@@ -95,6 +99,13 @@ typedef struct MediaCodecDecContext {
      AVMediaCodecRendered rendered[FF_MEDIACODEC_RENDERED_RING];
      atomic_uint rendered_head;        // consumer
      atomic_uint rendered_tail;        // producer
@@ -1039,7 +1000,7 @@ index fec4fe9..2b92d6f 100644
  } MediaCodecDecContext;
  
  int ff_mediacodec_dec_init(AVCodecContext *avctx,
-@@ -118,6 +129,12 @@ int ff_mediacodec_dec_close(AVCodecContext *avctx,
+@@ -121,6 +132,12 @@ int ff_mediacodec_dec_close(AVCodecContext *avctx,
  int ff_mediacodec_dec_is_flushing(AVCodecContext *avctx,
                                    MediaCodecDecContext *s);
  

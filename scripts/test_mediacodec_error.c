@@ -33,6 +33,8 @@
 #define AVERROR_EXTERNAL (-0x6C787445)
 #define AVERROR_EOF (-0x20464F45)
 #define AV_NOPTS_VALUE INT64_MIN
+#define AV_PKT_FLAG_KEY 1
+#define KEY_WAIT_PACKETS 300
 #define AV_LOG_ERROR 16
 #define AV_LOG_WARNING 24
 #define AV_LOG_INFO 32
@@ -49,7 +51,10 @@
 typedef struct AVRational { int num, den; } AVRational;
 static const AVRational AV_TIME_BASE_Q = { 1, 1000000 };
 
+enum AVMediaType { AVMEDIA_TYPE_VIDEO, AVMEDIA_TYPE_AUDIO };
+
 typedef struct AVCodecContext {
+    enum AVMediaType codec_type;
     AVRational pkt_timebase;
     void *priv_data;
     int skip_frame;
@@ -59,6 +64,7 @@ typedef struct AVPacket {
     uint8_t *data;
     int size;
     int64_t pts;
+    int flags;
 } AVPacket;
 
 typedef struct AVFrame { int unused; } AVFrame;
@@ -153,6 +159,7 @@ typedef struct MediaCodecDecContext {
     int draining;
     int flushing;
     int eos;
+    int key_wait;
     uint64_t output_buffer_count;
     ssize_t current_input_buffer;
     int input_since_flush;
@@ -166,6 +173,7 @@ typedef struct MediaCodecDecContext {
     AVFifo *async_output;
     int async_error;
     int async_generation;
+    int64_t newest_input_pts;
     void (*wakeup)(void *opaque);
     void *wakeup_opaque;
     int wakeup_in_flight;

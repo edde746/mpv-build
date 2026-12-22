@@ -3,9 +3,9 @@
 # configure: no codecs, no formats, no asm, no programs) and read a resource
 # through them from an HTTP/1.1 server the test runs on loopback: persistent
 # range requests (patch 0080) against servers that keep connections alive,
-# close them, ignore Range, send chunked bodies, redirect, cut a reply short
-# or stall, and the unchanged wire behaviour without the new options (which
-# is also what patch 0023 relies on).
+# close them, ignore Range, send chunked bodies, redirect, cut a reply
+# short, stall, slow down or leave out the size (patches 0081, 0082 and 0083), and the
+# unchanged wire behaviour without the new options.
 # Pass an already patched FFmpeg tree for offline use, otherwise fetch the
 # pinned Android source.
 set -euo pipefail

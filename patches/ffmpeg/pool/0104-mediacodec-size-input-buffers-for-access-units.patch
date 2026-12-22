@@ -1,8 +1,8 @@
 diff --git a/libavcodec/mediacodecdec.c b/libavcodec/mediacodecdec.c
-index acd40cb..21ed553 100644
+index 9af5e60..28597d7 100644
 --- a/libavcodec/mediacodecdec.c
 +++ b/libavcodec/mediacodecdec.c
-@@ -753,6 +753,42 @@ static int dv_filter_packet(AVCodecContext *avctx, AVPacket *pkt)
+@@ -755,6 +755,42 @@ static int dv_filter_packet(AVCodecContext *avctx, AVPacket *pkt)
  // --- end mediacodec dv filter
  #endif
  
@@ -45,7 +45,7 @@ index acd40cb..21ed553 100644
  static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
  {
      int ret;
-@@ -889,8 +925,12 @@ static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
+@@ -891,8 +927,12 @@ static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
      ff_AMediaFormat_setString(format, "mime", codec_mime);
  
      if (avctx->codec_type == AVMEDIA_TYPE_VIDEO) {
@@ -58,7 +58,7 @@ index acd40cb..21ed553 100644
      } else {
          ff_AMediaFormat_setInt32(format, "channel-count", avctx->ch_layout.nb_channels);
          ff_AMediaFormat_setInt32(format, "sample-rate", avctx->sample_rate);
-@@ -1004,6 +1044,11 @@ static int mediacodec_receive_frame(AVCodecContext *avctx, AVFrame *frame)
+@@ -1006,6 +1046,11 @@ static int mediacodec_receive_frame(AVCodecContext *avctx, AVFrame *frame)
                  return ret;
              }
  
@@ -70,11 +70,46 @@ index acd40cb..21ed553 100644
              if (s->amlogic_mpeg2_api23_workaround && s->buffered_pkt.size <= 0) {
                  /* fallthrough to fetch next packet regardless of input buffer space */
              } else {
+@@ -1054,6 +1099,7 @@ static void mediacodec_decode_flush(AVCodecContext *avctx)
+     av_packet_unref(&s->buffered_pkt);
+ 
+     ff_mediacodec_dec_flush(avctx, s->ctx);
++    s->ctx->key_wait = 0;
+ }
+ 
+ static const AVCodecHWConfigInternal *const mediacodec_hw_configs[] = {
 diff --git a/libavcodec/mediacodecdec_common.c b/libavcodec/mediacodecdec_common.c
-index 79dfd2b..f0eba4c 100644
+index 79dfd2b..3c97259 100644
 --- a/libavcodec/mediacodecdec_common.c
 +++ b/libavcodec/mediacodecdec_common.c
-@@ -941,6 +941,29 @@ int ff_mediacodec_dec_send(AVCodecContext *avctx, MediaCodecDecContext *s,
+@@ -83,6 +83,11 @@
+  *
+  */
+ 
++// How many packets to wait for a key frame after dropping an oversized access
++// unit. Longer than the 250 frames x264 and x265 put between key frames by
++// default; a stream that refreshes without any goes on after it.
++#define KEY_WAIT_PACKETS 300
++
+ #define INPUT_DEQUEUE_TIMEOUT_US 8000
+ #define OUTPUT_DEQUEUE_TIMEOUT_US 8000
+ #define OUTPUT_DEQUEUE_BLOCK_TIMEOUT_US 1000000
+@@ -919,6 +924,14 @@ int ff_mediacodec_dec_send(AVCodecContext *avctx, MediaCodecDecContext *s,
+         return AVERROR_EOF;
+     }
+ 
++    if (s->key_wait && !need_draining) {
++        if (!(pkt->flags & AV_PKT_FLAG_KEY)) {
++            s->key_wait--;
++            return pkt->size;
++        }
++        s->key_wait = 0;
++    }
++
+     while (offset < pkt->size || (need_draining && !s->draining)) {
+         ssize_t index = s->current_input_buffer;
+         if (index < 0) {
+@@ -941,6 +954,31 @@ int ff_mediacodec_dec_send(AVCodecContext *avctx, MediaCodecDecContext *s,
              return AVERROR_EXTERNAL;
          }
  
@@ -83,9 +118,9 @@ index 79dfd2b..f0eba4c 100644
 +         * ENDOFFRAME); splitting a packet across buffers hands the decoder
 +         * fragments it treats as whole access units, and MediaTek-class
 +         * decoders corrupt until the next IDR on them. Like Media3 on
-+         * InsufficientCapacityException: drop the access unit and flush, so
-+         * decoding resumes at the next keyframe instead of smearing this
-+         * one. The flush reclaims the dequeued input buffer; the packet is
++         * InsufficientCapacityException: drop the access unit and flush, and
++         * drop the video packets up to the next keyframe, which refer to what
++         * is gone. The flush reclaims the dequeued input buffer; the packet is
 +         * reported consumed so the caller discards it. No error reaches the
 +         * caller: an mpv-style software fallback on decode errors would turn
 +         * one oversized IDR into an unplayable session.
@@ -98,9 +133,25 @@ index 79dfd2b..f0eba4c 100644
 +            status = ff_mediacodec_dec_flush(avctx, s);
 +            if (status < 0)
 +                return status;
++            if (avctx->codec_type == AVMEDIA_TYPE_VIDEO)
++                s->key_wait = KEY_WAIT_PACKETS;
 +            return pkt->size;
 +        }
 +
          pts = pkt->pts;
          if (pts == AV_NOPTS_VALUE) {
              av_log(avctx, AV_LOG_WARNING, "Input packet is missing PTS\n");
+diff --git a/libavcodec/mediacodecdec_common.h b/libavcodec/mediacodecdec_common.h
+index 50123ef..cddb41d 100644
+--- a/libavcodec/mediacodecdec_common.h
++++ b/libavcodec/mediacodecdec_common.h
+@@ -51,6 +51,9 @@ typedef struct MediaCodecDecContext {
+     int draining;
+     int flushing;
+     int eos;
++    // Packets still to be dropped while waiting for a key frame, after an
++    // oversized access unit was dropped and the codec flushed; 0 when not.
++    int key_wait;
+ 
+     int width;
+     int height;

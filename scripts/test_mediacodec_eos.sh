@@ -30,11 +30,13 @@ E="$root/scripts/extract.py"
 common="$source_dir/libavcodec/mediacodecdec_common.c"
 inc="$workdir/mediacodec_eos.inc"
 python3 "$E" define "$common" "$inc" \
-    --name MEDIACODEC_GENERATION_SHIFT --name INPUT_DEQUEUE_TIMEOUT_US \
-    --name OUTPUT_DEQUEUE_TIMEOUT_US --name OUTPUT_DEQUEUE_BLOCK_TIMEOUT_US
+    --name MEDIACODEC_GENERATION_SHIFT --name MEDIACODEC_GENERATIONS --name INPUT_DEQUEUE_TIMEOUT_US \
+    --name OUTPUT_DEQUEUE_TIMEOUT_US --name OUTPUT_DEQUEUE_BLOCK_TIMEOUT_US \
+    --name OUTPUT_DEQUEUE_FIRST_TIMEOUT_US
 python3 "$E" define "$source_dir/libavcodec/mediacodecdec_common.h" "$inc" --append \
     --name MEDIACODEC_ASYNC_FORMAT_CHANGED
 python3 "$E" type "$common" "$inc" --append --member MEDIACODEC_OUTPUT_TRY_AGAIN
+python3 "$E" symbol "$common" "$inc" --append --fn mediacodec_dec_pts_residue --return int64_t
 python3 "$E" symbol "$common" "$inc" --append --fn mediacodec_dec_tag_pts --return int64_t
 python3 "$E" symbol "$common" "$inc" --append --fn mediacodec_dec_pts_generation --return int
 python3 "$E" symbol "$common" "$inc" --append --fn mediacodec_dec_untag_pts --return int64_t

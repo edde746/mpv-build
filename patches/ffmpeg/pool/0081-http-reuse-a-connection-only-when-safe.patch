@@ -5,7 +5,7 @@ Subject: [PATCH] avformat/http: reuse a connection only when that is safe
 The persistent connections of patch 0080 (upstream's, unchanged on
 release/9.1) hand a connection to the next request whenever the reply in
 progress has at most the short seek size left. test_http_persistent.sh
-shows four ways in which that goes wrong, each with the options mpv
+shows three ways in which that goes wrong, each with the options mpv
 patch 0241 sets:
 
 - Chunked replies. The bytes left are counted as body bytes and read
@@ -17,22 +17,14 @@ patch 0241 sets:
   of the file. A chunked reply is now only left behind once its last
   chunk was read.
 
-- Redirects. A seek goes back to the original address, but the kept
-  connection is one to the redirect's target, so the request for the
-  first server was sent to the second one, whose answer, if it has one
-  for that path, was taken for the file. The connection is now kept
-  across a seek only when the redirect is remembered (301, 308, or
-  cacheable) and leads to the same target again. A redirect also ended
-  initial_request_size for good, because the 30x reply does not say that
-  ranges work; that is now left to the reply that follows it.
-
 - Stalls. Reading out the rest of a reply blocked for as long as the
   read timeout (60 s under mpv) when the rest never came, where a new
   connection would have answered at once: the natural thing to do
   with a stream that hangs is to seek. The rest is now read without
   blocking, and given up, for a new connection, once nothing has arrived
   for twice the longest request latency seen (at least 50 ms, at most
-  500).
+  500), or once reading it has taken twice as long as that: on a slow
+  link the rest can take seconds to arrive.
 
 - Idle connections. A request sent into a connection that a NAT or a
   server dropped without a FIN is answered by the read timeout. A
@@ -41,14 +33,17 @@ patch 0241 sets:
   again, neither by a seek nor by the request that continues a bounded
   range.
 
-Against the 0080 build the test reports wrong bytes for the first two
-(chunked rewind at byte 0; the redirect at two of the seek targets) and
-5.1 s and 10.3 s where the last two now take well under 1.5 s. None of
-this is upstream; it should go there, and this patch goes when the pin
-has it.
+A redirect also ended initial_request_size for good, because the 30x
+reply does not say that ranges work; that is now left to the reply that
+follows it.
+
+Against the 0080 build the test reports wrong bytes for the first
+(chunked rewind at byte 0) and 5.1 s and 10.3 s where the last two now
+take well under 1.5 s. None of this is upstream; it should go there, and
+this patch goes when the pin has it.
 
 diff --git a/libavformat/http.c b/libavformat/http.c
-index 029023d..6a1f7ec 100644
+index 02c6bb5..a09ec0f 100644
 --- a/libavformat/http.c
 +++ b/libavformat/http.c
 @@ -58,6 +58,9 @@
@@ -69,7 +64,7 @@ index 029023d..6a1f7ec 100644
      int max_redirects;
      uint64_t oc_filesize; /* Complete size (200 Content-Length or Content-Range total) */
      int end_of_resource; /* The end of an unknown-size resource was reached */
-@@ -1527,7 +1531,10 @@ static int http_read_header(URLContext *h)
+@@ -1530,7 +1534,10 @@ static int http_read_header(URLContext *h)
      if (s->seekable == -1 && s->is_mediagateway && s->filesize == 2000000000)
          h->is_streamed = 1; /* we can in fact _not_ seek */
  
@@ -81,7 +76,7 @@ index 029023d..6a1f7ec 100644
          s->initial_requests = 0; /* unable to use partial requests */
  
      // add any new cookies into the existing cookie string
-@@ -1743,6 +1750,7 @@ static int http_connect(URLContext *h, const char *path, const char *local_path,
+@@ -1746,6 +1753,7 @@ static int http_connect(URLContext *h, const char *path, const char *local_path,
      int64_t latency = av_gettime();
      err = http_read_header(h);
      latency = av_gettime() - latency;
@@ -89,7 +84,7 @@ index 029023d..6a1f7ec 100644
      if (err < 0)
          goto done;
  
-@@ -1843,6 +1851,8 @@ static int http_buf_read(URLContext *h, uint8_t *buf, int size)
+@@ -1846,6 +1854,8 @@ static int http_buf_read(URLContext *h, uint8_t *buf, int size)
          if (s->off == target_end && target_end < file_end)
              return AVERROR(EAGAIN); /* reached end of content range */
          len = ffurl_read(s->hd, buf, size);
@@ -98,7 +93,7 @@ index 029023d..6a1f7ec 100644
          if ((!len || len == AVERROR_EOF) &&
              (!s->willclose || s->chunksize == UINT64_MAX) && s->off < target_end) {
              av_log(h, AV_LOG_ERROR,
-@@ -1912,6 +1922,44 @@ static int http_end_of_resource(HTTPContext *s, int err)
+@@ -1915,6 +1925,48 @@ static int http_end_of_resource(HTTPContext *s, int err)
  
  static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int force_reconnect);
  
@@ -109,8 +104,9 @@ index 029023d..6a1f7ec 100644
 +
 +/* Read and drop the rest of the reply in progress, so that the connection can
 + * take the next request. Gives up, for the caller to connect anew, once the
-+ * connection has delivered nothing for about two round trips: waiting longer
-+ * for a stalled or dead peer costs more than the connection it would save. */
++ * connection has delivered nothing for about two round trips, or after about
++ * four, what connecting takes: waiting longer for a stalled, dead or slow peer
++ * costs more than the connection it would save. */
 +static int http_drain(URLContext *h, uint64_t remaining)
 +{
 +    HTTPContext *s = h->priv_data;
@@ -118,6 +114,7 @@ index 029023d..6a1f7ec 100644
 +    int stall_ms = av_clip64(2 * s->max_latency / 1000, 50, 500);
 +    int fd = ffurl_get_file_handle(s->hd);
 +    int waited = 0, ret = 0;
++    int64_t deadline = av_gettime_relative() + 2000LL * stall_ms;
 +
 +    s->hd->flags |= AVIO_FLAG_NONBLOCK;
 +    while (remaining) {
@@ -125,6 +122,8 @@ index 029023d..6a1f7ec 100644
 +        if (ret > 0) {
 +            remaining -= ret;
 +            waited = 0;
++            if (remaining && av_gettime_relative() >= deadline)
++                break;
 +        } else if (ret == AVERROR(EAGAIN) && fd >= 0 && waited < stall_ms &&
 +                   !ff_check_interrupt(&h->interrupt_callback)) {
 +            struct pollfd p = { .fd = fd, .events = POLLIN };
@@ -143,7 +142,7 @@ index 029023d..6a1f7ec 100644
  static int http_read_stream(URLContext *h, uint8_t *buf, int size)
  {
      HTTPContext *s = h->priv_data;
-@@ -1950,7 +1998,7 @@ retry:
+@@ -1953,7 +2005,7 @@ retry:
          else if (read_ret == AVERROR(EAGAIN)) {
              /* send new request for more data on existing connection */
              AVDictionary *options = NULL;
@@ -152,36 +151,15 @@ index 029023d..6a1f7ec 100644
                  ffurl_closep(&s->hd);
              s->initial_requests = 0; /* continue streaming uninterrupted from now on */
              read_ret = http_open_cnx(h, &options, 1);
-@@ -2215,7 +2263,7 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
+@@ -2211,7 +2263,6 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
      uint8_t old_buf[BUFFER_SIZE];
      int old_buf_size, ret;
      AVDictionary *options = NULL;
 -    uint8_t discard[4096];
-+    int same_server = 1;
  
      if (whence == AVSEEK_SIZE)
          return s->filesize == UINT64_MAX ? AVERROR(ENOSYS) : s->filesize;
-@@ -2247,12 +2295,17 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
- 
-     /* if the location changed (redirect), revert to the original uri */
-     if (strcmp(s->uri, s->location)) {
--        char *new_uri;
-+        char *new_uri, *target = s->location, *cached;
-         new_uri = av_strdup(s->uri);
-         if (!new_uri)
-             return AVERROR(ENOMEM);
--        av_free(s->location);
-         s->location = new_uri;
-+        /* The connection is one to the redirect's target. The request for the
-+         * original uri may only go out on it if the redirect is remembered
-+         * and leads there again. */
-+        cached = redirect_cache_get(s);
-+        same_server = cached && !strcmp(cached, target);
-+        av_free(target);
-     }
- 
-     /* we save the old context in case the seek fails */
-@@ -2262,8 +2315,13 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
+@@ -2258,8 +2309,13 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
      /* try to reuse existing connection for small seeks */
      int short_seek = ffurl_get_short_seek(h);
      uint64_t old_read_pos = old_off + old_buf_size;
@@ -192,11 +170,11 @@ index 029023d..6a1f7ec 100644
      if (s->hd && !s->willclose && s->range_end && short_seek > 0 &&
 -        old_read_pos + short_seek >= s->range_end)
 +        old_read_pos + short_seek >= s->range_end &&
-+        framed && same_server && !http_idle(s))
++        framed && !http_idle(s))
      {
          uint64_t remaining = s->range_end - old_read_pos;
          av_assert1(remaining <= short_seek);
-@@ -2271,14 +2329,9 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
+@@ -2267,14 +2323,9 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
          /* drain remaining data left on the wire from previous request */
          av_log(h, AV_LOG_DEBUG, "Soft-seeking to offset %"PRIu64" by draining "
                 "%"PRIu64" remaining byte(s)\n", s->off, remaining);

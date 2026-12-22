@@ -33,13 +33,13 @@ E="$root/scripts/extract.py"
 common="$source_dir/libavcodec/mediacodecdec_common.c"
 inc="$workdir/mediacodec_error.inc"
 python3 "$E" define "$common" "$inc" \
-    --name MEDIACODEC_GENERATION_SHIFT --name INPUT_DEQUEUE_TIMEOUT_US \
+    --name MEDIACODEC_GENERATION_SHIFT --name MEDIACODEC_GENERATIONS --name INPUT_DEQUEUE_TIMEOUT_US \
     --name OUTPUT_DEQUEUE_TIMEOUT_US --name OUTPUT_DEQUEUE_BLOCK_TIMEOUT_US \
-    --name MEDIACODEC_PARK_US
+    --name OUTPUT_DEQUEUE_FIRST_TIMEOUT_US --name MEDIACODEC_PARK_US
 python3 "$E" define "$source_dir/libavcodec/mediacodecdec_common.h" "$inc" --append \
     --name MEDIACODEC_ASYNC_FORMAT_CHANGED
 python3 "$E" type "$common" "$inc" --append --member MEDIACODEC_OUTPUT_TRY_AGAIN
-for fn in mediacodec_dec_tag_pts:int64_t mediacodec_dec_pts_generation:int \
+for fn in mediacodec_dec_pts_residue:int64_t mediacodec_dec_tag_pts:int64_t mediacodec_dec_pts_generation:int \
           mediacodec_dec_untag_pts:int64_t mediacodec_dec_wake_host:void \
           mediacodec_dec_fail:void mediacodec_dec_on_input_available:void \
           mediacodec_dec_on_output_available:void mediacodec_dec_on_format_changed:void \

@@ -11,7 +11,6 @@
 0021-dolby-vision-convert-profile7-rpu-to-p81.patch
 0020-avfilter-audio-frame-pool-exact-size.patch
 0022-pgssub-clear-palette-clut-on-epoch-flush.patch
-0023-http-chunked-end-is-not-a-premature-eof.patch
 0029-tcp-resolve-each-address-family-separately.patch
 # The HEVC decoder's Dolby Vision log noise, and its software-only tables,
 # which no hwaccel reads (d3d11va, nvdec, vaapi and vulkan included).
@@ -41,10 +40,10 @@
 # the Apple slices built without asm (Catalyst), keep the C transform.
 0042-lavu-tx-aarch64-neon-inverse-mdct.patch
 # HTTP keeps its connection across seeks instead of opening one per seek:
-# upstream's persistent range requests (on release/9.1; drop 0080 once the pin
+# upstream's persistent range requests (in n9.1; drop 0080 once the pin
 # carries them), and the cases in which a connection must not be reused
 # (0081, not upstream yet). Nothing changes on the wire until the options are
-# set, which mpv patch 0241 does for http(s). After 0023, which they build on.
+# set, which mpv patch 0241 does for http(s).
 0080-http-persistent-range-requests.patch
 0081-http-reuse-a-connection-only-when-safe.patch
 # 0080's Content-Range parser took whatever followed the '-' for the last
@@ -53,6 +52,11 @@
 # Content-Length or last chunk there, and an empty one is refused. Not
 # upstream yet.
 0082-http-content-range-without-a-last-byte.patch
+# A body of unknown length ends in EOF where its last chunk or its connection
+# ends, instead of an error or a reconnect that reads it again from the start:
+# a chunked HLS playlist never got past itself (edde746/plezy#2406). Upstream
+# 19aaa5e6f0, on release/9.1 but not in n9.1; drop it once the pin carries it.
+0083-http-unknown-length-clean-eof-is-eof.patch
 # ff_configure_buffers_for_index(), which sizes the AVIO buffer of a MOV/MP4
 # not opened from a file, pipe or cache URL, compares the indexes of each
 # pair of streams and rescales the timestamps on every comparison. That takes

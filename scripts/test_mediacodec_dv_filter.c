@@ -13,6 +13,8 @@
 #include <string.h>
 
 #define CONFIG_LIBDOVI 1
+#define AV_DOVI_MAX_PIECES 8
+#define AV_DOVI_MAPPING_POLYNOMIAL 0
 #define AV_INPUT_BUFFER_PADDING_SIZE 64
 #define AVERROR(e) (-(e))
 #define AVERROR_INVALIDDATA (-0x41444E49)
@@ -62,6 +64,11 @@ static void *av_memdup(const void *p, size_t size)
     if (copy)
         memcpy(copy, p, size);
     return copy;
+}
+
+static void *av_mallocz(size_t size)
+{
+    return calloc(1, size);
 }
 
 static void av_free(void *ptr)
@@ -131,19 +138,53 @@ static void av_fast_malloc(void *ptr, unsigned int *size, size_t min_size)
     scratch_allocs++;
 }
 
-// libdovi: a conversion succeeds unless the RPU payload starts with the
+// FFmpeg's bit reader: zeros past the end, where the count left goes negative.
+typedef struct GetBitContext {
+    const uint8_t *data;
+    int64_t pos, bits;
+} GetBitContext;
+
+static int init_get_bits8(GetBitContext *gb, const uint8_t *data, int size)
+{
+    *gb = (GetBitContext){data, 0, size * 8LL};
+    return 0;
+}
+
+static unsigned get_bits1(GetBitContext *gb)
+{
+    int64_t pos = gb->pos++;
+    return pos < gb->bits ? gb->data[pos / 8] >> (7 - pos % 8) & 1 : 0;
+}
+
+static uint64_t get_bits64(GetBitContext *gb, int n)
+{
+    uint64_t v = 0;
+    while (n--)
+        v = v << 1 | get_bits1(gb);
+    return v;
+}
+
+#define get_bits(gb, n) ((unsigned)get_bits64(gb, n))
+#define get_bits_left(gb) ((gb)->bits - (gb)->pos)
+#define skip_bits_long(gb, n) ((void)((gb)->pos += (n)))
+#define skip_bits skip_bits_long
+#define skip_bits1(gb) skip_bits_long(gb, 1)
+#define align_get_bits(gb) ((void)((gb)->pos = ((gb)->pos + 7) & ~7LL))
+
+// libdovi: a conversion succeeds unless the RPU's CRC32 ends with the
 // poison byte, and writes a recognizable replacement NAL. Every parse is
 // counted, so a test can prove an RPU never reached libdovi.
 typedef struct DoviRpuOpaque { int poisoned; } DoviRpuOpaque;
 typedef struct DoviData { const uint8_t *data; size_t len; } DoviData;
 static const uint8_t converted_rpu[] = { 0x7C, 0x01, 0xC0, 0x4E, 0x56 };
 #define RPU_POISON 0xEE
+static DoviData converted = { converted_rpu, sizeof(converted_rpu) };
 static int dovi_parses;
 
 static DoviRpuOpaque *dovi_parse_unspec62_nalu(const uint8_t *buf, size_t len)
 {
     DoviRpuOpaque *rpu = calloc(1, sizeof(*rpu));
-    rpu->poisoned = len >= 3 && buf[2] == RPU_POISON;
+    rpu->poisoned = len >= 2 && buf[len - 2] == RPU_POISON;
     dovi_parses++;
     return rpu;
 }
@@ -161,8 +202,7 @@ static int dovi_convert_rpu_with_mode(DoviRpuOpaque *rpu, uint8_t mode)
 static const DoviData *dovi_write_unspec62_nalu(const DoviRpuOpaque *rpu)
 {
     DoviData *out = calloc(1, sizeof(*out));
-    out->data = converted_rpu;
-    out->len = sizeof(converted_rpu);
+    *out = converted;
     return out;
 }
 
@@ -219,6 +259,137 @@ static void slice(struct au *au, int type, size_t n)
     for (size_t i = 0; i < n; i++)
         body[i] = 0x10 + (uint8_t)(i * 7 % 200); // never a start code or EPB
     nal(au, 1, type, body, n);
+}
+
+// The profile 7 RPU payloads the converter is given, one shape per flaw that
+// makes libdovi abort.
+struct rpu_shape {
+    int mapping_idc, second_mapping_idc; // of the first curve's two pieces
+    int linear_interp;
+    unsigned num_pivots_minus2;          // of the second curve
+    unsigned num_ext_blocks;             // CM v2.9
+    int l8_length;                       // CM v4.0: an L8 block, 0 for none
+    bool truncated;                      // the mapping runs into the end
+    uint8_t crc_tail;
+};
+#define GOOD_RPU .num_ext_blocks = 1, .l8_length = 10
+
+struct bits {
+    uint8_t data[4096];
+    size_t n;
+};
+
+static void bits_put(struct bits *b, int n, uint64_t v)
+{
+    while (n--) {
+        b->data[b->n / 8] |= (v >> n & 1) << (7 - b->n % 8);
+        b->n++;
+    }
+}
+
+static void bits_ue(struct bits *b, uint64_t v)
+{
+    int n = 0;
+    while ((v + 1) >> (n + 1))
+        n++;
+    bits_put(b, n, 0);
+    bits_put(b, n + 1, v + 1);
+}
+
+static void bits_coefs(struct bits *b, int n)
+{
+    while (n--) {
+        bits_ue(b, 3);
+        bits_put(b, 23, 0x123456);
+    }
+}
+
+static void bits_piece(struct bits *b, int mapping_idc, int linear_interp)
+{
+    bits_ue(b, mapping_idc);
+    if (mapping_idc == 1) {
+        bits_put(b, 2, 2);    // mmr_order_minus1
+        bits_coefs(b, 1 + 3 * 7);
+    } else {
+        bits_ue(b, !linear_interp);
+        if (linear_interp)
+            bits_put(b, 1, 1);
+        bits_coefs(b, 3);
+    }
+}
+
+// Append the payload of an RPU NAL, escaped; returns its size.
+static size_t put_rpu(struct au *au, int sc4, struct rpu_shape s)
+{
+    struct bits b = {0};
+    bits_put(&b, 8, 25);
+    bits_put(&b, 6, 2);       // rpu_type
+    bits_put(&b, 11, 18);     // rpu_format
+    bits_put(&b, 8, 0x10);    // profile 1, level 0
+    bits_put(&b, 4, 0x8);     // VDR sequence info, fixed point coefficients
+    bits_ue(&b, 23);          // coefficient_log2_denom
+    bits_put(&b, 3, 2);
+    bits_ue(&b, 2);           // the bit depths, minus 8
+    bits_ue(&b, 2);
+    bits_ue(&b, 4);
+    bits_put(&b, 8, 0x0A);    // EL resampled, residual, DM data, new mapping
+    for (int i = 0; i < 3; i++)
+        bits_ue(&b, 0);
+    for (int c = 0; c < 3; c++) {
+        unsigned pivots = c == 1 ? s.num_pivots_minus2 : c == 0;
+        bits_ue(&b, pivots);
+        for (unsigned i = 0; i < FFMIN(pivots, 16) + 2; i++)
+            bits_put(&b, 10, 0); // a run of zeros, for the escaping
+    }
+    bits_put(&b, 23, 1023);   // NLQ method and pivots
+    bits_ue(&b, 0);
+    bits_ue(&b, 0);
+    if (!s.truncated) {
+        bits_piece(&b, s.mapping_idc, s.linear_interp);
+        bits_piece(&b, s.second_mapping_idc, 0);
+        for (unsigned i = 0; i < FFMIN(s.num_pivots_minus2, 16) + 1; i++)
+            bits_piece(&b, 1, 0);
+        bits_piece(&b, 1, 0);
+        for (int c = 0; c < 3; c++) {
+            bits_put(&b, 10, 0);
+            bits_coefs(&b, 3);
+        }
+        for (int i = 0; i < 3; i++)
+            bits_ue(&b, 0);
+        for (int i = 0; i < 509; i++)
+            bits_put(&b, 1, i % 3 == 0);
+        bits_ue(&b, s.num_ext_blocks);
+        b.n = (b.n + 7) & ~(size_t)7;
+        bits_ue(&b, 5);
+        bits_put(&b, 8, 1);   // L1
+        bits_put(&b, 40, 0x0010008000);
+        if (s.l8_length) {
+            bits_ue(&b, 1);
+            b.n = (b.n + 7) & ~(size_t)7;
+            bits_ue(&b, s.l8_length);
+            bits_put(&b, 8, 8);
+            for (int i = 0; i < s.l8_length; i++)
+                bits_put(&b, 8, 0x80);
+        }
+        b.n = (b.n + 7) & ~(size_t)7;
+    } else {
+        b.n = 27 * 8;
+    }
+    bits_put(&b, 32, 0x12345600 | s.crc_tail);
+    bits_put(&b, 8, 0x80);
+
+    uint8_t payload[6144];
+    size_t n = 0;
+    for (size_t i = 0, zeros = 0; i < b.n / 8; i++) {
+        if (zeros >= 2 && b.data[i] <= 3) {
+            payload[n++] = 3;
+            zeros = 0;
+        }
+        payload[n++] = b.data[i];
+        zeros = b.data[i] ? 0 : zeros + 1;
+    }
+    nal(au, sc4, RPU, payload, n);
+    return n;
 }
 
 #define PIC_TIMING 0x01, 0x03, 0x12, 0x34, 0x56
@@ -472,7 +643,7 @@ static void test_convert_rewrites_rpu(void)
     slice(&au, IDR, 200);
     slice(&expected, IDR, 200);
     NAL(&au, 0, EL, 0x09, 0x08);
-    NAL(&au, 0, RPU, 0x01, 0x02, 0x03);
+    put_rpu(&au, 0, (struct rpu_shape){GOOD_RPU});
     PUT(&expected, 0, 0, 0, 1);
     put(&expected, converted_rpu, sizeof(converted_rpu));
 
@@ -488,7 +659,7 @@ static void test_convert_rewrites_rpu(void)
     struct au bad = {0}, dropped = {0};
     slice(&bad, IDR, 200);
     slice(&dropped, IDR, 200);
-    NAL(&bad, 1, RPU, RPU_POISON, 0x02, 0x03);
+    put_rpu(&bad, 1, (struct rpu_shape){GOOD_RPU, .crc_tail = RPU_POISON});
     NAL(&bad, 1, SUFFIX_SEI, HASH, 0x80);
     NAL(&dropped, 1, SUFFIX_SEI, HASH, 0x80);
     for (int i = 0; i < 2; i++) {
@@ -542,59 +713,83 @@ static void test_output_buffer_is_reused(void)
           "held output buffer is never written again");
     av_buffer_unref(&held);
 
-    // Growth past the reserved size (a converted RPU larger than the input's)
+    // Growth past the reserved size (converted RPUs larger than the input's)
     // keeps the padding invariant.
+    static uint8_t large_rpu[4096];
+    memset(large_rpu, 0x55, sizeof(large_rpu));
     struct au tiny = {0}, grown = {0};
-    NAL(&tiny, 0, RPU, 0x01);
+    put_rpu(&tiny, 0, (struct rpu_shape){GOOD_RPU});
     PUT(&grown, 0, 0, 0, 1);
-    put(&grown, converted_rpu, sizeof(converted_rpu));
+    put(&grown, large_rpu, sizeof(large_rpu));
     reset(DV_FILTER_CONVERT);
     load(&tiny);
+    converted = (DoviData){large_rpu, sizeof(large_rpu)};
     filter("growth");
+    converted = (DoviData){converted_rpu, sizeof(converted_rpu)};
     expect_bytes(&grown, "output larger than the input keeps its padding");
 }
 
-// libdovi 3.3.2 (the apple group's prebuilt) panics, aborting the process,
-// on an RPU whose payload -- emulation prevention bytes cleared, trailing
-// zero bytes trimmed -- is shorter than the prefix, CRC32 and final byte it
-// indexes. The converter refuses those before libdovi sees them, at libdovi
-// 3.4.0's bound of 7 bytes, and leaves every other rejection to libdovi.
-static void test_short_rpu_never_reaches_libdovi(void)
+static void expect_reaches_libdovi(const uint8_t *nal, size_t n, bool expected,
+                                   const char *name)
+{
+    uint8_t *out = NULL;
+    size_t out_size = 0;
+    reset(DV_FILTER_CONVERT);
+    int parses = dovi_parses;
+    int ret = ff_dovi_convert_p7_rpu_to_p81(nal, n, &out, &out_size, &avctx);
+    check(dovi_parses == parses + expected, name);
+    if (expected)
+        check(ret >= 0 && out && out_size && !warnings, name);
+    else
+        check(ret == AVERROR_INVALIDDATA && !out && !out_size && warnings == 1, name);
+    av_free(out);
+}
+
+// libdovi panics, aborting the process, on RPUs it does not know the shape
+// of. The converter refuses those before libdovi sees them, with one warning,
+// and takes everything else to libdovi.
+static void test_only_checked_rpus_reach_libdovi(void)
 {
     static const struct {
         const char *name;
-        uint8_t bytes[32];
-        size_t n;
+        struct rpu_shape rpu;
         bool reaches_libdovi;
     } cases[] = {
-        {"prefix then zero padding", {0x7C, 0x01, 0x19, 0x08, 0x09}, 30, false},
-        {"tail that is an emulation prevention byte",
-         {0x7C, 0x01, 0x19, 0x08, 0x09, 0xAA, 0x00, 0x00, 0x03}, 30, false},
-        {"six bytes survive",
-         {0x7C, 0x01, 0x19, 0x08, 0x09, 0xAA, 0xBB, 0xCC}, 30, false},
-        {"seven bytes survive",
-         {0x7C, 0x01, 0x19, 0x08, 0x09, 0xAA, 0xBB, 0xCC, 0xDD}, 30, true},
-        {"shorter than libdovi's own minimum",
-         {0x7C, 0x01, 0x19, 0x08, 0x09}, 24, true},
-        {"start bytes libdovi does not know",
-         {0x7C, 0x01, 0x19, 0x08, 0x0A}, 30, true},
+        {"polynomial curves", {GOOD_RPU}, true},
+        {"MMR curves", {GOOD_RPU, .mapping_idc = 1, .second_mapping_idc = 1}, true},
+        {"most pivots", {GOOD_RPU, .num_pivots_minus2 = 7}, true},
+        {"no CM v4.0 metadata", {.num_ext_blocks = 1}, true},
+        {"longest L8 block", {.num_ext_blocks = 1, .l8_length = 25}, true},
+        {"unknown mapping method", {GOOD_RPU, .mapping_idc = 2, .second_mapping_idc = 2}, false},
+        {"two mapping methods in a curve", {GOOD_RPU, .second_mapping_idc = 1}, false},
+        {"linear interpolation", {GOOD_RPU, .linear_interp = 1}, false},
+        {"too many pivots", {GOOD_RPU, .num_pivots_minus2 = 8}, false},
+        {"a pivot count nobody can allocate", {GOOD_RPU, .num_pivots_minus2 = 0xFFFFFFF0}, false},
+        {"a block count nobody can allocate", {.num_ext_blocks = 0xFFFFFFF0}, false},
+        {"L8 block of a length no version has", {.num_ext_blocks = 1, .l8_length = 11}, false},
+        {"mapping cut short", {GOOD_RPU, .truncated = true}, false},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        uint8_t *out = NULL;
-        size_t out_size = 0;
-        reset(DV_FILTER_CONVERT);
-        int parses = dovi_parses;
-        int ret = ff_dovi_convert_p7_rpu_to_p81(cases[i].bytes, cases[i].n,
-                                                &out, &out_size, &avctx);
-        if (cases[i].reaches_libdovi) {
-            check(dovi_parses == parses + 1, cases[i].name);
-        } else {
-            check(dovi_parses == parses, cases[i].name);
-            check(ret == AVERROR_INVALIDDATA && !out && !out_size && warnings == 1,
-                  cases[i].name);
-        }
-        av_free(out);
+        struct au au = {0};
+        put_rpu(&au, 0, cases[i].rpu);
+        expect_reaches_libdovi(au.data + 3, au.size - 3, cases[i].reaches_libdovi,
+                               cases[i].name);
+        // Trailing zero bytes are not part of the RPU.
+        PUT(&au, 0, 0, 0, 0);
+        expect_reaches_libdovi(au.data + 3, au.size - 3, cases[i].reaches_libdovi,
+                               cases[i].name);
     }
+
+    // Too little left of the payload once it is unescaped and trimmed, and
+    // what is no RPU NAL.
+    static const uint8_t zeros[30] = {0x7C, 0x01, 0x19, 0x08, 0x09};
+    static const uint8_t escaped[30] = {0x7C, 0x01, 0x19, 0x08, 0x09, 0xAA, 0x00, 0x00, 0x03};
+    static const uint8_t other[30] = {0x7C, 0x01, 0x19, 0x08, 0x0A};
+    expect_reaches_libdovi(zeros, sizeof(zeros), false, "prefix then zero padding");
+    expect_reaches_libdovi(escaped, sizeof(escaped), false,
+                           "tail that is an emulation prevention byte");
+    expect_reaches_libdovi(zeros, 5, false, "shorter than any RPU");
+    expect_reaches_libdovi(other, sizeof(other), false, "no RPU prefix");
 }
 
 int main(void)
@@ -608,7 +803,7 @@ int main(void)
     test_convert_rewrites_rpu();
     test_emptied_access_unit();
     test_output_buffer_is_reused();
-    test_short_rpu_never_reaches_libdovi();
+    test_only_checked_rpus_reach_libdovi();
     reset(DV_FILTER_NONE);
     check(live_buffers == 0, "no buffer leaks");
     puts("PASS: MediaCodec Dolby Vision filter leaves unchanged access units "

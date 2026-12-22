@@ -20,6 +20,7 @@
 #define AVERROR_EXTERNAL (-0x6C787445)
 #define AVERROR_EOF (-0x20464F45)
 #define AV_NOPTS_VALUE INT64_MIN
+#define AV_PKT_FLAG_KEY 1
 #define AV_LOG_ERROR 16
 #define AV_LOG_WARNING 24
 #define AV_LOG_DEBUG 48
@@ -28,6 +29,7 @@
 #define FFMIN(a, b) ((a) > (b) ? (b) : (a))
 #define FFALIGN(x, a) (((x) + (a) - 1) & ~((a) - 1))
 #define INPUT_DEQUEUE_TIMEOUT_US 8000
+#define KEY_WAIT_PACKETS 300
 // Mirrors the production constant; the harness slices the tagging function
 // itself, not the macro it reads.
 #define MEDIACODEC_GENERATION_SHIFT 44
@@ -37,10 +39,13 @@ enum AVCodecID {
     AV_CODEC_ID_VP8, AV_CODEC_ID_VP9, AV_CODEC_ID_AV1, AV_CODEC_ID_MPEG2VIDEO,
 };
 
+enum AVMediaType { AVMEDIA_TYPE_VIDEO, AVMEDIA_TYPE_AUDIO };
+
 typedef struct AVRational { int num, den; } AVRational;
 static const AVRational AV_TIME_BASE_Q = { 1, 1000000 };
 
 typedef struct AVCodecContext {
+    enum AVMediaType codec_type;
     enum AVCodecID codec_id;
     int width, height;
     AVRational pkt_timebase;
@@ -50,6 +55,7 @@ typedef struct AVPacket {
     uint8_t *data;
     int size;
     int64_t pts;
+    int flags;
 } AVPacket;
 
 typedef struct FFAMediaCodec FFAMediaCodec;
@@ -65,6 +71,7 @@ typedef struct MediaCodecDecContext {
     int draining;
     int flushing;
     int eos;
+    int key_wait;
     ssize_t current_input_buffer;
     int input_since_flush;
     uint64_t progress; // the polled dequeues count it (ff_mediacodec_dec_busy)
@@ -73,6 +80,7 @@ typedef struct MediaCodecDecContext {
     // answers, are extracted production code, so the state exists.
     int async_mode;
     int async_generation;
+    int64_t newest_input_pts;
     int async_error;
     AVMutex async_lock;
     AVFifo *async_input;
@@ -291,11 +299,46 @@ static void test_oversized_access_unit_is_dropped_whole(void)
     check(errors == 1, "the drop is logged as an error");
     check(ctx.current_input_buffer == -1, "the flush reclaimed the input buffer");
 
-    // The packet after it decodes normally.
+    // The packets that refer to it are dropped too, up to the next key frame.
     pkt = packet(1 << 19, 270000);
     ret = ff_mediacodec_dec_send(&avctx, &ctx, &pkt, false);
+    check(ret == pkt.size && codec.queued == 0,
+          "a packet before the next key frame is consumed, not queued");
+    pkt.flags = AV_PKT_FLAG_KEY;
+    ret = ff_mediacodec_dec_send(&avctx, &ctx, &pkt, false);
     check(ret == pkt.size && codec.queued == 1 && codec.flushed == 1,
-          "the following packet is queued whole");
+          "the next key frame is queued whole");
+    pkt.flags = 0;
+    ret = ff_mediacodec_dec_send(&avctx, &ctx, &pkt, false);
+    check(ret == pkt.size && codec.queued == 2, "decoding goes on after the key frame");
+
+    // End of stream does not wait for a key frame.
+    reset(1 << 20);
+    pkt = packet(3 << 20, 180000);
+    ff_mediacodec_dec_send(&avctx, &ctx, &pkt, false);
+    pkt = (AVPacket){ .pts = AV_NOPTS_VALUE };
+    ret = ff_mediacodec_dec_send(&avctx, &ctx, &pkt, true);
+    check(ret == 0 && codec.queued_flags == EOS_FLAG,
+          "end of stream is queued while waiting for a key frame");
+
+    // A stream that marks no key frames (intra refresh) is not lost for good.
+    reset(1 << 20);
+    pkt = packet(3 << 20, 180000);
+    ff_mediacodec_dec_send(&avctx, &ctx, &pkt, false);
+    pkt = packet(1 << 10, 270000);
+    for (int i = 0; i <= KEY_WAIT_PACKETS; i++)
+        ff_mediacodec_dec_send(&avctx, &ctx, &pkt, false);
+    check(codec.queued == 1, "the wait for a key frame ends without one");
+
+    // Audio has no key frames to wait for.
+    reset(1 << 20);
+    avctx.codec_type = AVMEDIA_TYPE_AUDIO;
+    pkt = packet(3 << 20, 180000);
+    ff_mediacodec_dec_send(&avctx, &ctx, &pkt, false);
+    pkt = packet(1 << 10, 270000);
+    ff_mediacodec_dec_send(&avctx, &ctx, &pkt, false);
+    check(codec.queued == 1, "audio goes on with the next packet");
+    avctx.codec_type = AVMEDIA_TYPE_VIDEO;
 
     // Exactly filling the buffer is not oversized.
     reset(1 << 20);

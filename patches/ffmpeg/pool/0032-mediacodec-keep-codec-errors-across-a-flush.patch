@@ -13,11 +13,15 @@ Keep the codec's first error, in both modes, as the answer of every later
 dequeue: no flush clears it, and a failed flush or restart sets it and, in
 asynchronous mode, wakes the host.
 
+The output format outlives a flush too, and MediaCodec does not report it
+again: keep a format change still queued when the asynchronous codec is
+flushed, or the frames after a seek would carry the old size and colours.
+
 diff --git a/libavcodec/mediacodecdec_common.c b/libavcodec/mediacodecdec_common.c
-index 10613ac..c2dd604 100644
+index 0cfb7d7..3b0da51 100644
 --- a/libavcodec/mediacodecdec_common.c
 +++ b/libavcodec/mediacodecdec_common.c
-@@ -901,6 +901,19 @@ static void mediacodec_dec_wake_host(MediaCodecDecContext *s)
+@@ -928,6 +928,19 @@ static void mediacodec_dec_wake_host(MediaCodecDecContext *s)
          ff_cond_broadcast(&s->async_cond);
  }
  
@@ -37,7 +41,7 @@ index 10613ac..c2dd604 100644
  static void mediacodec_dec_on_input_available(FFAMediaCodec *codec, void *userdata,
                                                int32_t index)
  {
-@@ -954,10 +967,7 @@ static void mediacodec_dec_on_error(FFAMediaCodec *codec, void *userdata,
+@@ -981,10 +994,7 @@ static void mediacodec_dec_on_error(FFAMediaCodec *codec, void *userdata,
  
      av_log(codec, AV_LOG_ERROR, "Codec error %s (%s)\n", av_err2str(error), detail);
      ff_mutex_lock(&s->async_lock);
@@ -49,7 +53,7 @@ index 10613ac..c2dd604 100644
      ff_mutex_unlock(&s->async_lock);
  }
  
-@@ -1108,7 +1118,12 @@ ssize_t ff_mediacodec_dec_dequeue_input(MediaCodecDecContext *s, int64_t timeout
+@@ -1136,7 +1146,12 @@ ssize_t ff_mediacodec_dec_dequeue_input(MediaCodecDecContext *s, int64_t timeout
      int ret;
  
      if (!s->async_mode) {
@@ -63,7 +67,7 @@ index 10613ac..c2dd604 100644
          if (ff_AMediaCodec_infoTryAgainLater(s->codec, idx))
              return AVERROR(EAGAIN);
          if (idx < 0)
-@@ -1151,7 +1166,10 @@ static int mediacodec_dec_dequeue_output(MediaCodecDecContext *s, ssize_t *index
+@@ -1179,7 +1194,10 @@ static int mediacodec_dec_dequeue_output(MediaCodecDecContext *s, ssize_t *index
  
      if (!s->async_mode) {
          FFAMediaCodec *codec = s->codec;
@@ -75,7 +79,7 @@ index 10613ac..c2dd604 100644
          if (ff_AMediaCodec_infoTryAgainLater(codec, idx))
              return MEDIACODEC_OUTPUT_TRY_AGAIN;
          s->progress++;
-@@ -1229,25 +1247,31 @@ static int mediacodec_dec_flush_codec(AVCodecContext *avctx, MediaCodecDecContex
+@@ -1259,25 +1277,41 @@ static int mediacodec_dec_flush_codec(AVCodecContext *avctx, MediaCodecDecContex
      status = ff_AMediaCodec_flush(codec);
      if (status < 0) {
          av_log(avctx, AV_LOG_ERROR, "Failed to flush codec\n");
@@ -85,12 +89,25 @@ index 10613ac..c2dd604 100644
 -    if (s->async_mode) {
 +    } else if (s->async_mode) {
          // Every index delivered so far is void; the codec re-offers its
-         // input slots once restarted, which asynchronous mode requires.
+-        // input slots once restarted, which asynchronous mode requires.
++        // input slots once restarted, which asynchronous mode requires. Its
++        // output format stands, though, and is not reported again: a change
++        // not taken in yet stays queued.
++        MediaCodecAsyncOutput output;
++        int format_changed = 0;
++
          ff_mutex_lock(&s->async_lock);
          av_fifo_reset2(s->async_input);
-         av_fifo_reset2(s->async_output);
+-        av_fifo_reset2(s->async_output);
 -        s->async_error = 0;
-         s->async_generation++;
+-        s->async_generation++;
++        while (av_fifo_read(s->async_output, &output, 1) >= 0)
++            format_changed |= output.index == MEDIACODEC_ASYNC_FORMAT_CHANGED;
++        if (format_changed) {
++            output = (MediaCodecAsyncOutput){ .index = MEDIACODEC_ASYNC_FORMAT_CHANGED };
++            av_fifo_write(s->async_output, &output, 1);
++        }
++        s->async_generation = s->async_generation % MEDIACODEC_GENERATIONS + 1;
          ff_mutex_unlock(&s->async_lock);
          status = ff_AMediaCodec_start(codec);
 -        if (status < 0) {
@@ -116,10 +133,10 @@ index 10613ac..c2dd604 100644
  }
  
 diff --git a/libavcodec/mediacodecdec_common.h b/libavcodec/mediacodecdec_common.h
-index 26d0de2..e9b1418 100644
+index 205d3aa..f92b33a 100644
 --- a/libavcodec/mediacodecdec_common.h
 +++ b/libavcodec/mediacodecdec_common.h
-@@ -106,7 +106,10 @@ typedef struct MediaCodecDecContext {
+@@ -109,7 +109,10 @@ typedef struct MediaCodecDecContext {
      AVCond async_cond;
      AVFifo *async_input;   // int32_t input buffer indices
      AVFifo *async_output;  // MediaCodecAsyncOutput

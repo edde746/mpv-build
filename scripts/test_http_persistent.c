@@ -21,7 +21,7 @@
 //   - a server that ignores Range, answers 200, closes after every reply
 //     (announced or not), sends chunked bodies, redirects, cuts a reply short,
 //     stalls, caps the size of a range or does not know the total size is read
-//     correctly, and a reply whose Content-Range ends before it starts is an
+//     correctly, a body of no stated size ends in EOF, and a reply whose Content-Range ends before it starts is an
 //     error instead of an endless loop;
 //   - a Content-Range without a usable last byte ("bytes N-/SIZE",
 //     "bytes N-*/SIZE", or one of UINT64_MAX) is read by its Content-Length,
@@ -29,9 +29,9 @@
 //     one that has it, and an empty one is an error instead of an endless
 //     loop;
 //   - a connection is not given another request (0081) while a chunked reply
-//     is unfinished on it, when it belongs to the target of a redirect that
-//     is not remembered, after it sat idle for 4 seconds, or when the rest of
-//     its reply stops arriving: the seek then connects anew at once instead
+//     is unfinished on it, when it belongs to another server, after it sat
+//     idle for 4 seconds, or when the rest of its reply stops arriving or
+//     arrives slowly: the seek then connects anew at once instead
 //     of reading chunk framing as a reply, asking the wrong server, or
 //     waiting for the timeout.
 #define _GNU_SOURCE // memmem
@@ -58,6 +58,7 @@
 
 #define SIZE (64ull * 1024 * 1024 + 4321)
 #define MiB (1024 * 1024)
+#define UNSIZED 100000
 
 static int failures;
 
@@ -86,14 +87,14 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int port, port_b, nb_conns, nb_reqs, nb_close_headers, nb_open_ended;
 static int nb_misdirected, nb_into_idle;
 static char req_log[MAX_LOG][96];
-static int once_drop, once_stall, once_half;
+static int once_drop, once_stall, once_half, once_trickle;
 
 static void reset_counters(void)
 {
     pthread_mutex_lock(&lock);
     nb_conns = nb_reqs = nb_close_headers = nb_open_ended = 0;
     nb_misdirected = nb_into_idle = 0;
-    once_drop = once_stall = once_half = 0;
+    once_drop = once_stall = once_half = once_trickle = 0;
     pthread_mutex_unlock(&lock);
 }
 
@@ -205,13 +206,15 @@ static void *serve(void *arg)
         nb_reqs++;
         nb_close_headers += wants_close;
         nb_open_ended += open_ended;
-        int drop = 0, stall = 0, half = 0;
+        int drop = 0, stall = 0, half = 0, trickle = 0;
         if (!strcmp(path, "/drop") && !once_drop)
             drop = once_drop = 1;
         if (!strcmp(path, "/stall") && !once_stall)
             stall = once_stall = 1;
         if (!strcmp(path, "/halfstall") && !once_half)
             half = once_half = 1;
+        if (!strcmp(path, "/trickle") && !once_trickle)
+            trickle = once_trickle = 1;
         // A connection left idle is gone without a word, as behind a NAT that
         // forgot it: nothing sent into it is ever answered.
         int into_idle = !strcmp(path, "/idle") && now_ms() - last_reply > 2000;
@@ -237,6 +240,16 @@ static void *serve(void *arg)
         if (!strcmp(path, "/redirect302") || !strcmp(path, "/redirect301")) {
             if (send_str(fd, "HTTP/1.1 %s\r\nLocation: /plain\r\nContent-Length: 0\r\n\r\n",
                          path[11] == '2' ? "302 Found" : "301 Moved Permanently") < 0)
+                goto done;
+            continue;
+        }
+        // A body of no stated size, delimited by its last chunk or by the end
+        // of the connection.
+        if (!strcmp(path, "/unsized") || !strcmp(path, "/unsizedclose")) {
+            chunked = !strcmp(path, "/unsized");
+            if (send_str(fd, "HTTP/1.1 200 OK\r\n%s\r\n",
+                         chunked ? "Transfer-Encoding: chunked\r\n" : "Connection: close\r\n") < 0 ||
+                send_body(fd, 0, UNSIZED, chunked, -1, 0, 0) < 0 || !chunked)
                 goto done;
             continue;
         }
@@ -309,7 +322,16 @@ static void *serve(void *arg)
         n += snprintf(hdr + n, sizeof(hdr) - n, "\r\n");
         if (send_all(fd, hdr, n) < 0)
             goto done;
-        if (strcmp(method, "HEAD")) {
+        // /trickle: the first reply slows down to 100 KB/s but never stops.
+        if (trickle) {
+            if (send_body(fd, start, 900000, 0, -1, 0, 0) < 0)
+                goto done;
+            for (uint64_t at = 900000; at < len; at += 2000) {
+                usleep(20000);
+                if (send_body(fd, start + at, len - at < 2000 ? len - at : 2000, 0, -1, 0, 0) < 0)
+                    goto done;
+            }
+        } else if (strcmp(method, "HEAD")) {
             // /halfstall: the first 300000 bytes arrive, the rest never does.
             int64_t sent = send_body(fd, start, len, chunked,
                                      half ? 300000 : drop || stall ? 200000 : -1,
@@ -567,9 +589,10 @@ int main(void)
     }
 
     // Redirects: a temporary one is asked again by every request, a permanent
-    // one is remembered. Either way the data is the target's.
+    // one is remembered. Either way the data is the target's. On one server,
+    // a seek that keeps the connection asks both addresses over it.
     run_walk("redirect302 legacy", "/redirect302", LEGACY, 12, 12);
-    run_walk("redirect302 bounded", "/redirect302", BOUNDED, 12, 12);
+    run_walk("redirect302 bounded", "/redirect302", BOUNDED, 7, 12);
     run_walk("redirect301 legacy", "/redirect301", LEGACY, 7, 7);
     run_walk("redirect301 bounded", "/redirect301", BOUNDED, 2, 7);
     if (nb_open_ended)
@@ -601,6 +624,21 @@ int main(void)
             fail("halfstall: the seek took %d ms", (int)(now_ms() - t0));
         avio_closep(&io);
         expect_counts("halfstall", 2, 2);
+    }
+
+    // Nor is one that keeps arriving, but slower than a new connection takes:
+    // the 148 KB left here would hold the seek for 1.5 s.
+    reset_counters();
+    io = open_path("trickle", "/trickle", BOUNDED ":timeout=5000000", 0);
+    if (io) {
+        read_check("trickle", io, 0, 200000);
+        int64_t t0 = now_ms();
+        seek_to("trickle", io, 20 * MiB);
+        read_check("trickle", io, 20 * MiB, 100000);
+        if (now_ms() - t0 > 1000)
+            fail("trickle: the seek took %d ms", (int)(now_ms() - t0));
+        avio_closep(&io);
+        expect_counts("trickle", 2, 2);
     }
 
     // A connection that sat idle is not asked again, by a seek or by reading
@@ -650,6 +688,26 @@ int main(void)
         read_check("star", io, SIZE - 5000, 5000);
         expect_eof("star", io, "end of a resource of unknown size");
         avio_closep(&io);
+    }
+
+    // A body of no stated size ends where its last chunk or its connection
+    // does. That is EOF with every option set, not an error and not a reason
+    // to reconnect, which would read the body again from its start.
+    for (int i = 0; i < 6; i++) {
+        static const char *const opts[] = {
+            MPV ":multiple_requests=0", KEEPALIVE,
+            KEEPALIVE ":reconnect_streamed=1:reconnect_on_network_error=1",
+        };
+        char name[64];
+        snprintf(name, sizeof(name), "unsized %s, options %d", i & 1 ? "closed" : "chunked", i / 2);
+        reset_counters();
+        io = open_path(name, i & 1 ? "/unsizedclose" : "/unsized", opts[i / 2], 0);
+        if (!io)
+            continue;
+        read_check(name, io, 0, UNSIZED);
+        expect_eof(name, io, "end of the body");
+        avio_closep(&io);
+        expect_counts(name, 1, 1);
     }
 
     // A Content-Range without a usable last byte ("bytes N-/SIZE",

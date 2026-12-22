@@ -26,6 +26,8 @@
 #define AVERROR_EXTERNAL (-0x6C787445)
 #define AVERROR_EOF (-0x20464F45)
 #define AV_NOPTS_VALUE INT64_MIN
+#define AV_PKT_FLAG_KEY 1
+#define KEY_WAIT_PACKETS 300
 #define AV_LOG_ERROR 16
 #define AV_LOG_WARNING 24
 #define AV_LOG_INFO 32
@@ -36,7 +38,10 @@
 typedef struct AVRational { int num, den; } AVRational;
 static const AVRational AV_TIME_BASE_Q = { 1, 1000000 };
 
+enum AVMediaType { AVMEDIA_TYPE_VIDEO, AVMEDIA_TYPE_AUDIO };
+
 typedef struct AVCodecContext {
+    enum AVMediaType codec_type;
     AVRational pkt_timebase;
 } AVCodecContext;
 
@@ -44,6 +49,7 @@ typedef struct AVPacket {
     uint8_t *data;
     int size;
     int64_t pts;
+    int flags;
 } AVPacket;
 
 typedef struct AVFrame { int unused; } AVFrame;
@@ -100,6 +106,14 @@ static int av_fifo_read(AVFifo *f, void *buf, size_t nb_elems)
     return 0;
 }
 
+static int av_fifo_write(AVFifo *f, const void *buf, size_t nb_elems)
+{
+    if (nb_elems != 1)
+        return AVERROR(EINVAL);
+    fifo_push(f, buf);
+    return 0;
+}
+
 static void av_fifo_reset2(AVFifo *f)
 {
     f->head = f->count = 0;
@@ -118,6 +132,7 @@ typedef struct MediaCodecDecContext {
     int draining;
     int flushing;
     int eos;
+    int key_wait;
     uint64_t output_buffer_count;
     ssize_t current_input_buffer;
     int input_since_flush;
@@ -130,6 +145,7 @@ typedef struct MediaCodecDecContext {
     AVFifo *async_output;
     int async_error;
     int async_generation;
+    int64_t newest_input_pts;
     int64_t pending_drop_pts[8];
     int pending_drops;
     // Presentation-order recovery (mediacodec_reorder.h) is not what this
@@ -200,7 +216,7 @@ static int ff_mediacodec_dec_host_polls(MediaCodecDecContext *s)
 
 static int64_t av_rescale_q(int64_t a, AVRational bq, AVRational cq)
 {
-    return a * bq.num * cq.den / ((int64_t)bq.den * cq.num);
+    return (int64_t)((__int128)a * bq.num * cq.den / ((int64_t)bq.den * cq.num));
 }
 
 static void av_freep(void *p)
@@ -332,7 +348,7 @@ static uint8_t *ff_AMediaCodec_getOutputBuffer(FFAMediaCodec *c, size_t index, s
 
 static FFAMediaFormat *ff_AMediaCodec_getOutputFormat(FFAMediaCodec *c)
 {
-    return NULL;
+    return (FFAMediaFormat *)&codec;
 }
 
 static int ff_AMediaCodec_cleanOutputBuffers(FFAMediaCodec *c)
@@ -347,7 +363,7 @@ static int ff_AMediaFormat_delete(FFAMediaFormat *format)
 
 static char *ff_AMediaFormat_toString(FFAMediaFormat *format)
 {
-    return NULL;
+    return calloc(1, 1);
 }
 
 static int mediacodec_dec_parse_format(AVCodecContext *avctx, MediaCodecDecContext *s,
@@ -413,6 +429,7 @@ static void reset(int async_mode)
     ctx.surface = &surface_token;
     ctx.current_input_buffer = -1;
     ctx.async_mode = async_mode;
+    ctx.async_generation = async_mode;  // as mediacodec_dec_init_async starts it
     ctx.async_input = fifo_new(sizeof(int32_t));
     ctx.async_output = fifo_new(sizeof(MediaCodecAsyncOutput));
     avctx.pkt_timebase = (AVRational){ 1, 90000 };
@@ -543,13 +560,14 @@ static void test_stale_output_is_still_dropped_outside_a_drain(void)
     int ret = receive(false);
     check(ret == AVERROR(EAGAIN) && !codec.frames && !ctx.eos,
           "output from before the flush yields neither a frame nor EOF");
-    check(codec.releases == 2 && released_unrendered(0, 1) && released_unrendered(1, 2),
-          "both stale buffers go back unrendered");
+    check(codec.releases == 1 && released_unrendered(0, 2),
+          "the buffer the flush had taken back is not given back again: the codec may have "
+          "put a new frame in it; one with a timestamp of the codec's own is");
 
     // The new generation's own drain then ends on its own EOS.
     queue_eos();
     deliver(3, tagged(0), 0, EOS_FLAG);
-    check(receive(true) == AVERROR_EOF && released_unrendered(2, 3) && !errors,
+    check(receive(true) == AVERROR_EOF && released_unrendered(1, 3) && !errors,
           "the drain that follows ends on the EOS it asked for");
 }
 
@@ -566,6 +584,76 @@ static void test_synchronous_mode_reads_only_the_flag(void)
           "the synchronous decoder ends its drain on the flag alone");
 }
 
+static void test_drain_takes_every_event_it_was_woken_for(void)
+{
+    // The format change, the last frame and the EOS all reported before the
+    // decoder is asked: no further report comes, so EAGAIN here would be the
+    // last answer.
+    reset(1);
+    queue_eos();
+    deliver(MEDIACODEC_ASYNC_FORMAT_CHANGED, 0, 0, 0);
+    deliver(1, tagged(40000), 1, 0);
+    deliver(2, tagged(0), 0, EOS_FLAG);
+    check(receive(true) == 0 && codec.frames == 1,
+          "a format change is not answered EAGAIN with the last frame queued behind it");
+    check(receive(true) == AVERROR_EOF, "and the drain ends");
+}
+
+static void test_format_change_survives_a_flush(void)
+{
+    // MediaCodec does not report its output format again after a flush.
+    reset(1);
+    deliver(1, tagged(40000), 1, 0);
+    deliver(MEDIACODEC_ASYNC_FORMAT_CHANGED, 0, 0, 0);
+    deliver(2, tagged(80000), 1, 0);
+    flush();
+    MediaCodecAsyncOutput o;
+    check(av_fifo_can_read(ctx.async_output) == 1 && av_fifo_read(ctx.async_output, &o, 1) >= 0 &&
+          o.index == MEDIACODEC_ASYNC_FORMAT_CHANGED,
+          "a flush keeps a format change not taken in yet, and only that");
+    flush();
+    check(!av_fifo_can_read(ctx.async_output), "a flush makes up no format change");
+}
+
+// Queue an access unit and return the timestamp the codec was given.
+static int64_t queue_unit(int64_t pts_us)
+{
+    static uint8_t payload[16];
+    int32_t slot = 0;
+    AVPacket pkt = { .data = payload, .size = sizeof(payload), .pts = pts_us };
+    fifo_push(ctx.async_input, &slot);
+    check(ff_mediacodec_dec_send(&avctx, &ctx, &pkt, true) == sizeof(payload),
+          "an access unit is queued");
+    return codec.queued_pts;
+}
+
+static void test_timestamps_of_any_size(void)
+{
+    // A stream stamped with the time of day, one from before the epoch, and
+    // one that jumps between them; and a session of many seeks. The codec
+    // must be able to convert what it is given to nanoseconds, and each
+    // frame must come back with its own time.
+    static const int64_t times[] = { 0, -400000, 1766400000000000, 1766400000040000,
+                                     -1766400000000000, 8796093022200, 8796093022210 };
+    reset(1);
+    avctx.pkt_timebase = AV_TIME_BASE_Q;
+    for (int i = 0; i < 2000; i++) {
+        int64_t pts = times[i % 7];
+        int64_t given = queue_unit(pts);
+        check(given <= INT64_MAX / 1000 && given >= INT64_MIN / 1000,
+              "the timestamp given to the codec fits 64 bits in nanoseconds");
+        codec.frames = 0;
+        deliver(1, given, 1, 0);
+        check(receive(false) == 0 && codec.frames == 1 && codec.frame_pts[0] == pts,
+              "a frame comes out with the timestamp it went in with");
+        // The same report again after a seek is stale.
+        flush();
+        deliver(1, given, 1, 0);
+        check(receive(false) == AVERROR(EAGAIN) && codec.frames == 1,
+              "output from before a seek is not shown after it");
+    }
+}
+
 int main(void)
 {
     test_drain_after_a_flush_ends_on_an_unechoed_eos();
@@ -573,7 +661,12 @@ int main(void)
     test_echoed_eos_keeps_its_frame();
     test_stale_output_is_still_dropped_outside_a_drain();
     test_synchronous_mode_reads_only_the_flag();
+    test_drain_takes_every_event_it_was_woken_for();
+    test_format_change_survives_a_flush();
+    test_timestamps_of_any_size();
     puts("PASS: a MediaCodec drain ends on the end-of-stream flag whatever "
-         "timestamp the codec put on it, and stale output is still dropped");
+         "timestamp the codec put on it, and stale output is still dropped; "
+         "a format change outlives a flush, and timestamps of any size and any number "
+         "of seeks keep frames apart");
     return 0;
 }

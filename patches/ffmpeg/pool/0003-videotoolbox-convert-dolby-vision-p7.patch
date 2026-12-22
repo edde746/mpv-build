@@ -10,15 +10,17 @@ atom so Apple can decode the compatible base layer through its native Dolby
 Vision path.
 
 The conversion mode is selected by PLEZY_DV_CONVERSION_MODE:
-auto/dv81 convert profile 7 to profile 8.1, hevc_strip drops only
-profile 7 RPU/EL NALs on the plain HEVC path, and disabled keeps profile 7
-unchanged.
+auto/dv81 convert profile 7 to profile 8.1; hevc_strip and disabled both
+play its base layer through a plain HEVC session, which never gets the RPU
+or enhancement-layer NALs. Each session settles the mode as it opens: the
+app may change it at any time, and access units must match the format
+description their session was opened with.
 ---
  libavcodec/videotoolbox.c | 134 ++++++++++++++++++++++++++++++++++++++++++----
  1 file changed, 124 insertions(+), 10 deletions(-)
 
 diff --git a/libavcodec/videotoolbox.c b/libavcodec/videotoolbox.c
-index 4b01c8a..e75159a 100644
+index 64b7553..e9990f4 100644
 --- a/libavcodec/videotoolbox.c
 +++ b/libavcodec/videotoolbox.c
 @@ -23,7 +23,10 @@
@@ -32,8 +34,18 @@ index 4b01c8a..e75159a 100644
  #include "libavutil/dovi_meta.h"
  #include "libavutil/mem.h"
  #include "vt_internal.h"
-@@ -844,12 +847,16 @@ static const AVDOVIDecoderConfigurationRecord *videotoolbox_dovi_get_conf(AVCode
-     return (const AVDOVIDecoderConfigurationRecord *)sd->data;
+@@ -836,20 +839,21 @@ static CFDictionaryRef videotoolbox_buffer_attributes_create(int width,
+ 
+ static const AVDOVIDecoderConfigurationRecord *videotoolbox_dovi_get_conf(AVCodecContext *avctx)
+ {
+-    const AVPacketSideData *sd = ff_get_coded_side_data(avctx, AV_PKT_DATA_DOVI_CONF);
+-
+-    if (!sd || sd->size < sizeof(AVDOVIDecoderConfigurationRecord))
+-        return NULL;
++    VTContext *vtctx = avctx->internal->hwaccel_priv_data;
+ 
+-    return (const AVDOVIDecoderConfigurationRecord *)sd->data;
++    return &vtctx->dovi;
  }
  
 +static int videotoolbox_dovi_needs_p81_conversion(const AVDOVIDecoderConfigurationRecord *dovi);
@@ -50,7 +62,7 @@ index 4b01c8a..e75159a 100644
      switch (dovi->dv_profile) {
      case 5:
          return 1;
-@@ -861,24 +868,86 @@ static int videotoolbox_dovi_is_apple_hevc(const AVDOVIDecoderConfigurationRecor
+@@ -862,24 +866,96 @@ static int videotoolbox_dovi_is_apple_hevc(const AVDOVIDecoderConfigurationRecor
      }
  }
  
@@ -79,22 +91,32 @@ index 4b01c8a..e75159a 100644
 +    return PLEZY_DOVI_AUTO;
 +}
 +
-+static int videotoolbox_dovi_needs_p81_conversion(const AVDOVIDecoderConfigurationRecord *dovi)
++/* Settle what a session about to be opened makes of the stream's Dolby Vision
++ * record. The app can change the conversion mode at any time, and the access
++ * units have to match the format description the session was opened with, so
++ * nothing past this point reads the mode or the side data. */
++static void videotoolbox_dovi_latch_conf(AVCodecContext *avctx)
 +{
++    VTContext *vtctx = avctx->internal->hwaccel_priv_data;
++    const AVPacketSideData *sd = ff_get_coded_side_data(avctx, AV_PKT_DATA_DOVI_CONF);
 +    enum PlezyDoviConversionMode mode = videotoolbox_dovi_conversion_mode();
 +
-+    return dovi && dovi->dv_profile == 7 &&
-+           dovi->rpu_present_flag && dovi->bl_present_flag &&
-+           (mode == PLEZY_DOVI_AUTO || mode == PLEZY_DOVI_DV81);
++    memset(&vtctx->dovi, 0, sizeof(vtctx->dovi));
++    if (!sd || sd->size < sizeof(vtctx->dovi))
++        return;
++    memcpy(&vtctx->dovi, sd->data, sizeof(vtctx->dovi));
++
++    // Without its RPUs a profile 7 stream is its plain HEVC base layer: the
++    // hwaccel only ever gets VCL NALs, never the enhancement layer.
++    if (vtctx->dovi.dv_profile == 7 &&
++        (mode == PLEZY_DOVI_DISABLED || mode == PLEZY_DOVI_HEVC_STRIP))
++        vtctx->dovi.rpu_present_flag = 0;
 +}
 +
-+static int videotoolbox_dovi_needs_hevc_strip(const AVDOVIDecoderConfigurationRecord *dovi)
++static int videotoolbox_dovi_needs_p81_conversion(const AVDOVIDecoderConfigurationRecord *dovi)
 +{
-+    enum PlezyDoviConversionMode mode = videotoolbox_dovi_conversion_mode();
-+
 +    return dovi && dovi->dv_profile == 7 &&
-+           dovi->rpu_present_flag && dovi->bl_present_flag &&
-+           mode == PLEZY_DOVI_HEVC_STRIP;
++           dovi->rpu_present_flag && dovi->bl_present_flag;
 +}
 +
 +static int videotoolbox_dovi_effective_profile(const AVDOVIDecoderConfigurationRecord *dovi)
@@ -141,7 +163,7 @@ index 4b01c8a..e75159a 100644
  
      return CFDataCreate(kCFAllocatorDefault, buf, sizeof(buf));
  }
-@@ -930,7 +999,9 @@ static CFDictionaryRef videotoolbox_decoder_config_create(CMVideoCodecType codec
+@@ -931,7 +1007,9 @@ static CFDictionaryRef videotoolbox_decoder_config_create(CMVideoCodecType codec
              dovi = videotoolbox_dovi_get_conf(avctx);
              dovi_data = videotoolbox_dovi_extradata_create(dovi);
              if (dovi_data)
@@ -152,7 +174,16 @@ index 4b01c8a..e75159a 100644
          }
          break;
  #if CONFIG_VP9_VIDEOTOOLBOX_HWACCEL
-@@ -990,10 +1061,16 @@ static int videotoolbox_start(AVCodecContext *avctx)
+@@ -978,6 +1056,8 @@ static int videotoolbox_start(AVCodecContext *avctx)
+         return -1;
+     }
+ 
++    videotoolbox_dovi_latch_conf(avctx);
++
+     switch( avctx->codec_id ) {
+     case AV_CODEC_ID_H263 :
+         videotoolbox->cm_codec_type = kCMVideoCodecType_H263;
+@@ -991,10 +1071,16 @@ static int videotoolbox_start(AVCodecContext *avctx)
  
              if (videotoolbox_dovi_is_apple_hevc(dovi)) {
                  videotoolbox->cm_codec_type = kCMVideoCodecType_DolbyVisionHEVC_FF;
@@ -173,7 +204,7 @@ index 4b01c8a..e75159a 100644
              } else {
                  videotoolbox->cm_codec_type = kCMVideoCodecType_HEVC;
              }
-@@ -1180,10 +1257,47 @@ static int videotoolbox_hevc_start_frame(AVCodecContext *avctx,
+@@ -1181,6 +1267,21 @@ static int videotoolbox_hevc_start_frame(AVCodecContext *avctx,
      return 0;
  }
  
@@ -192,32 +223,30 @@ index 4b01c8a..e75159a 100644
 +    return ret;
 +}
 +
-+static int videotoolbox_hevc_decode_dovi_slice(AVCodecContext *avctx,
-+                                              const uint8_t *buffer,
-+                                              uint32_t size)
-+{
-+    int nal_type;
-+
-+    if (size < 2)
-+        return videotoolbox_common_decode_slice(avctx, buffer, size);
-+
-+    nal_type = (buffer[0] >> 1) & 0x3f;
-+    if (nal_type == HEVC_NAL_UNSPEC62 || nal_type == HEVC_NAL_UNSPEC63)
-+        return 0;
-+
-+    return videotoolbox_common_decode_slice(avctx, buffer, size);
-+}
-+
  static int videotoolbox_hevc_decode_slice(AVCodecContext *avctx,
                                            const uint8_t *buffer,
                                            uint32_t size)
- {
-+    const AVDOVIDecoderConfigurationRecord *dovi = videotoolbox_dovi_get_conf(avctx);
-+
-+    if (videotoolbox_dovi_needs_p81_conversion(dovi) ||
-+        videotoolbox_dovi_needs_hevc_strip(dovi))
-+        return videotoolbox_hevc_decode_dovi_slice(avctx, buffer, size);
-+
-     return videotoolbox_common_decode_slice(avctx, buffer, size);
- }
+diff --git a/libavcodec/vt_internal.h b/libavcodec/vt_internal.h
+index b1eb073..18601da 100644
+--- a/libavcodec/vt_internal.h
++++ b/libavcodec/vt_internal.h
+@@ -19,6 +19,8 @@
+ #ifndef AVCODEC_VT_INTERNAL_H
+ #define AVCODEC_VT_INTERNAL_H
  
++#include "libavutil/dovi_meta.h"
++
+ #include "avcodec.h"
+ #include "videotoolbox.h"
+ 
+@@ -47,6 +49,10 @@ typedef struct VTContext {
+     bool                        reconfig_needed;
+ 
+     void *logctx;
++
++    // The stream's Dolby Vision record as the current session was opened with
++    // it; all zero without one.
++    AVDOVIDecoderConfigurationRecord dovi;
+ } VTContext;
+ 
+ int ff_videotoolbox_alloc_frame(AVCodecContext *avctx, AVFrame *frame);

@@ -26,6 +26,8 @@
 #define AVERROR_EXTERNAL (-0x6C787445)
 #define AVERROR_EOF (-0x20464F45)
 #define AV_NOPTS_VALUE INT64_MIN
+#define AV_PKT_FLAG_KEY 1
+#define KEY_WAIT_PACKETS 300
 #define AV_LOG_ERROR 16
 #define AV_LOG_WARNING 24
 #define AV_LOG_DEBUG 48
@@ -35,7 +37,10 @@
 typedef struct AVRational { int num, den; } AVRational;
 static const AVRational AV_TIME_BASE_Q = { 1, 1000000 };
 
+enum AVMediaType { AVMEDIA_TYPE_VIDEO, AVMEDIA_TYPE_AUDIO };
+
 typedef struct AVCodecContext {
+    enum AVMediaType codec_type;
     AVRational pkt_timebase;
 } AVCodecContext;
 
@@ -43,6 +48,7 @@ typedef struct AVPacket {
     uint8_t *data;
     int size;
     int64_t pts;
+    int flags;
 } AVPacket;
 
 typedef struct FFAMediaCodec FFAMediaCodec;
@@ -95,10 +101,21 @@ static int av_fifo_read(AVFifo *f, void *buf, size_t nb_elems)
     return 0;
 }
 
+static int av_fifo_write(AVFifo *f, const void *buf, size_t nb_elems)
+{
+    if (nb_elems != 1)
+        return AVERROR(EINVAL);
+    fifo_push(f, buf);
+    return 0;
+}
+
 static void av_fifo_reset2(AVFifo *f)
 {
     f->head = f->count = 0;
 }
+
+// What the flush looks at of a queued output event.
+typedef struct MediaCodecAsyncOutput { int32_t index; } MediaCodecAsyncOutput;
 
 // Presentation-order recovery (mediacodec_reorder.h), recorded: what the
 // production send hands it and how often the codec flush resets it.
@@ -116,6 +133,7 @@ typedef struct MediaCodecDecContext {
     int draining;
     int flushing;
     int eos;
+    int key_wait;
     uint64_t output_buffer_count;
     ssize_t current_input_buffer;
     int input_since_flush;
@@ -128,6 +146,7 @@ typedef struct MediaCodecDecContext {
     AVFifo *async_output;
     int async_error;
     int async_generation;
+    int64_t newest_input_pts;
     int pending_drops;
     MediaCodecReorder reorder;
     unsigned input_times_next; // diagnostic input-time ring (0028)
@@ -272,7 +291,7 @@ static void open_codec(int async_mode)
     ctx.current_input_buffer = -1;
     ctx.async_mode = async_mode;
     ctx.async_input = fifo_new(sizeof(int32_t));
-    ctx.async_output = fifo_new(sizeof(int32_t));
+    ctx.async_output = fifo_new(sizeof(MediaCodecAsyncOutput));
     avctx.pkt_timebase = (AVRational){ 1, 90000 };
     codec.free_slots = SLOTS;
     codec.buffer_size = sizeof(codec.buffer);

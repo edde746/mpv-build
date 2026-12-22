@@ -463,7 +463,7 @@ index 0000000..16825cb
 +
 +#endif /* AVCODEC_MEDIACODEC_REORDER_H */
 diff --git a/libavcodec/mediacodecdec.c b/libavcodec/mediacodecdec.c
-index e0a602c..707a0f5 100644
+index 5754b3b..0f8b44d 100644
 --- a/libavcodec/mediacodecdec.c
 +++ b/libavcodec/mediacodecdec.c
 @@ -82,6 +82,9 @@ typedef struct MediaCodecH264DecContext {
@@ -493,7 +493,7 @@ index e0a602c..707a0f5 100644
  
          if ((ret = h2645_ps_to_nalu(vps->data, vps->data_size, &vps_data, &vps_data_size)) < 0 ||
              (ret = h2645_ps_to_nalu(sps->data, sps->data_size, &sps_data, &sps_data_size)) < 0 ||
-@@ -986,6 +992,15 @@ static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
+@@ -988,6 +994,15 @@ static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
      s->ctx->profile_override = profile_override;
      s->ctx->codec_name = codec_name;
      codec_name = NULL;
@@ -510,11 +510,11 @@ index e0a602c..707a0f5 100644
      if ((ret = ff_mediacodec_dec_init(avctx, s->ctx, codec_mime, format)) < 0) {
          s->ctx = NULL;
 diff --git a/libavcodec/mediacodecdec_common.c b/libavcodec/mediacodecdec_common.c
-index d597294..f130825 100644
+index 0a5394b..9539cfd 100644
 --- a/libavcodec/mediacodecdec_common.c
 +++ b/libavcodec/mediacodecdec_common.c
-@@ -114,6 +114,56 @@ static int64_t mediacodec_dec_untag_pts(const MediaCodecDecContext *s, int64_t t
-                      << MEDIACODEC_GENERATION_SHIFT);
+@@ -145,6 +145,56 @@ static int64_t mediacodec_dec_untag_pts(const MediaCodecDecContext *s, int64_t t
+            mediacodec_dec_pts_residue((uint64_t)tagged - (uint64_t)s->newest_input_pts);
  }
  
 +// Reports presentation-order recovery switching on, or off after it was on.
@@ -570,7 +570,7 @@ index d597294..f130825 100644
  enum {
      ENCODING_PCM_16BIT        = 0x00000002,
      ENCODING_PCM_8BIT         = 0x00000003,
-@@ -369,13 +419,7 @@ static int mediacodec_wrap_hw_buffer(AVCodecContext *avctx,
+@@ -402,13 +452,7 @@ static int mediacodec_wrap_hw_buffer(AVCodecContext *avctx,
      frame->format = avctx->pix_fmt;
      frame->sample_aspect_ratio = avctx->sample_aspect_ratio;
  
@@ -585,7 +585,7 @@ index d597294..f130825 100644
      frame->pkt_dts = AV_NOPTS_VALUE;
      frame->color_range = avctx->color_range;
      frame->color_primaries = avctx->color_primaries;
-@@ -474,13 +518,7 @@ static int mediacodec_wrap_sw_audio_buffer(AVCodecContext *avctx,
+@@ -507,13 +551,7 @@ static int mediacodec_wrap_sw_audio_buffer(AVCodecContext *avctx,
       * on the last avpacket received which is not in sync with the frame:
       *   * N avpackets can be pushed before 1 frame is actually returned
       *   * 0-sized avpackets are pushed to flush remaining frames at EOS */
@@ -600,7 +600,7 @@ index d597294..f130825 100644
      frame->pkt_dts = AV_NOPTS_VALUE;
      frame->flags |= AV_FRAME_FLAG_KEY;
  
-@@ -528,13 +566,7 @@ static int mediacodec_wrap_sw_video_buffer(AVCodecContext *avctx,
+@@ -561,13 +599,7 @@ static int mediacodec_wrap_sw_video_buffer(AVCodecContext *avctx,
       * on the last avpacket received which is not in sync with the frame:
       *   * N avpackets can be pushed before 1 frame is actually returned
       *   * 0-sized avpackets are pushed to flush remaining frames at EOS */
@@ -615,7 +615,7 @@ index d597294..f130825 100644
      frame->pkt_dts = AV_NOPTS_VALUE;
  
      av_log(avctx, AV_LOG_TRACE,
-@@ -1083,6 +1115,7 @@ static int mediacodec_dec_flush_codec(AVCodecContext *avctx, MediaCodecDecContex
+@@ -1166,6 +1198,7 @@ static int mediacodec_dec_flush_codec(AVCodecContext *avctx, MediaCodecDecContex
      s->input_since_flush = 0;
      // Every shed frame the codec had yet to pass is moot after a flush.
      s->pending_drops = 0;
@@ -623,7 +623,7 @@ index d597294..f130825 100644
  
      status = ff_AMediaCodec_flush(codec);
      if (status < 0) {
-@@ -1338,7 +1371,7 @@ int ff_mediacodec_dec_send(AVCodecContext *avctx, MediaCodecDecContext *s,
+@@ -1422,7 +1455,7 @@ int ff_mediacodec_dec_send(AVCodecContext *avctx, MediaCodecDecContext *s,
      FFAMediaCodec *codec = s->codec;
      int status;
      int64_t input_dequeue_timeout_us = wait ? INPUT_DEQUEUE_TIMEOUT_US : 0;
@@ -632,15 +632,17 @@ index d597294..f130825 100644
  
      if (s->flushing) {
          av_log(avctx, AV_LOG_ERROR, "Decoder is flushing and cannot accept new buffer "
-@@ -1412,6 +1445,7 @@ int ff_mediacodec_dec_send(AVCodecContext *avctx, MediaCodecDecContext *s,
+@@ -1506,6 +1539,9 @@ int ff_mediacodec_dec_send(AVCodecContext *avctx, MediaCodecDecContext *s,
          if (pts && avctx->pkt_timebase.num && avctx->pkt_timebase.den) {
              pts = av_rescale_q(pts, avctx->pkt_timebase, AV_TIME_BASE_Q);
          }
 +        media_pts = pkt->pts == AV_NOPTS_VALUE ? AV_NOPTS_VALUE : pts;
++        if (!need_draining && media_pts != AV_NOPTS_VALUE)
++            s->newest_input_pts = media_pts;
          pts = mediacodec_dec_tag_pts(s, pts);
  
          if (need_draining) {
-@@ -1441,6 +1475,8 @@ int ff_mediacodec_dec_send(AVCodecContext *avctx, MediaCodecDecContext *s,
+@@ -1535,6 +1571,8 @@ int ff_mediacodec_dec_send(AVCodecContext *avctx, MediaCodecDecContext *s,
              av_log(avctx, AV_LOG_ERROR, "Failed to queue input buffer (status = %d)\n", status);
              return AVERROR_EXTERNAL;
          }
@@ -649,7 +651,7 @@ index d597294..f130825 100644
  
          av_log(avctx, AV_LOG_TRACE,
                 "Queued input buffer %zd size=%zd ts=%"PRIi64"\n", index, size, pts);
-@@ -1640,6 +1676,13 @@ int ff_mediacodec_dec_close(AVCodecContext *avctx, MediaCodecDecContext *s)
+@@ -1751,6 +1789,13 @@ int ff_mediacodec_dec_close(AVCodecContext *avctx, MediaCodecDecContext *s)
          }
      }
  
@@ -664,7 +666,7 @@ index d597294..f130825 100644
  
      return 0;
 diff --git a/libavcodec/mediacodecdec_common.h b/libavcodec/mediacodecdec_common.h
-index ab520fb..d083ab4 100644
+index 2682ed9..1872249 100644
 --- a/libavcodec/mediacodecdec_common.h
 +++ b/libavcodec/mediacodecdec_common.h
 @@ -35,6 +35,7 @@
@@ -675,7 +677,7 @@ index ab520fb..d083ab4 100644
  #include "mediacodec_wrapper.h"
  
  // Rendered-frame feedback ring. One producer (the codec's callback thread),
-@@ -128,6 +129,10 @@ typedef struct MediaCodecDecContext {
+@@ -147,6 +148,10 @@ typedef struct MediaCodecDecContext {
      int64_t input_drops;
      int64_t pending_drop_pts[FF_MEDIACODEC_PENDING_DROPS];
      int pending_drops;

@@ -8,17 +8,25 @@ dropped the RPU, the other warned on every failure -- and nowhere to fix it
 once.
 
 libdovi's mode 2 conversion and its error handling now live in one helper,
-and both call sites use it. A failure is logged there, and the caller drops
-the NAL; the frame decodes through its base layer either way.
+and both call sites use it. A failure is logged there and leaves the caller
+without an RPU for that frame.
 
-It also refuses the one RPU shape libdovi before 3.4.0 cannot survive: a
-payload that, with its emulation prevention bytes cleared and its trailing
-zero bytes trimmed, is shorter than the prefix, CRC32 and final byte libdovi
-then indexes. libdovi 3.3.2 panics there, which aborts the process through
-its C API. Android builds libdovi from source with its own bounds patch, but
-the apple group links the prebuilt 3.3.2, which has none, so the check lives
-here where both reach it, with libdovi 3.4.0's bound (7 bytes). Everything
-else libdovi rejects keeps going through its error path.
+It also checks every RPU before libdovi sees it. libdovi panics, which
+aborts the process through its C API, on shapes it does not know: a mapping
+method other than the two it has, linear interpolation, curves that mix
+methods, a pivot or block count too large to allocate, a CM v4.0 block of an
+unknown length, and (before 3.4.0) an RPU shorter than the bytes it indexes.
+It compares the CRC32 only after parsing, so plain damage is enough: of the
+single bit flips in dovi_tool's profile 7 FEL sample, one in twenty aborted
+the player. The helper walks the RPU as libdovi's parser does and refuses
+those. FFmpeg's own ff_dovi_rpu_parse() is no substitute: it reads some codes
+differently, wants the frames before for use_prev_vdr_rpu_flag, and refuses
+extra data before the CRC32, which libdovi keeps.
+
+Measured with dovi_tool's sample RPUs and libdovi 3.3.2: each converts to the
+same bytes as without the check, and no abort is left in every single bit
+flip, with and without a repaired CRC32, and in 6.2 million random changes
+with a repaired one.
 
 The helper is only built where a caller is (MediaCodec or VideoToolbox), so
 it sits in series.common and costs the other groups one configure entry.
@@ -70,10 +78,10 @@ index fb22541..c6d8108 100644
              avpacket                                                    \
 diff --git a/libavcodec/dovi_convert.c b/libavcodec/dovi_convert.c
 new file mode 100644
-index 0000000..33e2744
+index 0000000..f102779
 --- /dev/null
 +++ b/libavcodec/dovi_convert.c
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,301 @@
 +/*
 + * Dolby Vision profile 7 to profile 8.1 RPU conversion, for the hardware
 + * decoders that only take profile 8.1.
@@ -100,11 +108,14 @@ index 0000000..33e2744
 +#include <stddef.h>
 +#include <stdint.h>
 +
++#include "libavutil/dovi_meta.h"
 +#include "libavutil/error.h"
 +#include "libavutil/log.h"
 +#include "libavutil/mem.h"
 +
++#include "defs.h"
 +#include "dovi_convert.h"
++#include "get_bits.h"
 +
 +// --- dovi p7 conversion core
 +
@@ -115,33 +126,200 @@ index 0000000..33e2744
 +#include <libdovi/rpu_parser.h>
 +
 +/*
-+ * libdovi before 3.4.0 panics -- an abort through its C API -- on an RPU
-+ * whose payload, once its emulation prevention bytes are cleared and its
-+ * trailing zero bytes trimmed, is shorter than the prefix, CRC32 and final
-+ * byte it then indexes. The apple group links a prebuilt libdovi 3.3.2 with
-+ * no such check, so refuse that shape here, at the bound libdovi 3.4.0 uses:
-+ * the prefix byte, one payload byte, the CRC32 and the final byte. Anything
-+ * libdovi rejects on its own -- shorter than 25 bytes, or not starting with
-+ * the NAL header and RPU prefix below -- is left to its error path.
++ * libdovi panics -- an abort through its C API -- where an RPU leaves the
++ * shapes it knows: every release does on some of them, and only parses the
++ * CRC32 after the fields. So walk the RPU the way libdovi's parser does and
++ * refuse whatever would reach a panic, or an allocation of a size the RPU
++ * names. What libdovi itself rejects without one keeps its error path.
 + */
-+static int dovi_rpu_long_enough(const uint8_t *nal, size_t size)
++
++/* An Exp-Golomb code (signed ones have the same length), or -1 for one that
++ * no RPU field needs: those overflow libdovi's arithmetic. */
++static int64_t rpu_ue(GetBitContext *gb)
++{
++    int zeroes = 0;
++
++    while (!get_bits1(gb)) {
++        if (++zeroes > 32)
++            return -1;
++    }
++    return (INT64_C(1) << zeroes) - 1 + (int64_t)get_bits64(gb, zeroes);
++}
++
++/* n coefficients: an integer part if they are fixed point, then the rest. */
++static int rpu_skip_coefs(GetBitContext *gb, int n, int fixed, int denom_bits)
++{
++    while (n--) {
++        if (fixed && rpu_ue(gb) < 0)
++            return 0;
++        skip_bits_long(gb, denom_bits);
++    }
++    return 1;
++}
++
++static int rpu_check_mapping(GetBitContext *gb, int fixed, int denom_bits, int nlq)
++{
++    int pieces[3];
++
++    // vdr_rpu_id, mapping_color_space, mapping_chroma_format_idc
++    for (int i = 0; i < 3; i++) {
++        if (rpu_ue(gb) < 0)
++            return 0;
++    }
++    for (int c = 0; c < 3; c++) {
++        int64_t num_pivots_minus2 = rpu_ue(gb);
++        if (num_pivots_minus2 < 0 || num_pivots_minus2 >= AV_DOVI_MAX_PIECES)
++            return 0;
++        pieces[c] = num_pivots_minus2 + 1;
++        skip_bits_long(gb, 10 * (pieces[c] + 1));
++    }
++    if (nlq)
++        skip_bits_long(gb, 3 + 2 * 10); // nlq_method_idc, nlq_pred_pivot_value
++    // num_x_partitions_minus1, num_y_partitions_minus1
++    if (rpu_ue(gb) < 0 || rpu_ue(gb) < 0)
++        return 0;
++
++    for (int c = 0; c < 3; c++) {
++        int64_t method = -1;
++
++        for (int i = 0; i < pieces[c]; i++) {
++            int64_t mapping_idc = rpu_ue(gb);
++            int coefs;
++
++            // libdovi writes all pieces of a curve with one method.
++            if (mapping_idc < 0 || mapping_idc > 1 || (i && mapping_idc != method))
++                return 0;
++            method = mapping_idc;
++            if (mapping_idc == AV_DOVI_MAPPING_POLYNOMIAL) {
++                int64_t poly_order_minus1 = rpu_ue(gb);
++                if (poly_order_minus1 < 0 || poly_order_minus1 > 1)
++                    return 0;
++                if (!poly_order_minus1 && get_bits1(gb)) // linear_interp_flag
++                    return 0;
++                coefs = poly_order_minus1 + 2;
++            } else {
++                coefs = 1 + 7 * (get_bits(gb, 2) + 1);
++            }
++            if (!rpu_skip_coefs(gb, coefs, fixed, denom_bits))
++                return 0;
++        }
++    }
++    for (int c = 0; nlq && c < 3; c++) {
++        skip_bits_long(gb, 10); // nlq_offset
++        if (!rpu_skip_coefs(gb, 3, fixed, denom_bits))
++            return 0;
++    }
++    return 1;
++}
++
++static int rpu_check_ext_blocks(GetBitContext *gb)
++{
++    int64_t num_ext_blocks = rpu_ue(gb);
++
++    // Twice as many as libdovi accepts of all levels together.
++    if (num_ext_blocks < 0 || num_ext_blocks > 26)
++        return 0;
++    align_get_bits(gb);
++    while (num_ext_blocks--) {
++        int64_t len = rpu_ue(gb);
++        int level = get_bits(gb, 8);
++
++        if (len < 0 || len > get_bits_left(gb) / 8)
++            return 0;
++        if ((level ==  8 && len != 10 && len != 12 && len != 13 && len != 19 && len != 25) ||
++            (level ==  9 && len != 1 && len != 17) ||
++            (level == 10 && len != 5 && len != 21))
++            return 0;
++        skip_bits_long(gb, len * 8);
++    }
++    return 1;
++}
++
++/* gb: the payload from its prefix byte to its final byte, unescaped. */
++static int rpu_check(GetBitContext *gb)
++{
++    int coef_data_type, dm_compression, nlq, dm_present;
++    int64_t denom = 32;
++
++    skip_bits_long(gb, 8 + 6); // prefix, rpu_type
++    if (get_bits(gb, 11) & 0x700) // rpu_format
++        return 0;
++    skip_bits(gb, 4 + 4); // vdr_rpu_profile, vdr_rpu_level
++    if (!get_bits1(gb)) // vdr_seq_info_present_flag
++        return 0;
++    skip_bits1(gb); // chroma_resampling_explicit_filter_flag
++    coef_data_type = get_bits(gb, 2);
++    if (coef_data_type > 1)
++        return 0;
++    if (!coef_data_type) {
++        denom = rpu_ue(gb);
++        if (denom < 0 || denom > 23)
++            return 0;
++    }
++    skip_bits(gb, 2 + 1); // vdr_rpu_normalized_idc, bl_video_full_range_flag
++    // The bit depths, minus 8. libdovi takes 10 bit layers only.
++    if (rpu_ue(gb) != 2 || (rpu_ue(gb) & 0xff) != 2 || rpu_ue(gb) < 0)
++        return 0;
++    skip_bits1(gb); // spatial_resampling_filter_flag
++    dm_compression = get_bits(gb, 3);
++    skip_bits1(gb); // el_spatial_resampling_filter_flag
++    nlq = !get_bits1(gb); // disable_residual_flag
++    dm_present = get_bits1(gb);
++    if (get_bits1(gb)) { // use_prev_vdr_rpu_flag
++        if (rpu_ue(gb) < 0)
++            return 0;
++    } else if (!rpu_check_mapping(gb, !coef_data_type, denom, nlq)) {
++        return 0;
++    }
++
++    if (dm_present) {
++        // affected_dm_metadata_id, current_dm_metadata_id, scene_refresh_flag
++        for (int i = 0; i < 3; i++) {
++            if (rpu_ue(gb) < 0)
++                return 0;
++        }
++        if (dm_compression != 1)
++            skip_bits_long(gb, 509); // ycc_to_rgb_coef0 to source_diagonal
++        if (!rpu_check_ext_blocks(gb))
++            return 0;
++        // A second set follows where its smallest one, the CRC32 and the
++        // final byte still fit.
++        if (get_bits_left(gb) >= 56 && !rpu_check_ext_blocks(gb))
++            return 0;
++    }
++    return get_bits_left(gb) >= 0;
++}
++
++/* 1 if libdovi can be given the NAL, 0 if not, or AVERROR(ENOMEM). */
++static int dovi_rpu_is_safe(const uint8_t *nal, size_t size)
 +{
 +    static const uint8_t start[] = { 0x7C, 0x01, 0x19, 0x08, 0x09 };
 +    const uint8_t *rpu = nal + 2;
-+    size_t len, kept = 0, end = 0;
++    size_t kept = 0, end = 0;
++    GetBitContext gb;
++    uint8_t *buf;
++    int ret;
 +
++    // libdovi's minimum, and the start of every HEVC RPU NAL.
 +    if (size < 25 || memcmp(nal, start, sizeof(start)))
-+        return 1;
-+    len = size - 2;
-+    for (size_t i = 0; i < len; i++) {
++        return 0;
++    size -= 2;
++    buf = av_mallocz(size + AV_INPUT_BUFFER_PADDING_SIZE);
++    if (!buf)
++        return AVERROR(ENOMEM);
++    for (size_t i = 0; i < size; i++) {
 +        // libdovi drops every 3 that follows two zero bytes of the input.
 +        if (i >= 2 && !rpu[i - 2] && !rpu[i - 1] && rpu[i] == 3)
 +            continue;
-+        kept++;
++        buf[kept++] = rpu[i];
 +        if (rpu[i])
 +            end = kept;
 +    }
-+    return end >= 7;
++    // Trailing zero bytes are not part of the RPU. What is left has to hold
++    // the prefix, one payload byte, the CRC32 and the final byte.
++    ret = end >= 7 && init_get_bits8(&gb, buf, end) >= 0 && rpu_check(&gb);
++    av_free(buf);
++    return ret;
 +}
 +
 +int ff_dovi_convert_p7_rpu_to_p81(const uint8_t *nal, size_t size,
@@ -150,15 +328,16 @@ index 0000000..33e2744
 +    DoviRpuOpaque *rpu;
 +    const DoviData *data;
 +    const char *error;
-+    int ret = 0;
++    int ret;
 +
 +    *out = NULL;
 +    *out_size = 0;
 +
-+    if (!dovi_rpu_long_enough(nal, size)) {
-+        av_log(logctx, AV_LOG_WARNING,
-+               "Dolby Vision RPU conversion failed: RPU data too short\n");
-+        return AVERROR_INVALIDDATA;
++    ret = dovi_rpu_is_safe(nal, size);
++    if (ret <= 0) {
++        av_log(logctx, AV_LOG_WARNING, "Dolby Vision RPU conversion failed: %s\n",
++               ret ? "out of memory" : "malformed RPU");
++        return ret ? ret : AVERROR_INVALIDDATA;
 +    }
 +
 +    rpu = dovi_parse_unspec62_nalu(nal, size);
@@ -181,10 +360,8 @@ index 0000000..33e2744
 +        ret = AVERROR_INVALIDDATA;
 +    } else {
 +        *out = av_memdup(data->data, data->len);
-+        if (*out)
-+            *out_size = data->len;
-+        else
-+            ret = AVERROR(ENOMEM);
++        *out_size = *out ? data->len : 0;
++        ret = *out ? 0 : AVERROR(ENOMEM);
 +    }
 +    if (data)
 +        dovi_data_free(data);
@@ -208,10 +385,10 @@ index 0000000..33e2744
 +// --- end dovi p7 conversion core
 diff --git a/libavcodec/dovi_convert.h b/libavcodec/dovi_convert.h
 new file mode 100644
-index 0000000..3517718
+index 0000000..05604d8
 --- /dev/null
 +++ b/libavcodec/dovi_convert.h
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,49 @@
 +/*
 + * Dolby Vision profile 7 to profile 8.1 RPU conversion.
 + *
@@ -242,8 +419,10 @@ index 0000000..3517718
 + * Rewrite a Dolby Vision profile 7 RPU NAL as its profile 8.1 equivalent,
 + * through libdovi's compatibility mode 2 (mapping curves set to no-op), for
 + * the decoders that only take profile 8.1. A failure is logged here, once
-+ * for every NAL it is called with, and leaves the caller to drop the NAL:
-+ * the frame still decodes through its base layer.
++ * for every NAL it is called with, and leaves the caller without an RPU for
++ * that frame; what the decoder makes of that is the caller's to handle.
++ * Damaged and hostile input is fine: libdovi, which aborts the process on
++ * some of it, only sees an RPU that was checked.
 + *
 + * @param nal      the full UNSPEC62 NAL unit, header included
 + * @param size     its size in bytes
@@ -252,8 +431,8 @@ index 0000000..3517718
 + * @param logctx   an AVCodecContext or any other av_log() context
 + * @return >= 0 on success, a negative AVERROR value otherwise: ENOSYS when
 + *         FFmpeg was built without libdovi, ENOMEM, or INVALIDDATA for an
-+ *         RPU libdovi would not take, or for one whose converted size no
-+ *         longer fits the uint32_t length every caller passes on.
++ *         RPU that is malformed or that libdovi would not take, or for one
++ *         whose converted size does not fit a uint32_t
 + */
 +int ff_dovi_convert_p7_rpu_to_p81(const uint8_t *nal, size_t size,
 +                                  uint8_t **out, size_t *out_size, void *logctx);
