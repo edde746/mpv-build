@@ -22,3 +22,4 @@
 # The NAL unescape scan, VideoToolbox's largest FFmpeg leaf at high bitrates;
 # builds without NEON or fast 64-bit loads keep the original scan.
 0041-h2645-find-escapes-and-start-codes-a-zero-pair-at-a-time.patch
+0046-videotoolbox-use-shared-dovi-base-layer-policy.patch

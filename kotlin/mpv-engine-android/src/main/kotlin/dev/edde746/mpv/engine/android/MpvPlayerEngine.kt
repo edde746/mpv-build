@@ -189,7 +189,20 @@ public class MpvPlayerEngine(
             "current-tracks/sub/codec" to PropertyFormat.String,
             // mpv-build's: vo_mediacodec cannot show the decoded frames and the video chain waits for a vo switch.
             "vo-format-rejected" to PropertyFormat.Flag,
+            // mpv-build's: live MediaCodec Dolby Vision route ("dv-decoder", "dv-decoder-p81", "base-layer").
+            "hwdec-dv-route" to PropertyFormat.String,
         )
+
+        /**
+         * Whether the live decoder outputs a Dolby Vision picture from mpv's `hwdec-dv-route` (`dv-decoder`,
+         * `dv-decoder-p81`, `base-layer`, or `none` once settled on a non-DV or software decoder). An absent route
+         * (null: before a decoder settles, or on older libmpv without the property) keeps [current].
+         */
+        internal fun dolbyVisionDecoderForRoute(route: String?, current: Boolean): Boolean = when (route) {
+            DolbyVisionRoute.DV_DECODER.id, DolbyVisionRoute.DV_DECODER_P81.id -> true
+            DolbyVisionRoute.BASE_LAYER.id, "none" -> false
+            else -> current
+        }
 
         private val ids = AtomicInteger()
 
@@ -1039,19 +1052,24 @@ public class MpvPlayerEngine(
     }
 
     /**
-     * What decodes the file's Dolby Vision ([GpuVoPolicy.dvRoute]): the DV decoder, the bare base layer or gpu-next
-     * reshaping. The track's profile is the bitstream's DOVI record: a file without one reports nothing.
+     * What decodes the file's Dolby Vision: prefers mpv's live `hwdec-dv-route` (accurate across per-decoder base-layer
+     * fallbacks), falling back to [GpuVoPolicy.dvRoute] for software decode (`reshaped`/`base-layer`) or older libmpv.
      */
     private fun dolbyVisionStats(p: MpvPlayer): DolbyVisionStats? {
-        val profile = pendingDoviProfile ?: return null
-        val route = GpuVoPolicy.dvRoute(
-            profile,
-            p.getString("vd-lavc-o"),
-            MediaCodecQuery.dvDecoderCandidates,
-            p.getString("hwdec-current"),
-            p.getString("current-vo"),
+        val profile = synchronized(stateLock) {
+            val video = lifecycle.state.video
+            if (video != null) video.doviProfile else pendingDoviProfile
+        } ?: return null
+        val route = DolbyVisionRoute.of(p.getString("hwdec-dv-route")) ?: DolbyVisionRoute.of(
+            GpuVoPolicy.dvRoute(
+                profile,
+                p.getString("vd-lavc-o"),
+                MediaCodecQuery.dvDecoderCandidates,
+                p.getString("hwdec-current"),
+                p.getString("current-vo"),
+            )?.id,
         )
-        return DolbyVisionStats(sourceProfile = profile, route = DolbyVisionRoute.of(route?.id))
+        return DolbyVisionStats(sourceProfile = profile, route = route)
     }
 
     /** The default display's current mode, its size as well as its rate (mpv's `display-fps` is our override). */
@@ -1960,6 +1978,11 @@ public class MpvPlayerEngine(
             unchanged, sample.position, if (sample.restartPending) "waiting for the first frame" else "playing", cache?.seconds, hwdec,
         )
         if (decision == GpuVoPolicy.DecodeStall.SOFTWARE) {
+            if (tryDvBaseLayerFallback(p)) {
+                log.w(TAG) { "Decode stalled: $stall; retried plain HEVC base layer in hardware" }
+                stallSample = null
+                return
+            }
             log.w(TAG) { "Decode stalled: $stall; software decode on the GL vo for this file, reloaded at the current position" }
             holdHwdec(p, GpuVoPolicy.REASON_HW_DECODE_FAILURE, true)
             // The reload: an exact seek to the current position, which repeats a seek still waiting for its frame.
@@ -1972,6 +1995,26 @@ public class MpvPlayerEngine(
             log.w(TAG) { "Decode stalled: $stall; playback failed: $error" }
             publish { fail(error) }
         }
+    }
+
+    /**
+     * Asks mpv to retry a stalled Dolby Vision MediaCodec decoder on the stream's plain HEVC base layer (per-decoder,
+     * without mutating `vd-lavc-o`). Returns false when the active decoder is not an eligible DV decoder, already fell
+     * back, or libmpv predates the command.
+     */
+    private fun tryDvBaseLayerFallback(p: MpvPlayer): Boolean = try {
+        p.command("hwdec-dv-fallback")
+        true
+    } catch (_: MpvException) {
+        false
+    }
+
+    /** Updates [dolbyVisionDecoder] and refreshes HDR reporting and tone-mapping when it changes (executor). */
+    private fun updateDolbyVisionDecoder(active: Boolean) {
+        if (active == dolbyVisionDecoder) return
+        dolbyVisionDecoder = active
+        refreshPictureOutput()
+        applyToneMapRoute()
     }
 
     /** Adds or drops a per-file reason to hold `hwdec` at `no`; parks the session's value on the first. */
@@ -2058,6 +2101,13 @@ public class MpvPlayerEngine(
                 "vo-format-rejected" -> if (change.flag() == true) {
                     submit("rejected format route") { setGpuVoRequirement(GpuVoPolicy.REASON_FORMAT_REJECTED, true) }
                 }
+                "hwdec-dv-route" -> {
+                    val route = change.string()
+                    if (route != null) log.i(TAG) { "hwdec-dv-route=$route" }
+                    submit("dv route") {
+                        updateDolbyVisionDecoder(dolbyVisionDecoderForRoute(route, dolbyVisionDecoder))
+                    }
+                }
                 "dwidth", "dheight" -> {
                     val value = (change as? PropertyChange.Int64)?.value?.toInt() ?: 0
                     if (change.name == "dwidth") videoWidth = value else videoHeight = value
@@ -2123,7 +2173,10 @@ public class MpvPlayerEngine(
                         submit("software render route") {
                             // mpv settled on software: its hardware decoders failed or none takes the codec. Held
                             // before the vo switch, so the GL vo's rebuilt chain doesn't probe MediaCodec again.
-                            if (value == "no") player?.let { holdHwdec(it, GpuVoPolicy.REASON_HW_DECODE_FAILURE, true) }
+                            if (value == "no") {
+                                updateDolbyVisionDecoder(false)
+                                player?.let { holdHwdec(it, GpuVoPolicy.REASON_HW_DECODE_FAILURE, true) }
+                            }
                             setGpuVoRequirement(GpuVoPolicy.REASON_SW_DECODE, true)
                             if (dvReshape) setGpuVoRequirement(GpuVoPolicy.REASON_DV_RESHAPE, true)
                         }
