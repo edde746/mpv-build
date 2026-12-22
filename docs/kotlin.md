@@ -46,7 +46,7 @@ dependencyResolutionManagement {
 
 // build.gradle.kts of the app
 dependencies {
-    implementation("dev.edde746:mpv-engine-android:0.2.0") // or mpv-engine-desktop
+    implementation("dev.edde746:mpv-engine-android:0.2.2") // or mpv-engine-desktop
 }
 ```
 
@@ -131,7 +131,7 @@ The app passes in what is its own:
   `desktopAudioPlayer(...)` throw at construction, naming the flag.
 - **A compose-dcomp window.** The engine plays into a
   [compose-dcomp](https://github.com/edde746/compose-dcomp) window
-  (`dev.edde746:compose-dcomp-host` 0.2.0, which the module depends on, with
+  (`dev.edde746:compose-dcomp-host` 0.5.0, which the module depends on, with
   the Compose Multiplatform it is built for, 1.13.0): no AWT. The app runs
   its UI with `runDirectCompositionWindow` and follows compose-dcomp's own
   requirements (its shims first on the runtime class path, its native library).
