@@ -240,10 +240,11 @@ header says what it covers. "PR" is `ci.yml`, "main" is `publish.yml`.
 | `test_build_process.sh` | the Swift driver's process launch: output capture and exit codes | main |
 | `platforms/linux/test.sh` | the linux driver's build plan and configure flags, all tools stubbed | PR |
 | `platforms/windows/test_pin_packages.py` (python3) | `pin_packages.py` rewrites winbuild's packages onto the pins | PR |
-| `test_ao_avfoundation_fallback.sh` | AVPlayer sink: PCM fallback, no-resource-request log, clock anchor; the test drives the clock and feed ticks (macOS) | PR |
-| `test_ao_avfoundation_pcm_clock.sh` | PCM sink: the clock starts over audio the renderer holds, an automatic flush feeds again without a rate change, a clock stopped from outside is left to the player, a reset after EOF stops it, a notification after uninit finds no AO (patches 0058, 0059; macOS) | PR |
+| `test_ao_avfoundation_fallback.sh` | AVPlayer sink: PCM fallback, no-resource-request log, clock anchor, audio after an EOF, a player that ran dry plays on; the test drives the clock and feed ticks (macOS) | PR |
+| `test_ao_avfoundation_pcm_clock.sh` | PCM sink: the clock starts over audio the renderer holds, an automatic flush feeds again without a rate change, a clock stopped from outside is left to the player, a reset after EOF stops it, a notification after uninit finds no AO, a core without audio is asked every 50 ms and not while paused (patches 0058, 0059, 0061; macOS) | PR |
 | `test_ao_audiounit_no_layout.sh` | AudioUnit output: on a route without a channel layout a stereo grant opens and a surround grant still fails; an unreadable layout is freed once (patch 0060; macOS, as Mac Catalyst) | PR |
 | `test_ao_compressed_audio_option.sh` | the compressed-audio option contract (patch 0019) | main |
+| `test_ao_drain.sh` | what a pull audio output holds after its last read plays out, pauses and resumes, and a seek drops it without a wait (patches 0247, 0248) | PR |
 | `test_ao_pcm_lookahead.sh` | bounded PCM lookahead (patch 0015) | main |
 | `test_ao_probe_refusal.sh` | the compressed-audio loader refuses reads past the write head | main |
 | `test_ao_spatial.sh`, `test_spatial_*.sh` | spatial audio; see [docs/apple.md](docs/apple.md#its-tests) | PR, main |
@@ -255,10 +256,11 @@ header says what it covers. "PR" is `ci.yml`, "main" is `publish.yml`.
 | `test_avf_osd_color.sh` | an overlay buffer carries the colour of the SDR video under it, and none over HDR or untagged video, whatever a pool buffer held (patch 0052; macOS) | main |
 | `test_avf_osd_damage.sh` | an overlay buffer drawn by tile, whatever it held, ends up exactly as a full clear and blend of the frame (patch 0048) | main |
 | `test_avf_osd_layer_geometry.sh` | the inline OSD layer's placement (macOS) | main |
-| `test_avf_pip_frame_space_osd.sh` | frame-space OSD geometry for PiP | main |
+| `test_avf_pip_frame_space_osd.sh` | frame-space OSD geometry for PiP, with a crop, and the level its subtitles get over HDR | main |
 | `test_avf_queue_lead.sh` | how far ahead vo_avfoundation enqueues frames: on tvOS past where the video and OSD layers disagree on a frame's refresh, unchanged at 50 Hz and up (patch 0054) | main |
 | `test_avf_shader_target.sh` | the size vo_avfoundation renders `--glsl-shaders` at, and the part of the frame that fills it, per display-layer gravity | main |
 | `test_avf_timebase_servo.sh` | the timebase servo and rate decisions | main |
+| `test_vt_rotate.sh` | a hardware-decoded frame turned upright: orientation, size, format and range, crop, pixel aspect, colour and Dolby Vision attachments (patch 0062) (macOS) | PR, main |
 | `test_audio_passthrough_fallback.sh` | the player's AO failure handling and PCM fallback (patch 0040) | PR |
 | `test_audio_reload_held_frame.sh` | an AO reload with a held frame still opens the next AO (patch 0034) | PR, main |
 | `test_audiotrack_timing.sh` | AudioTrack clock, writes, passthrough, recreate retry, stream silence, pause, the passthrough resume and the core's resume clock (patch 0144), a track whose core has no audio waiting instead of writing nothing (0150), a passthrough head read once per clock sample (0154), the audio priority a passthrough track opens at (0155), a PCM timestamp extrapolated on its own clock (0156), and a PCM timestamp ahead of the head or from before the flush left unused (0157) | PR, main |
@@ -270,22 +272,23 @@ header says what it covers. "PR" is `ci.yml`, "main" is `publish.yml`.
 | `test_demux_mkv_defer_tags.sh` | Matroska Tags behind the clusters wait for the Cues on network streams and nowhere else; tags read after opening reach only the file's metadata (patch 0240) | PR, main |
 | `test_demux_raw_input_bytes.sh` | bytes a stream reads during a low level seek show in demuxer-cache-state's `raw-input-bytes` at once, and the total a client samples never goes back or counts a byte twice (patch 0244) | PR, main |
 | `test_demux_refresh.sh` | a refresh seek queues nothing twice and keeps the next subtitle (patch 0208) | PR, main |
-| `test_http_persistent.sh` | HTTP keeps its connection across seeks, byte for byte, against servers that keep alive, close, ignore Range, send chunked bodies, redirect, cut a reply short, stall, go silent or leave the last byte out of a Content-Range, and changes nothing on the wire without the new options (FFmpeg patches 0080, 0081, 0082; builds a minimal host FFmpeg) | PR, main |
+| `test_http_persistent.sh` | HTTP keeps its connection across seeks, byte for byte, against servers that keep alive, close, ignore Range, send chunked bodies, redirect, cut a reply short, stall, slow down, go silent or leave out the size or the last byte of a Content-Range, and changes nothing on the wire without the new options (FFmpeg patches 0080, 0081, 0082, 0083; builds a minimal host FFmpeg) | PR, main |
 | `test_lavc_busy_policy.sh` | decoders that wake the filter themselves are not spun | PR, main |
-| `test_libass_series.sh` | the libass series: change detection, renderer handoff, shape cache, a frame's events however the track changed (event blocks), cache keys whatever their padding holds, layers a clip hides | main |
+| `test_ivtc_timing.sh` | `deinterlace=ivtc` ends where its input does on constant-rate and soft-telecined film and over lost frames, and restarts after a seek or a timestamp jump (patch 0207; needs `ffmpeg`) | PR |
+| `test_libass_series.sh` | the libass series: change detection, animation boundaries and seeks, renderer handoff, retained images after resize, shape cache, a frame's events however the track changed (event blocks), cache keys whatever their padding holds, layers a clip hides, override integer limits, the same frame from one thread and eight | main |
 | `test_libass_rounding.c` | ARMv7 VFP rounding; cross-compile and run on an ARMv7 device (header) | manual |
 | `test_libass_key_padding.c` | the cache key harness of `test_libass_series.sh` on the one ABI that pads those keys; cross-compile and run on an ARMv7 device (header) | manual |
 | libass `checkasm` | the 32-bit ARM NEON kernels against the C ones, byte for byte; libass' own tool, built with the series for `armeabi-v7a`, run on an ARMv7 device | manual |
 | `test_mediacodec_crop.sh` | MediaCodec output crop parsing | PR, main |
 | `test_mediacodec_dv_filter.sh` | the Dolby Vision access-unit filter (patch 0101) | main |
-| `test_mediacodec_eos.sh` | end of stream through the async decoder after a flush | PR, main |
+| `test_mediacodec_eos.sh` | end of stream, format changes and timestamps through the async decoder across flushes | PR, main |
 | `test_mediacodec_error.sh` | codec errors stay the decoder's answer across seeks | PR, main |
 | `test_mediacodec_flush.sh` | when a flush reaches the codec | PR, main |
 | `test_mediacodec_geometry.sh` | vo_mediacodec geometry (patch 0100) | main |
 | `test_mediacodec_input.sh` | an access unit too large for its input buffer is dropped whole | PR, main |
-| `test_mediacodec_letterbox.sh` | the OSD plane's letterbox fill | PR, main |
+| `test_mediacodec_letterbox.sh` | the OSD plane's letterbox fill, its repaint after a resize, and composing without memory for a canvas | PR, main |
 | `test_mediacodec_osd.sh` | the shared subtitle render-ahead pipeline (patch 0031), a delayed plane repeating an unchanged frame (0214), and when a static OSD is settled (0153) | main |
-| `test_mediacodec_paused.sh` | a paused decoder is not polled and never holds the decode thread | PR, main |
+| `test_mediacodec_paused.sh` | a paused decoder is not polled and never holds the decode thread; the frames queued at the end of a file are shown (patch 0158) | PR, main |
 | `test_mediacodec_rate.sh` | the `media3_rate` operating-rate option | PR, main |
 | `test_mediacodec_rebind.sh` | OSD surface retirement without rebuilding the decoder; a letterbox-fill change repaints (patch 0143) | PR, main |
 | `test_mediacodec_rendered.sh` | the rendered-frame feedback ring | PR, main |
@@ -299,8 +302,10 @@ header says what it covers. "PR" is `ci.yml`, "main" is `publish.yml`.
 | `test_player_video_restart.sh` | restored video syncs to already-running audio (patch 0210) | PR |
 | `test_spdif_truehd_branch.sh` | TrueHD units keep their IEC 61937 carrier offsets across seamless-branch timing jumps (patch 0039) | PR, main |
 | `test_tcp_family_lookup.sh` | per-family hostname lookup and connection race (patch 0029) | PR, main |
+| `test_vd_hwdec_fallback.sh` | a hardware decoder that fails mid-stream gets a whole keyframe interval to recover, and the next decoding method starts with a keyframe (patch 0025) | PR |
 | `test_tls_numeric_host.sh` | with `tls_verify`, an IPv4 or IPv6 literal host takes only a certificate for that address, a name only one for that name, `verifyhost` overrides either, and nothing changes with verification off (FFmpeg patch 0044; builds a minimal host FFmpeg with OpenSSL) | PR, main |
 | `test_android_glue.sh` | the mpv-android JNI glue; see [docs/android.md](docs/android.md#tests) | PR, main |
+| `test_videotoolbox_dovi.sh` | the VideoToolbox hwaccel's HEVC samples and Dolby Vision sessions: prefix SEIs sent once, a missing or unconvertible RPU replaced by the last good one, a session that decodes nothing reopened as plain HEVC, profile 8 compatibility ids, the profile 7 mode settled per session (FFmpeg patches 0002, 0003, 0009, 0014, 0016) | PR, main |
 
 ## Debug symbols
 

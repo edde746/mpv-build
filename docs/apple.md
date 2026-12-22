@@ -168,7 +168,8 @@ together. Three things outside libmpv decide whether it stays there:
   42 ms the first time in a process and about 26 ms after the last output
   deactivated it, during which nothing else of the file starts. The first
   video frame no longer waits for that (patch 0046), the start of playback
-  does.
+  does, unless the frame itself waits for the network: then the output
+  opens meanwhile.
 - **Do not hold the main thread.** `vo=avfoundation` reads and changes the
   display layer on the main thread and waits for it: once when the VO is
   created (patch 0047; seven times before it) and once for each change of the
@@ -181,6 +182,25 @@ together. Three things outside libmpv decide whether it stays there:
   Cues and Tags at the end: three connections before the first frame against
   one for a file with only the Cues there, 220 ms against 90 ms with 50 ms
   per response. An MP4 with its `moov` at the end pays the same.
+
+## The display layer's clock
+
+vo_avfoundation sets the display layer's `controlTimebase` and stamps samples
+on it. Its time is not the playback position:
+
+- With `avfoundation-presentation=media` (the default on iOS and macOS) it
+  runs at the playback speed, but stamps never go back (patch 0050): after a
+  seek back, or in the next file, the clock runs on from the latest stamp
+  before it. It drops to 0 while a seek or a new file waits for its first
+  frame.
+- With `host` (tvOS always, macOS through `MpvAppleOutput`) it is mpv's
+  monotonic time.
+
+A host that hands AVKit a time range on this clock
+(`pictureInPictureControllerTimeRangeForPlayback`) starts it at the clock's
+time less mpv's `time-pos`, never at zero, and calls
+`invalidatePlaybackState()` when the two drift apart: after a seek, at a
+speed other than 1 or after a stall.
 
 ## AVPlayer passthrough output
 

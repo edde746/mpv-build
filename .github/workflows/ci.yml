@@ -137,6 +137,10 @@ jobs:
                 subprocess.run(['bash', 'scripts/test_sd_ass_seen_packets.sh', str(dest)], check=True)
               if component == 'mpv':
                 subprocess.run(['bash', 'scripts/test_demux_raw_input_bytes.sh', str(dest)], check=True)
+                subprocess.run(['bash', 'scripts/test_ivtc_timing.sh', str(dest)], check=True)
+                subprocess.run(['bash', 'scripts/test_ao_drain.sh', str(dest)], check=True)
+              if component == 'mpv' and group != 'android':
+                subprocess.run(['bash', 'scripts/test_vd_hwdec_fallback.sh', str(dest)], check=True)
               if component == 'mpv' and group == 'apple':
                 # The player's half of the passthrough fallback: plain C, no
                 # Apple frameworks.
@@ -167,6 +171,9 @@ jobs:
                 # patched mpv and FFmpeg headers of both android trees.
                 subprocess.run(['bash', 'scripts/test_android_glue.sh', str(dest),
                                 str(work / 'ffmpeg-android')], check=True)
+              if component == 'ffmpeg' and group == 'apple':
+                # Plain C against a VideoToolbox stand-in.
+                subprocess.run(['bash', 'scripts/test_videotoolbox_dovi.sh', str(dest)], check=True)
               if component == 'ffmpeg' and group == 'android':
                 subprocess.run(['bash', 'scripts/test_mediacodec_input.sh', str(dest)], check=True)
                 subprocess.run(['bash', 'scripts/test_mediacodec_eos.sh', str(dest)], check=True)
@@ -275,6 +282,10 @@ jobs:
       # A real RemoteIO unit (Mac Catalyst) whose channel layout query fails.
       - name: Test AudioUnit without a channel layout
         run: bash scripts/test_ao_audiounit_no_layout.sh
+
+      # Real CoreVideo buffers through a VideoToolbox rotation session.
+      - name: Test hardware frame rotation
+        run: bash scripts/test_vt_rotate.sh
 
       # The Swift side exactly as libmpv's tvOS slice compiles it, against the
       # pinned SpatialAudioBridge; only the Rust core is left to publish.
