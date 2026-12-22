@@ -444,7 +444,7 @@ static void test_av1_sequence_header_in_extradata(void)
     int seq = 0, seq_size = 0, shed[2] = {0};
 
     for (int pos = 0; pos < starts[1]; ) {
-        int hdr = 1 + ((av1_sample[pos] >> 2) & 1), len;
+        int hdr = 1 + ((av1_sample[pos] >> 2) & 1), len = 0;
         int sz = obu_size(av1_sample + pos + hdr, starts[1] - pos - hdr, &len);
         if (((av1_sample[pos] >> 3) & 0xf) == AV1_OBU_SEQUENCE_HEADER) {
             seq = pos;
