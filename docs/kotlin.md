@@ -155,16 +155,21 @@ first it is shown in, for its whole life: a later window gets no video from it,
 so another window takes another engine. Another engine at the same place is
 another video: nothing of the last one carries over.
 
+Compose it only once the window's `onReady` has returned. A failure before
+that ends the window without `onCloseRequest`, so there is no moment to release
+the engine, and its video would outlive the window.
+
 - **Windows:** mpv (`vo=gpu-next`, d3d11) renders into a disabled child window
   of the compose-dcomp window, covering its client area, under the window's
   DirectComposition visuals; all input goes to Compose. HDR passthrough as
   mpv decides it (`target-colorspace-hint`).
   On release mpv terminates first, with its window still there; the child
   then paints its own black and goes when the video element leaves
-  composition, or at once when the element isn't composed; `RELEASED` comes
-  once it is destroyed. A release that comes while the child is being made
-  waits for it, and one that comes first means no child is made. A release
-  never waits on the UI thread.
+  composition, or at once when the element isn't composed. `RELEASED` comes
+  once mpv has terminated, with the child still there while the element is
+  composed; without the element, once the child is destroyed too. A release
+  that comes while the child is being made waits for it, and one that comes
+  first means no child is made. A release never waits on the UI thread.
 - **Linux:** mpv renders through EGL into a Wayland subsurface below the
   window's surface, over the video element's bounds, on the window's own
   connection (zero-copy VAAPI decoding; HDR described to the compositor through

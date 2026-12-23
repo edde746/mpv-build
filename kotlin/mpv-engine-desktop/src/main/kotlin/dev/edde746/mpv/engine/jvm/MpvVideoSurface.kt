@@ -19,6 +19,9 @@ import dev.composedcomp.DirectCompositionWindowScope
  * The engine starts mpv once this has been composed; after [MpvPlayerEngine.release] it attaches nothing. An engine
  * plays into one window, the first it is shown in, for its whole life: another window takes another engine. The video
  * lives on the window: close the window only once [MpvPlayerEngine.awaitReleased] answers [ReleaseOutcome.RELEASED].
+ *
+ * Compose it only once the window's `onReady` has returned. A failure before that ends the window without
+ * `onCloseRequest`, so there is no moment to release the engine, and its video would outlive the window.
  */
 @Composable
 public fun MpvVideoSurface(engine: MpvPlayerEngine, window: DirectCompositionWindowScope, modifier: Modifier = Modifier) {
