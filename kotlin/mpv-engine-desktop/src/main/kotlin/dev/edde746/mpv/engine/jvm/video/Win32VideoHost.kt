@@ -16,6 +16,7 @@ import dev.composedcomp.DirectCompositionWindowScope
 import dev.composedcomp.UnsafeNativeHandleApi
 import dev.edde746.mpv.engine.EngineLog
 import dev.edde746.mpv.engine.HardwareDecoder
+import dev.edde746.mpv.engine.jvm.MPV_SDR_WHITE
 import dev.edde746.mpv.engine.jvm.core.MpvCore
 import dev.edde746.mpv.engine.jvm.os.Dxgi
 import dev.edde746.mpv.engine.jvm.os.Win32
@@ -134,6 +135,12 @@ internal class Win32VideoHost(private val windowClass: String, private val log: 
         // what it shows, every video's blacks and shadows come out lifted against black letterbox bars. An HDR10
         // display maps PQ itself. A user's `--mpv-opt target-contrast=…` still wins.
         "target-contrast" to "inf",
+        // SDR white, text subtitles and image subtitles at 203 cd/m². mpv's own defaults take the first two from
+        // Windows' SDR white level, which also moves the target HDR is tone-mapped to on an SDR display, and draw
+        // image subtitles over HDR at 1000. The app sets the white of an HDR output ([MpvPlayerEngine.setSdrWhite]).
+        "hdr-reference-white" to MPV_SDR_WHITE,
+        "sub-hdr-peak" to "sdr",
+        "image-subs-hdr-peak" to "sdr",
         "tone-mapping" to "auto",
         // libplacebo regenerates its tone-mapping LUT whenever the frame's HDR metadata moves, which peak detection and
         // HDR10+ per-scene metadata do every frame. Qualcomm's D3D11 driver has no host-visible upload path, so each

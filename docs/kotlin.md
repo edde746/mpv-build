@@ -116,6 +116,10 @@ The app passes in what is its own:
   excludes it (`exclude(group = "dev.edde746", module = "mpv-subtitle-fonts")`);
   without fonts there the engine doesn't start, and every `load` fails naming
   the missing assets.
+- **Subtitle brightness over HDR.** Some TVs show subtitles far too bright over
+  HDR video. `MpvPlayerEngine.setHdrSubtitleBrightness(percent)` on Android dims
+  them there and nowhere else; an app that offers it as a setting sends it as
+  playback starts and whenever it changes.
 
 ### Desktop engine
 

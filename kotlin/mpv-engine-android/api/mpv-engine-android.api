@@ -145,6 +145,7 @@ public final class dev/edde746/mpv/engine/android/MpvPlayerEngine : dev/edde746/
 	public fun setDolbyVisionConversion (Ldev/edde746/mpv/engine/DolbyVisionConversion;)V
 	public final fun setFrameRateSwitching (Z)V
 	public fun setHdrOutput (ZLkotlin/jvm/functions/Function1;)V
+	public final fun setHdrSubtitleBrightness (I)V
 	public fun setListener (Ldev/edde746/mpv/engine/PlayerEngineListener;)V
 	public fun setMuted (Z)V
 	public fun setPaused (Z)V

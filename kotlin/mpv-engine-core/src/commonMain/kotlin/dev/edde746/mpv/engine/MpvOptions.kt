@@ -48,7 +48,7 @@ public val COMMON_MPV_OPTIONS: Map<String, String> = linkedMapOf(
     "load-context-menu" to "no",
     // Nor scripts from a config directory (the Apple engine has one, for its subtitle font).
     "load-scripts" to "no",
-    // An HTTPS stream checks the server's certificate and name, which mpv has FFmpeg skip unless this is set; the
+    // An HTTPS stream checks the server's certificate and name, mpv's own default, set here so no build changes it; the
     // stream's redirects and HLS segments carry the load's headers and the stream's tokens. FFmpeg's TLS (OpenSSL;
     // GnuTLS on Linux) doesn't read the platform's trust store, so each engine also sets `tls-ca-file`: by default to
     // the platform's roots written out as PEM, else to the roots the app passes it. A line of the user's mpv.conf

@@ -107,6 +107,12 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
      */
     private var outgoing: Outgoing? = null
 
+    /** The current load's reloads as a live stream ([LoadRequest.live]); null for any other, and once it was stopped. */
+    private var live: LiveReload? = null
+
+    /** What the engine has yet to do about the live file's end ([takeLiveEnd]). */
+    private var liveEnd: LiveEnd? = null
+
     /** A new load's id, from any thread: [PlayerEngine.load] returns it, [load] starts it. */
     public fun nextLoadId(): Long = loadIds.addAndFetch(1L)
 
@@ -114,12 +120,57 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
      * The load [id] ([nextLoadId]) went out: a new file, and every state from now on is that load's. Until mpv starts
      * its file ([startFile]) the track lists mpv reports are the replaced file's, and the load's tracks stay empty.
      */
-    public fun load(id: Long) {
-        outgoing = Outgoing(state, open, startFilePending, frameShown, isFileLoaded, httpStatus, earlierHttpStatus, errorLine, videoTracks, cacheState, outgoing)
+    public fun load(id: Long): Unit = load(id, live = false)
+
+    /**
+     * [load], of a [live] file ([LoadRequest.live]) or not. A live stream that ends after it played, whether mpv read
+     * its end or failed on it, isn't the load's end: the state goes on buffering, and the engine loads the stream again
+     * ([takeLiveEnd]). The file opens with [fileProperties].
+     */
+    public fun load(id: Long, live: Boolean) {
+        outgoing = Outgoing(
+            state, open, startFilePending, frameShown, isFileLoaded, httpStatus, earlierHttpStatus, errorLine, videoTracks, cacheState,
+            this.live, outgoing,
+        )
         open = true
         startFilePending = true
+        this.live = if (live) LiveReload() else null
+        liveEnd = null
         newFile(state.copy(loadId = id))
     }
+
+    /**
+     * The current load's own values as mpv's properties, set with [MpvLoad.fileProperties] before each `loadfile`: mpv
+     * pauses a file at its end (`keep-open-pause`), which would carry into a live stream loaded again there, so not one
+     * the engine reloads ([load] with `live`), whose last end the engine pauses at ([LiveEnd.Pause]). An engine that
+     * never loads a file as live needs none of them: `yes` is mpv's own.
+     */
+    public val fileProperties: Map<String, String>
+        get() = mapOf("keep-open-pause" to if (live != null) "no" else "yes")
+
+    /**
+     * The app stops the file (mpv's `stop`), which the engine tells before it sends the command: a reload of its live
+     * stream, due or under way, goes, and no later end of it is reloaded.
+     */
+    public fun stop() {
+        if (live?.reloading == true) open = false
+        live = null
+        liveEnd = null
+        set(state)
+    }
+
+    /**
+     * What the engine does now that the current load's live file ended, once per end; null when nothing is due. The
+     * engine asks after every event and property it hands in here.
+     */
+    public fun takeLiveEnd(): LiveEnd? = liveEnd.also { liveEnd = null }
+
+    /**
+     * The delay of [reload] passed ([LiveEnd.Reload.delayMs]). True when the reload is still due: the engine then sends
+     * the load's file again under the same load id, as [LoadRequest] opened it. False once a stop, another load or a
+     * seek back into what is still cached came first.
+     */
+    public fun reload(reload: LiveEnd.Reload): Boolean = live?.send(reload) == true
 
     /**
      * mpv refused the last load ([load]) before it replaced the file: a value of the file or its `loadfile`, which the
@@ -148,6 +199,8 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
         errorLine = before.errorLine
         videoTracks = before.videoTracks
         cacheState = before.cacheState
+        live = before.live
+        liveEnd = live?.due
         val file = before.state
         set(
             state.copy(
@@ -218,6 +271,8 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
         open = true
         startFilePending = false
         outgoing = null
+        live?.started()
+        liveEnd = null
         newFile(state)
     }
 
@@ -237,6 +292,7 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
     public fun playbackRestart(): Boolean {
         if (startFilePending) return false
         frameShown = true
+        live?.shown()
         // A seek in place mpv ran too fast to report `seeking` for ends here.
         if (!seeking) seekingInPlace = false
         set(state.copy(playbackRestarts = state.playbackRestarts + 1))
@@ -250,11 +306,21 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
      * file. An error ends it as [EngineError]: the line the log named the failure with (else [message]), the HTTP
      * status FFmpeg logged and mpv's [error] as the kind ([MpvState.errorKind]); the file's end keeps it loaded. A stop
      * before `file-loaded` (a newer load, a stop, a release) is the app's own doing, not an error, but an open that
-     * failed and was then abandoned ends just so: it logs a warning with the last error line.
+     * failed and was then abandoned ends just so: it logs a warning with the last error line. A live stream's end or
+     * error is reloaded instead ([takeLiveEnd]) until its tries are spent.
      */
     public fun endFile(reason: Int, error: Int, message: String) {
-        if (startFilePending || reason == END_FILE_REASON_REDIRECT) return
+        // Until a sent reload's own file starts, an end is the file's it replaces.
+        if (startFilePending || reason == END_FILE_REASON_REDIRECT || live?.sent == true) return
         val abandoned = open && !isFileLoaded
+        val ended = reason == END_FILE_REASON_EOF || reason == END_FILE_REASON_ERROR
+        if (ended && reloads(if (reason == END_FILE_REASON_ERROR) "failed: ${errorLine ?: message}" else "ended")) {
+            isFileLoaded = false
+            set(state)
+            return
+        }
+        live?.over()
+        liveEnd = null
         open = false
         isFileLoaded = false
         when (reason) {
@@ -317,7 +383,8 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
      * and hands its client queued events first, so a status that comes after the file's error goes to that error. The
      * status is the stream's
      * ([EngineState.httpErrorStatus]) unless mpv then fails to open an external file (a subtitle's `sub-add`: "Can not
-     * open external file <url>."), whose open logged it. A transport fault ([OpenFailureLog.isTransportFault]) latches
+     * open external file <url>."), whose open logged it; FFmpeg reaching the stream again ("Reconnected at 565588.",
+     * mpv-build's FFmpeg patch 0084) takes it back, as that end isn't the stream failing any more. A transport fault ([OpenFailureLog.isTransportFault]) latches
      * [EngineState.transportFault] for the file. Before the file's first frame, a line mpv gives a stream up on
      * ([OpenFailureLog.cause]) fails the file: mpv plays on with the other stream and never ends it.
      */
@@ -333,6 +400,11 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
             earlierHttpStatus = null
             set(state.copy(httpErrorStatus = httpStatus))
         }
+        if (state.error == null && text.contains(RECONNECTED)) {
+            httpStatus = null
+            earlierHttpStatus = null
+            set(state.copy(httpErrorStatus = null))
+        }
         if (error && text.isNotBlank()) errorLine = log.redact(text)
         if (!state.transportFault && OpenFailureLog.isTransportFault(warning, prefix, text)) set(state.copy(transportFault = true))
         if (open && !startFilePending && !frameShown && state.error == null) {
@@ -347,7 +419,17 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
     private fun openFailed(line: String, kind: EngineErrorKind) {
         val failure = EngineError(log.redact(line.trim()), httpStatus, kind)
         log.w(TAG) { "the open failed on mpv's log: $failure" }
-        set(state.copy(error = failure))
+        fail(failure)
+    }
+
+    /** The file ended or failed ([how]): true when it is a live stream that is reloaded ([LiveReload.ended]). */
+    private fun reloads(how: String): Boolean {
+        val stream = live ?: return false
+        if (stream.due != null) return true
+        val reload = stream.ended(state.fileFormat, state.fileSizeBytes, frameShown) ?: return false
+        liveEnd = reload
+        log.w(TAG) { "the live stream $how; reload ${reload.attempt} of ${LiveReload.MAX_TRIES} in ${reload.delayMs} ms" }
+        return true
     }
 
     /** mpv reports [name], one of [DOUBLES], as [value]; a value that isn't finite is none ([unavailable]). */
@@ -406,8 +488,15 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
         set(state.copy(stats = reading))
     }
 
-    /** The file fails for a reason of the engine's own: mpv didn't start, refused the loadfile, a vo or decoder failed. */
-    public fun fail(error: EngineError): Unit = set(state.copy(error = error))
+    /**
+     * The file fails for a reason of the engine's own: mpv didn't start, refused the loadfile, a vo or decoder failed.
+     * Loading a live stream again mends none of these: its reloads end.
+     */
+    public fun fail(error: EngineError) {
+        live = null
+        liveEnd = null
+        set(state.copy(error = error))
+    }
 
     /**
      * [state] when it is due to go to the engine's listener, then the one published; null when it isn't. mpv reports
@@ -453,7 +542,9 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
         val s = state
         set(
             when (name) {
-                "time-pos" -> s.copy(positionSeconds = value as Double? ?: 0.0)
+                "time-pos" -> s.copy(positionSeconds = value as Double? ?: 0.0).also {
+                    if (value != null && frameShown) live?.played(it.positionSeconds)
+                }
                 "duration" -> (value as Double? ?: 0.0).let { duration ->
                     s.copy(durationSeconds = duration, cacheEndSeconds = cacheState?.let { MpvState.cacheEnd(it, duration) })
                 }
@@ -469,7 +560,7 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
                     seeking = value as Boolean? ?: false
                     if (!seeking) seekingInPlace = false
                 }
-                "eof-reached" -> s.copy(eof = value as Boolean? ?: false)
+                "eof-reached" -> s.copy(eof = reachedEnd(value as Boolean? ?: false))
                 "seekable" -> s.copy(seekable = value as Boolean? ?: false)
                 "container-fps" -> s.also { containerFps = (value as Double?)?.takeIf { it > 0 } }.withMedia()
                 "estimated-vf-fps" -> s.also { estimatedFps = value as Double? }.withRateFactor()
@@ -509,6 +600,22 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
                 else -> error("mpv's $name has no mapping")
             },
         )
+    }
+
+    /**
+     * mpv's `eof-reached` ([reached]) as [EngineState.eof]. A live stream that is reloaded for it hasn't ended, and one
+     * that plays on from its cache (a seek back) needs no reload any more.
+     */
+    private fun reachedEnd(reached: Boolean): Boolean {
+        val stream = live ?: return reached
+        if (!reached) {
+            // Of a file that ended by its end-file (a reload that didn't open) it is only the last value mpv had.
+            if (isFileLoaded && stream.playsOn()) liveEnd = null
+            return false
+        }
+        if (stream.sent || reloads("ended")) return false
+        liveEnd = LiveEnd.Pause
+        return true
     }
 
     /**
@@ -580,14 +687,15 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
 
     /** [next] with what the lifecycle and the platform's hold decide: the pause reported, [EngineState.loaded], [EngineState.buffering]. */
     private fun set(next: EngineState) {
+        val reloading = live?.reloading == true
         state = next.copy(
             paused = heldPaused ?: mpvPaused,
-            loaded = frameShown,
+            loaded = frameShown || reloading,
             buffering = MpvState.buffering(
                 open = open,
                 failed = next.error != null,
                 eof = next.eof,
-                firstFrameShown = frameShown,
+                firstFrameShown = frameShown && !reloading,
                 held = heldPaused != null,
                 pausedForCache = pausedForCache,
                 seeking = seeking && !seekingInPlace,
@@ -609,6 +717,7 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
         val errorLine: String?,
         val videoTracks: List<MpvState.VideoTrack>,
         val cacheState: JsonObject?,
+        val live: LiveReload?,
         /** What this file's load replaced, while that load's file hasn't started ([outgoing]). */
         val previous: Outgoing?,
     ) {
@@ -671,6 +780,9 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
 
         /** How mpv's log line starts when an external file (a subtitle's `sub-add`) failed to open. */
         private const val EXTERNAL_FILE_FAILED = "Can not open external file"
+
+        /** What FFmpeg's HTTP client logs once a lost stream answers again, followed by the offset. */
+        private const val RECONNECTED = "Reconnected at "
 
         private val FORMATS: Map<String, Format> = DOUBLES.associateWith { Format.DOUBLE } + FLAGS.associateWith { Format.FLAG } +
             (TEXTS + AUDIO_DEVICE_TEXTS).associateWith { Format.TEXT }

@@ -529,6 +529,21 @@ sealed interface dev.edde746.mpv.engine/BundledShaders { // dev.edde746.mpv.engi
     }
 }
 
+sealed interface dev.edde746.mpv.engine/LiveEnd { // dev.edde746.mpv.engine/LiveEnd|null[0]
+    final class Reload : dev.edde746.mpv.engine/LiveEnd { // dev.edde746.mpv.engine/LiveEnd.Reload|null[0]
+        final val attempt // dev.edde746.mpv.engine/LiveEnd.Reload.attempt|{}attempt[0]
+            final fun <get-attempt>(): kotlin/Int // dev.edde746.mpv.engine/LiveEnd.Reload.attempt.<get-attempt>|<get-attempt>(){}[0]
+        final val delayMs // dev.edde746.mpv.engine/LiveEnd.Reload.delayMs|{}delayMs[0]
+            final fun <get-delayMs>(): kotlin/Long // dev.edde746.mpv.engine/LiveEnd.Reload.delayMs.<get-delayMs>|<get-delayMs>(){}[0]
+    }
+
+    final object Pause : dev.edde746.mpv.engine/LiveEnd { // dev.edde746.mpv.engine/LiveEnd.Pause|null[0]
+        final fun equals(kotlin/Any?): kotlin/Boolean // dev.edde746.mpv.engine/LiveEnd.Pause.equals|equals(kotlin.Any?){}[0]
+        final fun hashCode(): kotlin/Int // dev.edde746.mpv.engine/LiveEnd.Pause.hashCode|hashCode(){}[0]
+        final fun toString(): kotlin/String // dev.edde746.mpv.engine/LiveEnd.Pause.toString|toString(){}[0]
+    }
+}
+
 sealed interface dev.edde746.mpv.engine/ShaderFile { // dev.edde746.mpv.engine/ShaderFile|null[0]
     final class Bundled : dev.edde746.mpv.engine/ShaderFile { // dev.edde746.mpv.engine/ShaderFile.Bundled|null[0]
         constructor <init>(kotlin/String) // dev.edde746.mpv.engine/ShaderFile.Bundled.<init>|<init>(kotlin.String){}[0]
@@ -1181,6 +1196,8 @@ final class dev.edde746.mpv.engine/MpvAudioPlayer : dev.edde746.mpv.engine/Audio
 final class dev.edde746.mpv.engine/MpvLifecycle { // dev.edde746.mpv.engine/MpvLifecycle|null[0]
     constructor <init>(dev.edde746.mpv.engine/EngineLog = ...) // dev.edde746.mpv.engine/MpvLifecycle.<init>|<init>(dev.edde746.mpv.engine.EngineLog){}[0]
 
+    final val fileProperties // dev.edde746.mpv.engine/MpvLifecycle.fileProperties|{}fileProperties[0]
+        final fun <get-fileProperties>(): kotlin.collections/Map<kotlin/String, kotlin/String> // dev.edde746.mpv.engine/MpvLifecycle.fileProperties.<get-fileProperties>|<get-fileProperties>(){}[0]
     final val held // dev.edde746.mpv.engine/MpvLifecycle.held|{}held[0]
         final fun <get-held>(): kotlin/Boolean // dev.edde746.mpv.engine/MpvLifecycle.held.<get-held>|<get-held>(){}[0]
 
@@ -1205,17 +1222,21 @@ final class dev.edde746.mpv.engine/MpvLifecycle { // dev.edde746.mpv.engine/MpvL
     final fun hold(kotlin/Boolean) // dev.edde746.mpv.engine/MpvLifecycle.hold|hold(kotlin.Boolean){}[0]
     final fun keepOutgoing(): dev.edde746.mpv.engine/MpvLifecycle.KeptEvents // dev.edde746.mpv.engine/MpvLifecycle.keepOutgoing|keepOutgoing(){}[0]
     final fun load(kotlin/Long) // dev.edde746.mpv.engine/MpvLifecycle.load|load(kotlin.Long){}[0]
+    final fun load(kotlin/Long, kotlin/Boolean) // dev.edde746.mpv.engine/MpvLifecycle.load|load(kotlin.Long;kotlin.Boolean){}[0]
     final fun logLine(kotlin/String, kotlin/Boolean, kotlin/String = ..., kotlin/Boolean = ...) // dev.edde746.mpv.engine/MpvLifecycle.logLine|logLine(kotlin.String;kotlin.Boolean;kotlin.String;kotlin.Boolean){}[0]
     final fun nextLoadId(): kotlin/Long // dev.edde746.mpv.engine/MpvLifecycle.nextLoadId|nextLoadId(){}[0]
     final fun outputRange(dev.edde746.mpv.engine/DynamicRange?) // dev.edde746.mpv.engine/MpvLifecycle.outputRange|outputRange(dev.edde746.mpv.engine.DynamicRange?){}[0]
     final fun playbackRestart(): kotlin/Boolean // dev.edde746.mpv.engine/MpvLifecycle.playbackRestart|playbackRestart(){}[0]
     final fun playbackRestartOf(kotlin/Long?): kotlin/Boolean // dev.edde746.mpv.engine/MpvLifecycle.playbackRestartOf|playbackRestartOf(kotlin.Long?){}[0]
     final fun publishable(): dev.edde746.mpv.engine/EngineState? // dev.edde746.mpv.engine/MpvLifecycle.publishable|publishable(){}[0]
+    final fun reload(dev.edde746.mpv.engine/LiveEnd.Reload): kotlin/Boolean // dev.edde746.mpv.engine/MpvLifecycle.reload|reload(dev.edde746.mpv.engine.LiveEnd.Reload){}[0]
     final fun republish() // dev.edde746.mpv.engine/MpvLifecycle.republish|republish(){}[0]
     final fun seekInPlace() // dev.edde746.mpv.engine/MpvLifecycle.seekInPlace|seekInPlace(){}[0]
     final fun startFile() // dev.edde746.mpv.engine/MpvLifecycle.startFile|startFile(){}[0]
     final fun startFileOf(kotlin/Long?): kotlin/Boolean // dev.edde746.mpv.engine/MpvLifecycle.startFileOf|startFileOf(kotlin.Long?){}[0]
     final fun stats(dev.edde746.mpv.engine/PlaybackStats?) // dev.edde746.mpv.engine/MpvLifecycle.stats|stats(dev.edde746.mpv.engine.PlaybackStats?){}[0]
+    final fun stop() // dev.edde746.mpv.engine/MpvLifecycle.stop|stop(){}[0]
+    final fun takeLiveEnd(): dev.edde746.mpv.engine/LiveEnd? // dev.edde746.mpv.engine/MpvLifecycle.takeLiveEnd|takeLiveEnd(){}[0]
     final fun text(kotlin/String, kotlin/String) // dev.edde746.mpv.engine/MpvLifecycle.text|text(kotlin.String;kotlin.String){}[0]
     final fun unavailable(kotlin/String) // dev.edde746.mpv.engine/MpvLifecycle.unavailable|unavailable(kotlin.String){}[0]
 
@@ -1966,8 +1987,13 @@ final object dev.edde746.mpv.engine/MpvState { // dev.edde746.mpv.engine/MpvStat
             final fun <get-id>(): kotlin/Long // dev.edde746.mpv.engine/MpvState.VideoTrack.id.<get-id>|<get-id>(){}[0]
         final val selected // dev.edde746.mpv.engine/MpvState.VideoTrack.selected|{}selected[0]
             final fun <get-selected>(): kotlin/Boolean // dev.edde746.mpv.engine/MpvState.VideoTrack.selected.<get-selected>|<get-selected>(){}[0]
+        final val turned // dev.edde746.mpv.engine/MpvState.VideoTrack.turned|{}turned[0]
+            final fun <get-turned>(): kotlin/Boolean // dev.edde746.mpv.engine/MpvState.VideoTrack.turned.<get-turned>|<get-turned>(){}[0]
         final val width // dev.edde746.mpv.engine/MpvState.VideoTrack.width|{}width[0]
             final fun <get-width>(): kotlin/Int? // dev.edde746.mpv.engine/MpvState.VideoTrack.width.<get-width>|<get-width>(){}[0]
+
+        final var rotation // dev.edde746.mpv.engine/MpvState.VideoTrack.rotation|{}rotation[0]
+            final fun <get-rotation>(): kotlin/Int? // dev.edde746.mpv.engine/MpvState.VideoTrack.rotation.<get-rotation>|<get-rotation>(){}[0]
 
         final fun component1(): kotlin/Long // dev.edde746.mpv.engine/MpvState.VideoTrack.component1|component1(){}[0]
         final fun component2(): kotlin/Boolean // dev.edde746.mpv.engine/MpvState.VideoTrack.component2|component2(){}[0]

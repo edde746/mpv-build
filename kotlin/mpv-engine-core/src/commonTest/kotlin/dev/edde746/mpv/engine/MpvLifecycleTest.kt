@@ -619,6 +619,23 @@ class MpvLifecycleTest {
         assertNull(mpv.state.httpErrorStatus)
     }
 
+    /** An outage the stream came back from doesn't make the film's real end look like a cut one; one it didn't, does. */
+    @Test
+    fun aReconnectedStreamsHttpErrorIsOver() {
+        playing()
+        mpv.logLine("http: HTTP error 404 Not Found", error = false)
+        mpv.logLine("http: Reconnected at 12360000.", error = false)
+        mpv.endFile(END_EOF, 0, "")
+        assertTrue(mpv.state.eof)
+        assertNull(mpv.state.httpErrorStatus)
+
+        playing()
+        mpv.logLine("http: HTTP error 404 Not Found", error = false)
+        mpv.endFile(END_EOF, 0, "")
+        assertTrue(mpv.state.eof)
+        assertEquals(404, mpv.state.httpErrorStatus, "given up")
+    }
+
     @Test
     fun theEndKeepsTheFileLoaded() {
         playing()

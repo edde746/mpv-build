@@ -655,6 +655,72 @@ class MpvPlayerEngineTest {
     }
 
     /**
+     * A live stream over plain HTTP whose server closes every two seconds plays on: each close is buffering, at least a
+     * second long, and never the file's end; the volume and the viewer's pause stay. A stop is the last request. The
+     * server then closes at once, and the end comes after the sixth try.
+     */
+    @Test
+    fun aLiveStreamItsServerClosesIsLoadedAgainUntilStoppedOrGivenUp() {
+        val file = silentAc3(frames = 63)
+        val requests = CopyOnWriteArrayList<Long>()
+        val open = AtomicBoolean(true)
+        server.executor = java.util.concurrent.Executors.newCachedThreadPool { Thread(it).apply { isDaemon = true } }
+        server.createContext("/live") { exchange ->
+            requests += System.nanoTime()
+            if (open.get()) {
+                // No length: a body that ends when the server closes it.
+                exchange.sendResponseHeaders(200, 0)
+                exchange.responseBody.use { Files.copy(file, it) }
+            } else {
+                exchange.sendResponseHeaders(404, -1)
+            }
+            exchange.close()
+        }
+        server.start()
+        try {
+            val states = CopyOnWriteArrayList<EngineState>()
+            val reports = Reports()
+            engine.setListener { state ->
+                states += state
+                reports.onState(state)
+            }
+            engine.setVolume(40.0)
+            engine.startWithoutWindow()
+            val request = LoadRequest(url = "http://127.0.0.1:${server.address.port}/live", options = OPTIONS, live = true)
+            val id = engine.load(request)
+            repeat(3) { n ->
+                reports.await("play ${n + 1}") { it.loadId == id && it.loaded && !it.buffering && it.positionSeconds > 1 }
+                reports.await("end ${n + 1}") { it.loadId == id && it.loaded && it.buffering }
+            }
+            reports.await("play 4") { it.loaded && !it.buffering }
+            engine.setPaused(true)
+            reports.await("the viewer's pause") { it.paused }
+            assertFalse(states.any { it.eof || it.error != null }, "an end showed")
+            assertFalse(states.dropLast(1).any { it.paused }, "mpv paused at an end")
+            assertEquals(40.0, engine.currentState.volume)
+            assertTrue(requests.zipWithNext().all { (a, b) -> b - a > TimeUnit.SECONDS.toNanos(1) }, "$requests")
+            engine.setPaused(false)
+            reports.await("the next end") { it.loaded && it.buffering }
+            engine.stop()
+            reports.await("the stop") { !it.buffering }
+            val stopped = requests.size
+            Thread.sleep(2_500)
+            assertEquals(stopped, requests.size, "a stopped stream is let go")
+
+            val second = engine.load(request)
+            reports.await("play") { it.loadId == second && it.loaded && !it.buffering && it.positionSeconds > 1 }
+            open.set(false)
+            requests.clear()
+            reports.await("the end's reload") { it.loadId == second && it.buffering }
+            val error = reports.await("the error after six tries", 30) { it.loadId == second && it.error != null }.error
+            assertEquals(404, error?.httpStatus)
+            assertEquals(6, requests.size)
+        } finally {
+            Files.deleteIfExists(file)
+        }
+    }
+
+    /**
      * The user's mpv.conf as mpv reads a config file: a flag, an inline comment, repeated shader lines (the app's
      * shaders go after them and leave them there), and profiles applied only while their `profile-cond` holds.
      */
@@ -771,11 +837,11 @@ class MpvPlayerEngineTest {
             states += state
         }
 
-        /** The first state from now on that [matches], within 20 s. */
-        fun await(what: String, matches: (EngineState) -> Boolean): EngineState {
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+        /** The first state from now on that [matches], within [seconds]. */
+        fun await(what: String, seconds: Long = 20, matches: (EngineState) -> Boolean): EngineState {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds)
             while (true) {
-                val state = states.poll(deadline - System.nanoTime(), TimeUnit.NANOSECONDS) ?: fail("$what: none within 20 s")
+                val state = states.poll(deadline - System.nanoTime(), TimeUnit.NANOSECONDS) ?: fail("$what: none within $seconds s")
                 if (matches(state)) return state
             }
         }

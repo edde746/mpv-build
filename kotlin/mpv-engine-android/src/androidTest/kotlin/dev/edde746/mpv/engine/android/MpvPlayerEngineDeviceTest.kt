@@ -4,10 +4,11 @@ import android.app.ActivityManager
 import android.content.ComponentCallbacks2
 import android.content.ContentValues
 import android.graphics.ImageFormat
-import android.graphics.PixelFormat
 import android.media.ImageReader
 import android.media.MediaCodec
+import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaMuxer
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -40,13 +41,18 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.File
+import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.net.URI
 import java.net.URL
+import java.nio.ByteBuffer
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -65,7 +71,8 @@ import kotlin.test.fail
  * or length, a display hold must not report a failed file as buffering, and a load's values must hold on the files mpv
  * opens from its playlist. MPEG-2 must decode in hardware where the device has a decoder for it, heavy AV1 must keep up
  * in hardware and stay in hardware across Surface hand-offs, and a live stream with late segments must play without
- * stalling. TLS verifies against the app's roots, the subtitles get the bundled fonts, a `content://` document plays,
+ * stalling, one whose server closes the connection must play on, and a video its container turns must play on the GL
+ * output. TLS verifies against the app's roots, the subtitles get the bundled fonts, a `content://` document plays,
  * the demuxer cache follows the device's memory, and the options and the user's mpv.conf reach mpv.
  * Plays the sample without a host view (on the placeholder surface, or on a test Surface) and without audio
  * output. The `mediaUrl` instrumentation argument overrides the sample URL; the server also serves the `/matrix/`
@@ -612,7 +619,7 @@ class MpvPlayerEngineDeviceTest {
             assertEquals(120.0, p["volume"]?.toDouble(), "volume ($p)")
             assertEquals("yes", p["sub-use-margins"], "sub-use-margins ($p)")
             assertEquals("ivtc", p["deinterlace"], "deinterlace ($p)")
-            assertEquals(60.0, p["network-timeout"]?.toDouble(), "network-timeout ($p)")
+            assertEquals(20.0, p["network-timeout"]?.toDouble(), "network-timeout ($p)")
             assertTrue(p["stream-lavf-o"].orEmpty().contains("reconnect_streamed=1"), "stream-lavf-o ($p)")
             val memory = ActivityManager.MemoryInfo().also { context.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }
             val ring = MpvLoad.streamBufferBytes("mkv", 80_000, DemuxerBudget.streamRingCapBytes(memory.totalMem))
@@ -698,9 +705,9 @@ class MpvPlayerEngineDeviceTest {
                 userConfig = MpvUserConfig.of(conf)
             },
         )
-        // The GL vo the shaders need draws into a Surface an EGL window takes.
+        // The GL vo the shaders need draws into a Surface an EGL window takes, in whichever format it picks.
         val consumer = HandlerThread("test-surface").apply { start() }
-        val reader = ImageReader.newInstance(1280, 720, PixelFormat.RGBA_8888, 3)
+        val reader = ImageReader.newInstance(1280, 720, ImageFormat.PRIVATE, 3)
         reader.setOnImageAvailableListener({ it.acquireLatestImage()?.close() }, Handler(consumer.looper))
         try {
             configured.attachSurface(reader.surface)
@@ -894,6 +901,102 @@ class MpvPlayerEngineDeviceTest {
         assertEquals(0, stalls, "stalls in 40 s of the live stream")
     }
 
+    /**
+     * A raw MPEG-TS live stream whose server closes the connection every two seconds plays on, each time from the new
+     * connection and under the same load: the player buffers meanwhile and sees neither an end nor mpv's pause there.
+     */
+    @Test
+    fun aLiveStreamItsServerClosesIsLoadedAgain() {
+        val stream = URI(url).resolve(LIVE_SEGMENT_PATH).toURL().readBytes()
+        val requests = AtomicInteger()
+        ServerSocket(0, 50, InetAddress.getByName("127.0.0.1")).use { server ->
+            thread(isDaemon = true) {
+                try {
+                    while (true) {
+                        server.accept().use { client ->
+                            val request = client.getInputStream().bufferedReader()
+                            while (!request.readLine().isNullOrEmpty()) Unit
+                            requests.incrementAndGet()
+                            client.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n".toByteArray() + stream)
+                        }
+                    }
+                } catch (e: IOException) {
+                    // The test is over: the socket closed.
+                }
+            }
+            val seen = CopyOnWriteArrayList<EngineState>()
+            val id = engine.load(LoadRequest(url = "http://127.0.0.1:${server.localPort}/live.ts", options = OPTIONS, live = true))
+            reports.set(seen)
+            repeat(4) { n ->
+                await("play ${n + 1}") { it.loadId == id && !it.buffering && it.positionSeconds > 1 }
+                await("the reload after play ${n + 1}") { it.loadId == id && it.buffering && it.loaded }
+            }
+            await("play 5") { it.loadId == id && !it.buffering && it.positionSeconds > 1 }
+            reports.set(null)
+            Log.i(TAG, "live reload: ${requests.get()} connections, vo ${engine.properties(listOf("current-vo", "hwdec-current"))}")
+            assertTrue(seen.all { it.loadId == id }, "one load")
+            assertFalse(seen.any { it.eof }, "an end showed")
+            assertFalse(seen.any { it.paused }, "mpv paused at an end")
+            assertEquals(5, requests.get())
+            engine.stop()
+            Thread.sleep(3_000)
+            assertEquals(5, requests.get(), "stopped")
+        }
+    }
+
+    /**
+     * A video its container turns (a phone's upright clip) shows upright: on the GL vo from its first frame, still
+     * decoded in hardware, where the video plane would show it as it is coded. The next video is back on the plane.
+     */
+    @Test
+    fun aTurnedVideoPlaysOnTheGlOutputAndTheNextOneOnThePlane() {
+        val turned = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "turned.mp4")
+        try {
+            turn(URI(url).resolve(H264_PATH).toString(), turned)
+            val outputs = { engine.properties(listOf("current-vo", "hwdec-current")) }
+            val id = engine.load(LoadRequest(url = turned.absolutePath, options = OPTIONS))
+            val s = await("the turned video") { it.loadId == id && it.loaded && it.video != null && it.positionSeconds > 0.5 }
+            Log.i(TAG, "turned: ${s.video} ${outputs()}")
+            assertEquals(90, s.video?.rotation)
+            assertEquals("gpu", outputs()["current-vo"])
+            assertTrue(outputs()["hwdec-current"].orEmpty().startsWith("mediacodec"), "${outputs()}")
+
+            load(H264_PATH)
+            await("the next video") { it.loadId != id && it.loaded && it.positionSeconds > 0.5 }
+            assertEquals("mediacodec", outputs()["current-vo"])
+        } finally {
+            turned.delete()
+        }
+    }
+
+    /** Remuxes [source]'s video into an MP4 at [target] whose display matrix turns it by 90 degrees. */
+    private fun turn(source: String, target: File) {
+        val extractor = MediaExtractor()
+        val muxer = MediaMuxer(target.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        try {
+            extractor.setDataSource(source)
+            val track = (0 until extractor.trackCount).first { extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)!!.startsWith("video/") }
+            extractor.selectTrack(track)
+            muxer.setOrientationHint(90)
+            val out = muxer.addTrack(extractor.getTrackFormat(track))
+            muxer.start()
+            val buffer = ByteBuffer.allocateDirect(4 shl 20)
+            val info = MediaCodec.BufferInfo()
+            while (true) {
+                val size = extractor.readSampleData(buffer, 0)
+                if (size < 0) break
+                val key = extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
+                info.set(0, size, extractor.sampleTime, if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                muxer.writeSampleData(out, buffer, info)
+                extractor.advance()
+            }
+            muxer.stop()
+        } finally {
+            muxer.release()
+            extractor.release()
+        }
+    }
+
     /** How often [live] stalls (a buffering report while it plays) in 40 s after its first frame. */
     private fun stalls(live: String, asLive: Boolean): Int {
         val seen = CopyOnWriteArrayList<EngineState>()
@@ -1018,6 +1121,10 @@ class MpvPlayerEngineDeviceTest {
         /** [AV1_GRAIN_PATH]'s largest frame, in bytes; 15 of its frames are over 2 MiB. */
         const val AV1_GRAIN_LARGEST_FRAME = 4_965_460
         const val AV1_MIME = "video/av01"
+
+        /** H.264 1080p SDR, and two seconds of it as a live channel's MPEG-TS segment. */
+        const val H264_PATH = "/matrix/h264-sdr.mkv"
+        const val LIVE_SEGMENT_PATH = "/matrix/h264-sdr.live/0.ts"
 
         /** A live HLS (h264's 2-s segments, 12 s of them listed) whose every third segment comes 3 s late. */
         const val LATE_LIVE_PATH = "/matrix/h264-sdr.live.m3u8?late=3"

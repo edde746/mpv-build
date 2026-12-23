@@ -27,12 +27,24 @@ final class MpvConfigurationTests: XCTestCase {
     func testMacOutputs() {
         let options = Dictionary(MpvAppleOutput.options.map { ($0.name, $0.value) }, uniquingKeysWith: { $1 })
         XCTAssertEqual(options["vo"], "avfoundation")
-        XCTAssertEqual(options["avfoundation-composite-osd"], "no")
         XCTAssertEqual(options["avfoundation-presentation"], "host")
         XCTAssertEqual(options["ao"], "coreaudio,avfoundation")
         // Exclusive CoreAudio output would hog every device on the Mac.
         XCTAssertNil(options["audio-exclusive"])
+        // The battery options are iOS's alone.
+        XCTAssertNil(options["avfoundation-queue-slack-ms"])
+        XCTAssertNil(options["coalesce-updates"])
         XCTAssertEqual(MpvAppleOutput.passthroughCodecs, ["ac3", "eac3"])
+    }
+    #endif
+
+    #if os(iOS)
+    func testIOSOutputs() {
+        let options = Dictionary(MpvAppleOutput.options.map { ($0.name, $0.value) }, uniquingKeysWith: { $1 })
+        XCTAssertEqual(options["avfoundation-queue-slack-ms"], "1")
+        XCTAssertEqual(options["coalesce-updates"], "yes")
+        // Media time, which picture in picture reads.
+        XCTAssertNil(options["avfoundation-presentation"])
     }
     #endif
 

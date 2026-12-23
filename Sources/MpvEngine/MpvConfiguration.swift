@@ -34,7 +34,7 @@ public enum MpvTLS: Equatable, Sendable {
     /// `MpvCore.start` fails, naming why, when the file can't be read, holds no PEM certificate, or holds one that
     /// doesn't parse.
     case verify(caFile: String)
-    /// No server is checked (`tls-verify=no`, mpv's own default): an HTTPS stream's server may be anyone, and what the
+    /// No server is checked (`tls-verify=no`; mpv's own default is `yes`): an HTTPS stream's server may be anyone, and what the
     /// request carries (its headers, a token in its URL) goes to whoever answers.
     case insecure
 }
@@ -110,12 +110,7 @@ public struct MpvConfiguration: Equatable, Sendable {
 public enum MpvAppleOutput {
     /// The video and audio output options for this platform, for `MpvConfiguration.options`.
     public static let options: [MpvOption] = {
-        var options = [
-            MpvOption("vo", "avfoundation"),
-            // Subtitles go to the VO's own layer next to the display layer instead of a Core Image composite of every
-            // frame, which would also round-trip HDR frames through linear P3.
-            MpvOption("avfoundation-composite-osd", "no"),
-        ]
+        var options = [MpvOption("vo", "avfoundation")]
         #if os(tvOS) || os(macOS)
         // Samples carry mpv's scheduled display time against a free-running timebase, so audio clock
         // drift never accumulates in the VO, and no seek or stop moves the display layer's clock. On media time it
@@ -124,6 +119,14 @@ public enum MpvAppleOutput {
         // watchdog panics the Mac first. iOS stays on media time, which AVPictureInPictureController reads; tvOS has no
         // picture in picture, and the Mac's borrows the layers and never reads the clock.
         options.append(MpvOption("avfoundation-presentation", "host"))
+        #endif
+        #if os(iOS)
+        // Fewer wakeups while a battery pays for them. The VO hands the layer a frame as soon as it has it, timestamped,
+        // rather than waking a second time to flip it, and ignores the target moves of microseconds the audio clock
+        // makes: 1 ms is all that takes, and holds no more frames. The cache state and OSD refreshes then ride on the
+        // wakeups of frames and audio instead of timers of their own.
+        options.append(MpvOption("avfoundation-queue-slack-ms", "1"))
+        options.append(MpvOption("coalesce-updates", "yes"))
         #endif
         if !audioOutput.isEmpty { options.append(MpvOption("ao", audioOutput)) }
         #if !os(macOS)
