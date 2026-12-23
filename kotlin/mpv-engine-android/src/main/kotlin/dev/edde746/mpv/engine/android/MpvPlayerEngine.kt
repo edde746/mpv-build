@@ -457,6 +457,9 @@ public class MpvPlayerEngine(
     /** The file mpv took last, which a live reload sends again ([reloadLive]); executor-confined. */
     private var sentRequest: LoadRequest? = null
 
+    /** The live reload scheduled last ([onLiveEnd]), the only one that can still be due. */
+    @Volatile private var lastReload: LiveEnd.Reload? = null
+
     /** A live reload whose delay passed while the bound host had no video Surface; executor-confined. */
     private var pendingReload: LiveEnd.Reload? = null
 
@@ -578,7 +581,10 @@ public class MpvPlayerEngine(
      */
     private fun onLiveEnd(end: LiveEnd) {
         when (end) {
-            is LiveEnd.Reload -> statsClock.schedule({ submit("live reload") { reloadLive(end) } }, end.delayMs, TimeUnit.MILLISECONDS)
+            is LiveEnd.Reload -> {
+                lastReload = end
+                statsClock.schedule({ submit("live reload") { reloadLive(end) } }, end.delayMs, TimeUnit.MILLISECONDS)
+            }
             // Not once a load queued before it replaced the stream: that file would open paused.
             LiveEnd.Pause -> submit("live end") {
                 if (synchronized(stateLock) { lifecycle.state.eof }) player?.setProperty("pause", true)
@@ -588,6 +594,8 @@ public class MpvPlayerEngine(
 
     /** Sends the live stream's file again if [reload] is still due; like a load, never while the host has no Surface. */
     private fun reloadLive(reload: LiveEnd.Reload) {
+        // A replaced stream's delay can pass after the current one's: it must not take that one's place below.
+        if (reload !== lastReload) return
         pendingReload = reload.takeIf { host != null && !onRealSurface() }
         if (pendingReload != null) return
         val request = sentRequest ?: return
