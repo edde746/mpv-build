@@ -1,8 +1,8 @@
 diff --git a/audio/out/ao_audiotrack.c b/audio/out/ao_audiotrack.c
-index f1d3397..97150a8 100644
+index e1834eb..8a469af 100644
 --- a/audio/out/ao_audiotrack.c
 +++ b/audio/out/ao_audiotrack.c
-@@ -1504,9 +1504,10 @@ static MP_THREAD_VOID ao_thread(void *arg)
+@@ -1613,9 +1613,10 @@ static MP_THREAD_VOID ao_thread(void *arg)
      // fills it in one burst whenever the HAL starts taking data (Fire TV's
      // Dolby track holds the first writes until the sink locks, then drains
      // them at once). A writer that outranks the core empties the queue
@@ -17,7 +17,7 @@ index f1d3397..97150a8 100644
          setpriority(PRIO_PROCESS, 0, THREAD_PRIORITY_AUDIO) != 0)
          MP_VERBOSE(ao, "audio thread priority refused: %s\n", mp_strerror(errno));
 diff --git a/player/client.c b/player/client.c
-index e23b98b..45162fb 100644
+index b951241..ef4f096 100644
 --- a/player/client.c
 +++ b/player/client.c
 @@ -21,6 +21,7 @@
@@ -28,7 +28,7 @@ index e23b98b..45162fb 100644
  
  #include "common/common.h"
  #include "common/global.h"
-@@ -591,6 +592,18 @@ static MP_THREAD_VOID core_thread(void *p)
+@@ -592,6 +593,18 @@ static MP_THREAD_VOID core_thread(void *p)
      struct MPContext *mpctx = p;
  
      mp_thread_set_name("core");
@@ -47,3 +47,26 @@ index e23b98b..45162fb 100644
  
      while (!mpctx->initialized && mpctx->stop_play != PT_QUIT)
          mp_idle(mpctx);
+diff --git a/video/out/vo_mediacodec.c b/video/out/vo_mediacodec.c
+index 8c110b8..7174e83 100644
+--- a/video/out/vo_mediacodec.c
++++ b/video/out/vo_mediacodec.c
+@@ -1169,7 +1169,8 @@ static const bool osd_gl_formats[SUBBITMAP_COUNT] = {
+ 
+ static void osd_render_thread_init(void *ctx)
+ {
+-    // Raster work has the same frame deadline as presentation.
++    // Above the default, but below the video priority inherited from the core
++    // (player/client.c): a heavy render must not take the CPU from the video.
+     setpriority(PRIO_PROCESS, 0, -4);
+ }
+ 
+@@ -2496,7 +2497,7 @@ static MP_THREAD_VOID osd_present_thread(void *arg)
+     struct priv *p = vo->priv;
+     struct osd_ahead *s = &p->osd;
+     mp_thread_set_name("vo/osd-present");
+-    // ANDROID_PRIORITY_DISPLAY, as the platform gives its own UI threads.
++    // ANDROID_PRIORITY_DISPLAY; see osd_render_thread_init.
+     setpriority(PRIO_PROCESS, 0, -4);
+ 
+     struct osd_gl g;

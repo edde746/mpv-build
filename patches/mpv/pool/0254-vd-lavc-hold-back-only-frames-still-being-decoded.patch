@@ -1,0 +1,20 @@
+diff --git a/video/decode/vd_lavc.c b/video/decode/vd_lavc.c
+index 6da707922d..4593abb1cc 100644
+--- a/video/decode/vd_lavc.c
++++ b/video/decode/vd_lavc.c
+@@ -800,8 +800,13 @@ static void init_avctx(struct mp_filter *vd)
+             avctx->get_format = get_format_hwdec;
+ 
+         // Allow decoder to finish decoding before the frames are passed to the
+-        // renderer.
+-        if (ctx->hwdec.copying || ctx->hwdec.use_hw_frames)
++        // renderer. VideoToolbox's and MediaCodec's frames are decoded once
++        // libavcodec returns them: holding them back would only add their
++        // buffers and the time to decode them to the start and every seek.
++        bool frames_complete =
++            ctx->hwdec.lavc_device == AV_HWDEVICE_TYPE_VIDEOTOOLBOX ||
++            ctx->hwdec.lavc_device == AV_HWDEVICE_TYPE_MEDIACODEC;
++        if ((ctx->hwdec.copying || ctx->hwdec.use_hw_frames) && !frames_complete)
+             ctx->max_delay_queue = HWDEC_DELAY_QUEUE_COUNT;
+         if (ctx->max_delay_queue && !ctx->hwdec.use_hw_frames)
+             avctx->extra_hw_frames = ctx->max_delay_queue;

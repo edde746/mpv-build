@@ -6,6 +6,7 @@
     "platforms/linux/package.sh",
     "platforms/linux/container-build.sh",
     "platforms/linux/check-cxx-runtime.sh",
+    "platforms/ffmpeg-deny.txt",
     "scripts/symbols.py",
     "scripts/licenses.py"
   ],

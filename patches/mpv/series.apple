@@ -1,6 +1,17 @@
 # Apple (macOS/iOS/tvOS/Catalyst/visionOS) patch series for mpv, applied after
 # series.common. One pool filename per line; order is authoritative and
 # nothing is sorted.
+# The shared ahead-of-time subtitle render pipeline this group's video output
+# presents through: the prefetch renderer beside the one on screen, and the
+# pipeline itself.
+0011-sub-render-horizon-for-vo-prefetch.patch
+0013-sd-ass-isolate-event-prefetch-renderer.patch
+0031-vo-osd-ahead-shared-subtitle-render-pipeline.patch
+# mp_sub_packer gives every libass bitmap an id for its pixels
+# (sub_bitmap.libass.pixels_id), stable while the bitmap stays in the frames'
+# image lists: a consumer that kept what it drew of a part can tell that the
+# part is the same without comparing pixels (0048).
+0234-sub-give-libass-bitmaps-an-id-for-their-pixels.patch
 0001-player-add-moltenvk-context.patch
 0002-revert-build-static.patch
 0003-fix-coreaudio-hal-guards-for-non-macos.patch
@@ -8,16 +19,14 @@
 0005-audiounit-reject-spdif.patch
 0006-avfoundation-avplayer-compressed-passthrough.patch
 0015-avfoundation-bound-pcm-lookahead.patch
-0019-avfoundation-configurable-compressed-audio.patch
 0020-avfoundation-compressed-clock-accounting.patch
-0021-avfoundation-configurable-compressed-lead.patch
+0021-avfoundation-feed-compressed-audio-eight-seconds-ahead.patch
 0022-avfoundation-slow-source-preroll-patience.patch
 0023-avfoundation-refuse-reads-past-the-write-head.patch
 # Every group but android: a MediaCodec that starts failing mid-stream rarely
 # recovers, and waiting out its error burst only delays the software fallback.
 0025-vd-lavc-recover-hwdec-after-decode-error-burst.patch
 0028-ao-coreaudio-uninit-on-init-failure.patch
-0037-ao-coreaudio-typed-channel-map.patch
 0033-avfoundation-compressed-software-volume.patch
 0036-avfoundation-restart-only-a-running-pcm-sink.patch
 0039-ao-spatial-render-truehd-atmos-and-dts-x.patch
@@ -38,12 +47,8 @@
 0047-avfoundation-one-main-thread-trip-to-set-up.patch
 # OSD canvas: a frame clears and blends only the 32 px tiles of its buffer
 # that it changes, and copies from the previous canvas what that one already
-# holds (common 0234's pixel ids; test_avf_osd_damage.sh).
+# holds (0234's pixel ids; test_avf_osd_damage.sh).
 0048-avfoundation-redraw-only-the-canvas-tiles-a-frame-changes.patch
-# Off by default: a subtitle change waits as a bitmap list until its frame is
-# near instead of as a canvas in the layer's queue
-# (--avfoundation-osd-queue-lead-ms; test_avf_osd_ahead.sh).
-0049-avfoundation-let-osd-changes-wait-as-bitmap-lists.patch
 # Media-time stamps never go back: after a reset (a new file) no frame the
 # display layer already took can show after the new file's frames
 # (test_avf_media_stamp.sh).
@@ -76,8 +81,8 @@
 # answers an automatic flush without a rate change (plezy#3384;
 # test_ao_avfoundation_pcm_clock.sh).
 0058-avfoundation-start-the-pcm-clock-over-audio-it-holds.patch
-# The PCM sink logs its clock and renderer at every rate change and
-# automatic flush, its observer's late notifications find no freed AO, and
+# The PCM sink gives the renderer the audio of an automatic flush again, logs
+# its clock and renderer at every rate change and automatic flush, its observer's late notifications find no freed AO, and
 # the reset of a stopped sink does nothing (plezy#3384;
 # test_ao_avfoundation_pcm_clock.sh).
 0059-avfoundation-log-the-pcm-clock-and-fence-its-observer.patch
@@ -85,3 +90,11 @@
 # stereo grant opens on a route without one (plezy#3384;
 # test_ao_audiounit_no_layout.sh).
 0060-audiounit-read-the-channel-layout-only-for-surround.patch
+# The PCM sink asks the core for audio on a timer while it has none, instead of
+# over and over, and stays started until its last audio has played
+# (test_ao_avfoundation_pcm_clock.sh).
+0061-avfoundation-stop-asking-when-the-core-has-no-pcm-audio.patch
+# A hardware-decoded phone video with a rotation flag shows upright: a
+# VideoToolbox session turns its frames, as the software filter turns software
+# ones (test_vt_rotate.sh).
+0062-autorotate-turn-hardware-frames.patch

@@ -20,8 +20,8 @@ each part clipped to them. Tile rows that need the same treatment are done
 as one band. Every pixel of a redrawn tile gets the same blends in the same
 order as before, so the buffer ends up bit for bit as a full clear and a
 full blend leave it. A frame with a part that needs scaling (CoreGraphics)
-is still drawn whole. avf_dirty_set and its test are gone; the composite
-modes go through the same path.
+is still drawn whole. avf_dirty_set and its test are gone; the picture in
+picture composite goes through the same path.
 
 scripts/test_avf_osd_damage.sh drives the marked region verbatim against a
 model pool (rotations of 1-6 buffers, evicted entries, moving, changing and
@@ -50,17 +50,17 @@ windows, median (range), no dropped frame in any run:
   no subtitles                           3.25 -> 3.24 %
 Footprints equal. With a build that compares every canvas in process with
 a full clear and blend of the same items, 20 runs (five fixtures, both
-apps' option sets, with and without 0049's option; each pauses, seeks,
+apps' option sets; each pauses, seeks,
 plays into the end, reloads, switches the subtitles off and on and has its
 layer rotated, resized and set back) differ in 0 pixels of about 4400
 canvases; paused screenshots against the unpatched build are identical in
 12 of 12 pairs, plain, after a resize and after a rotation and back.
 
 diff --git a/video/out/vo_avfoundation.m b/video/out/vo_avfoundation.m
-index b541510..2226a2f 100644
+index c093d63a16..b768b45dbc 100644
 --- a/video/out/vo_avfoundation.m
 +++ b/video/out/vo_avfoundation.m
-@@ -68,80 +68,166 @@ struct avf_osd_canvas {
+@@ -67,80 +67,166 @@ struct avf_osd_canvas {
      struct mp_osd_res res;
  };
  
@@ -129,11 +129,7 @@ index b541510..2226a2f 100644
 -                s->r[i] = s->r[--s->num];
 -                i = -1;
 -            }
-+    for (int ty = r.y0 / AVF_TILE; ty <= (r.y1 - 1) / AVF_TILE; ty++) {
-+        for (int tx = r.x0 / AVF_TILE; tx <= (r.x1 - 1) / AVF_TILE; tx++) {
-+            uint64_t s = avf_sig_mix(sig[ty * tiles_x + tx], key);
-+            sig[ty * tiles_x + tx] = s ? s : 1;
-         }
+-        }
 -        if (s->num < AVF_OSD_DIRTY_MAX)
 -            break;
 -        int best = 0;
@@ -145,7 +141,11 @@ index b541510..2226a2f 100644
 -                best_cost = cost;
 -                best = i;
 -            }
--        }
++    for (int ty = r.y0 / AVF_TILE; ty <= (r.y1 - 1) / AVF_TILE; ty++) {
++        for (int tx = r.x0 / AVF_TILE; tx <= (r.x1 - 1) / AVF_TILE; tx++) {
++            uint64_t s = avf_sig_mix(sig[ty * tiles_x + tx], key);
++            sig[ty * tiles_x + tx] = s ? s : 1;
+         }
 -        r = avf_rect_bounds(s->r[best], r);
 -        s->r[best] = s->r[--s->num];
      }
@@ -287,7 +287,7 @@ index b541510..2226a2f 100644
  
  // --- avf osd ahead policy
  
-@@ -536,32 +622,40 @@ struct priv {
+@@ -534,32 +620,40 @@ struct priv {
          int64_t wait_ns, wait_max_ns;
      } ahead_perf;
  
@@ -344,7 +344,7 @@ index b541510..2226a2f 100644
          int clear_full;
          int64_t enqueue_ns, video_sample_ns;
          // Scheduling margin of enqueued OSD samples: sample PTS minus the
-@@ -2380,8 +2474,7 @@ static int clip_u10(double value)
+@@ -2464,8 +2558,7 @@ static int clip_u10(double value)
  
  // Union of the part destination rects, clamped to the OSD buffer. Both draw
  // paths only write inside these rects, so this bounds everything non-blank
@@ -354,7 +354,7 @@ index b541510..2226a2f 100644
  static void reset_subtitle_bounds(struct priv *p)
  {
      p->subtitle_x0 = p->osd_w;
-@@ -2390,8 +2483,7 @@ static void reset_subtitle_bounds(struct priv *p)
+@@ -2474,8 +2567,7 @@ static void reset_subtitle_bounds(struct priv *p)
      p->subtitle_y1 = 0;
  }
  
@@ -364,7 +364,7 @@ index b541510..2226a2f 100644
  {
      if (!imgs || p->osd_w <= 0 || p->osd_h <= 0)
          return;
-@@ -2410,17 +2502,14 @@ static void extend_subtitle_bounds(struct priv *p, struct sub_bitmaps *imgs,
+@@ -2494,8 +2586,6 @@ static void extend_subtitle_bounds(struct priv *p, struct sub_bitmaps *imgs,
          p->subtitle_y0 = MPMIN(p->subtitle_y0, r.y0);
          p->subtitle_x1 = MPMAX(p->subtitle_x1, r.x1);
          p->subtitle_y1 = MPMAX(p->subtitle_y1, r.y1);
@@ -373,18 +373,7 @@ index b541510..2226a2f 100644
      }
  }
  
- static void update_subtitle_bounds_from_parts(struct priv *p,
--                                              struct sub_bitmaps *imgs,
--                                              struct avf_dirty_set *drawn)
-+                                              struct sub_bitmaps *imgs)
- {
-     reset_subtitle_bounds(p);
--    extend_subtitle_bounds(p, imgs, drawn);
-+    extend_subtitle_bounds(p, imgs);
- }
- 
- // Map mpv image format to the CVPixelBuffer format the frame is uploaded as.
-@@ -2450,8 +2539,8 @@ static bool create_sw_upload_pool(struct vo *vo, int w, int h, OSType format)
+@@ -2529,8 +2619,8 @@ static bool create_sw_upload_pool(struct vo *vo, int w, int h, OSType format)
  static void reset_osd_buf_states(struct priv *p)
  {
      for (int i = 0; i < p->osd_buf_state_count; i++) {
@@ -395,7 +384,7 @@ index b541510..2226a2f 100644
      }
      p->osd_buf_state_count = 0;
  }
-@@ -2471,6 +2560,7 @@ static void prune_osd_buf_states(struct priv *p, int64_t now)
+@@ -2550,6 +2640,7 @@ static void prune_osd_buf_states(struct priv *p, int64_t now)
      for (int i = 0; i < p->osd_buf_state_count;) {
          if (osd_buf_state_stale(&p->osd_buf_states[i], now)) {
              CFRelease(p->osd_buf_states[i].surf);
@@ -403,7 +392,7 @@ index b541510..2226a2f 100644
              p->osd_buf_states[i] = p->osd_buf_states[--p->osd_buf_state_count];
          } else {
              i++;
-@@ -2478,6 +2568,8 @@ static void prune_osd_buf_states(struct priv *p, int64_t now)
+@@ -2557,6 +2648,8 @@ static void prune_osd_buf_states(struct priv *p, int64_t now)
      }
  }
  
@@ -412,7 +401,7 @@ index b541510..2226a2f 100644
  static struct osd_buf_state *osd_buf_state_acquire(struct priv *p,
                                                     CVPixelBufferRef buf)
  {
-@@ -2497,6 +2589,7 @@ static struct osd_buf_state *osd_buf_state_acquire(struct priv *p,
+@@ -2576,6 +2669,7 @@ static struct osd_buf_state *osd_buf_state_acquire(struct priv *p,
      // A surface new to this code usually replaces one the pool freed.
      prune_osd_buf_states(p, now);
      struct osd_buf_state *st;
@@ -420,7 +409,7 @@ index b541510..2226a2f 100644
      if (p->osd_buf_state_count < (int)MP_ARRAY_SIZE(p->osd_buf_states)) {
          st = &p->osd_buf_states[p->osd_buf_state_count++];
      } else {
-@@ -2506,35 +2599,23 @@ static struct osd_buf_state *osd_buf_state_acquire(struct priv *p,
+@@ -2585,35 +2679,23 @@ static struct osd_buf_state *osd_buf_state_acquire(struct priv *p,
                  st = &p->osd_buf_states[i];
          }
          CFRelease(st->surf);
@@ -462,8 +451,8 @@ index b541510..2226a2f 100644
      if (p->osdPool && (p->osd_pool_w != w || p->osd_pool_h != h))
          reset_osd_buf_states(p);
      return create_pixel_buffer_pool(vo, &p->osdPool, &p->osd_pool_w,
-@@ -3195,146 +3276,141 @@ static CGImageRef render_subtitle_image(struct vo *vo, struct sub_bitmaps *imgs)
-     return result;
+@@ -3239,93 +3321,141 @@ static bool draw_subtitle_bitmaps_direct(struct priv *p, uint8_t *base,
+     return true;
  }
  
 -static CVPixelBufferRef create_empty_osd_pixel_buffer(struct vo *vo)
@@ -547,29 +536,20 @@ index b541510..2226a2f 100644
 +    c->p->perf.clear_ns += mp_time_ns() - t;
  }
  
--static CVPixelBufferRef render_subtitle_pixel_buffer(struct vo *vo,
--                                                     struct sub_bitmaps *imgs)
+-// Draw every item of list into one overlay buffer: the frame's subtitles and
+-// OSD share the inline layer, so one item must not replace another. NULL
+-// when nothing could be drawn.
+-static CVPixelBufferRef render_subtitle_list_pixel_buffer(struct vo *vo,
+-                                                          struct sub_bitmap_list *list)
 +static void osd_tile_copy(void *ctx, struct mp_rect r)
  {
 -    struct priv *p = vo->priv;
 -    int w = p->osd_w;
 -    int h = p->osd_h;
 -
--    if (!imgs || imgs->num_parts == 0)
--        return NULL;
--
 -    CVPixelBufferRef pixbuf = create_empty_osd_pixel_buffer(vo);
 -    if (!pixbuf)
 -        return NULL;
--
--    CVPixelBufferLockBaseAddress(pixbuf, 0);
--    void *base = CVPixelBufferGetBaseAddress(pixbuf);
--    size_t stride = CVPixelBufferGetBytesPerRow(pixbuf);
--    if (!base || !stride) {
--        CVPixelBufferUnlockBaseAddress(pixbuf, 0);
--        CVPixelBufferRelease(pixbuf);
--        return NULL;
--    }
 +    struct osd_tile_ctx *c = ctx;
 +    int64_t t = mp_time_ns();
 +    size_t span = (size_t)(r.x1 - r.x0) * 4;
@@ -580,16 +560,19 @@ index b541510..2226a2f 100644
 +    c->p->perf.copy_ns += mp_time_ns() - t;
 +}
  
+-    CVPixelBufferLockBaseAddress(pixbuf, 0);
+-    void *base = CVPixelBufferGetBaseAddress(pixbuf);
+-    size_t stride = CVPixelBufferGetBytesPerRow(pixbuf);
+-    if (!base || !stride) {
+-        CVPixelBufferUnlockBaseAddress(pixbuf, 0);
+-        CVPixelBufferRelease(pixbuf);
+-        return NULL;
 +// Blend every part that reaches into r over it, in drawing order: for the
 +// pixels of r, what drawing the parts whole does.
 +static void osd_tile_draw(void *ctx, struct mp_rect r)
 +{
 +    struct osd_tile_ctx *c = ctx;
-     int64_t t = mp_time_ns();
--    if (draw_subtitle_bitmaps_direct(p, base, stride, w, h, imgs)) {
--        p->perf.blend_ns += mp_time_ns() - t;
--        CVPixelBufferUnlockBaseAddress(pixbuf, 0);
--        return pixbuf;
++    int64_t t = mp_time_ns();
 +    for (int n = 0; n < c->num_items; n++) {
 +        struct sub_bitmaps *imgs = c->items[n];
 +        bool mask = imgs->format == SUBBITMAP_LIBASS;
@@ -614,20 +597,6 @@ index b541510..2226a2f 100644
 +            }
 +        }
      }
--
--    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
--    CGContextRef context = colorSpace ? CGBitmapContextCreate(
--        base, w, h, 8, stride, colorSpace,
--        kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little
--    ) : NULL;
--
--    if (colorSpace)
--        CGColorSpaceRelease(colorSpace);
--
--    if (!context) {
--        CVPixelBufferUnlockBaseAddress(pixbuf, 0);
--        CVPixelBufferRelease(pixbuf);
--        return NULL;
 +    c->p->perf.blend_ns += mp_time_ns() - t;
 +}
 +
@@ -680,45 +649,16 @@ index b541510..2226a2f 100644
 +            key = avf_sig_mix(key, salt);
 +            avf_sig_add(sig, tiles_x, r, key);
 +        }
-     }
--
--    draw_subtitle_bitmaps(context, imgs, h);
--    CGContextRelease(context);
--    p->perf.cg_ns += mp_time_ns() - t;
--
--    CVPixelBufferUnlockBaseAddress(pixbuf, 0);
--    return pixbuf;
++    }
 +    return direct;
- }
++}
  
--// Draw every item of list into one overlay buffer: the frame's subtitles and
--// OSD share the inline layer, so one item must not replace another. NULL
--// when nothing could be drawn.
--static CVPixelBufferRef render_subtitle_list_pixel_buffer(struct vo *vo,
--                                                          struct sub_bitmap_list *list)
 +// Draw every item whole: the ones that can be, blended directly, the others
 +// through CoreGraphics. False when nothing could be drawn.
 +static bool draw_osd_items_whole(struct priv *p, uint8_t *base, size_t stride,
 +                                 int w, int h, struct sub_bitmaps **items,
 +                                 int num_items)
- {
--    struct priv *p = vo->priv;
--    int w = p->osd_w;
--    int h = p->osd_h;
--
--    CVPixelBufferRef pixbuf = create_empty_osd_pixel_buffer(vo);
--    if (!pixbuf)
--        return NULL;
--
--    CVPixelBufferLockBaseAddress(pixbuf, 0);
--    void *base = CVPixelBufferGetBaseAddress(pixbuf);
--    size_t stride = CVPixelBufferGetBytesPerRow(pixbuf);
--    if (!base || !stride) {
--        CVPixelBufferUnlockBaseAddress(pixbuf, 0);
--        CVPixelBufferRelease(pixbuf);
--        return NULL;
--    }
--
++{
      CGContextRef context = NULL;
      bool drawn = false;
 -    for (int n = 0; n < list->num_items; n++) {
@@ -728,7 +668,7 @@ index b541510..2226a2f 100644
          if (!imgs->num_parts)
              continue;
          int64_t t = mp_time_ns();
-@@ -3360,15 +3436,137 @@ static CVPixelBufferRef render_subtitle_list_pixel_buffer(struct vo *vo,
+@@ -3351,15 +3481,129 @@ static CVPixelBufferRef render_subtitle_list_pixel_buffer(struct vo *vo,
      }
      if (context)
          CGContextRelease(context);
@@ -751,7 +691,7 @@ index b541510..2226a2f 100644
 +
 +    if (w <= 0 || h <= 0)
 +        return NULL;
- 
++
 +    if (!create_osd_pool(vo, w, h))
 +        return NULL;
 +
@@ -782,7 +722,7 @@ index b541510..2226a2f 100644
 +        CVPixelBufferRelease(pixbuf);
 +        return NULL;
 +    }
-+
+ 
 +    struct osd_buf_state *st = osd_buf_state_acquire(p, pixbuf);
 +    uint64_t *want = p->osd_sig_want;
 +    memset(want, 0, tiles * sizeof(want[0]));
@@ -843,14 +783,6 @@ index b541510..2226a2f 100644
 +    return draw_osd_pixel_buffer(vo, NULL, 0);
 +}
 +
-+static CVPixelBufferRef render_subtitle_pixel_buffer(struct vo *vo,
-+                                                     struct sub_bitmaps *imgs)
-+{
-+    if (!imgs || imgs->num_parts == 0)
-+        return NULL;
-+    return draw_osd_pixel_buffer(vo, &imgs, 1);
-+}
-+
 +// Every item of list in one overlay buffer. NULL when nothing could be drawn.
 +static CVPixelBufferRef render_subtitle_list_pixel_buffer(struct vo *vo,
 +                                                          struct sub_bitmap_list *list)
@@ -866,18 +798,7 @@ index b541510..2226a2f 100644
  // Wrap pixbuf (not consumed) in a sample buffer. An immediate sample is shown
  // as soon as it arrives instead of at pts on the layer's timebase.
  static CMSampleBufferRef create_image_sample_buffer(struct vo *vo,
-@@ -3564,9 +3762,7 @@ static void draw_osd_cb(void *ctx, struct sub_bitmaps *imgs)
-                 CVPixelBufferRelease(p->cachedSubtitleBuffer);
-             p->cachedSubtitleBuffer = subtitleBuffer;
-             int64_t t_bounds = mp_time_ns();
--            struct avf_dirty_set drawn = {0};
--            update_subtitle_bounds_from_parts(p, imgs, &drawn);
--            osd_buf_record_dirty(p, subtitleBuffer, &drawn);
-+            update_subtitle_bounds_from_parts(p, imgs);
-             p->perf.bounds_ns += mp_time_ns() - t_bounds;
-             rendered = true;
-         }
-@@ -3712,10 +3908,8 @@ static void present_inline_osd_list(struct vo *vo, struct sub_bitmap_list *list)
+@@ -3603,10 +3847,8 @@ static void present_osd_list(struct vo *vo, struct sub_bitmap_list *list)
  
      int64_t t_bounds = mp_time_ns();
      reset_subtitle_bounds(p);
@@ -889,7 +810,7 @@ index b541510..2226a2f 100644
      p->perf.bounds_ns += mp_time_ns() - t_bounds;
  
      int64_t render_ns = mp_time_ns() - t_render;
-@@ -4876,7 +5070,8 @@ static void report_osd_perf(struct vo *vo)
+@@ -4525,7 +4767,8 @@ static void report_osd_perf(struct vo *vo)
          double ne = MPMAX(p->perf.enq_count, 1);
          MP_VERBOSE(vo,
              "osd-perf: n=%d avg=%.2fms max=%.2fms "
@@ -899,7 +820,7 @@ index b541510..2226a2f 100644
              "vid %.3f (/frame) | "
              "margin avg=%.1f min=%.1fms drops=%d | "
              "skip=%d empty=%d osd=%dx%d bufs=%d\n",
-@@ -4886,7 +5081,10 @@ static void report_osd_perf(struct vo *vo)
+@@ -4535,7 +4778,10 @@ static void report_osd_perf(struct vo *vo)
              p->perf.clear_ns / n / 1e6,
              p->perf.clear_px / n / 1e3,
              p->perf.clear_full,

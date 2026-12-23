@@ -19,6 +19,12 @@ them. Hooks read raw textures themselves and cannot reconstruct, so an
 emulated plane that hooks will read goes through the existing conversion
 pass, exactly as an integer texture would.
 
+A plane imported from a dmabuf (VA-API, DRM prime) is a real 16-bit
+texture and is sampled as one: the interop maps it with a copy of the
+format that is not marked as emulated. With the mark vo_gpu drew 10-bit
+video dark, and refusing the mapping instead made gpu-next draw black,
+as the RGB format VA-API then converts to has no GLES mapping there.
+
 Drivers that do expose norm16 are untouched.
 
 diff --git a/video/out/gpu/ra.c b/video/out/gpu/ra.c
@@ -83,7 +89,7 @@ index d87b566..168f36b 100644
      // If not 0, the format represents some sort of packed fringe format, whose
      // shader representation is given by the special_imgfmt_desc pointer.
 diff --git a/video/out/gpu/video.c b/video/out/gpu/video.c
-index c0a1be8..2782a7c 100644
+index c0a1be8..550464a 100644
 --- a/video/out/gpu/video.c
 +++ b/video/out/gpu/video.c
 @@ -1408,6 +1408,21 @@ static const char *get_tex_swizzle(struct image *img)
@@ -134,7 +140,40 @@ index c0a1be8..2782a7c 100644
      GLSLF("color *= %f;\n", src.multiplier);
      finish_pass_tex(p, &scaler->sep_fbo, src.w, h);
  
-@@ -1995,8 +2018,11 @@ static void pass_sample(struct gl_video *p, struct image img,
+@@ -1908,6 +1931,10 @@ static void pass_sample_separated(struct gl_video *p, struct image src,
+ static void pass_dispatch_sample_polar(struct gl_video *p, struct scaler *scaler,
+                                        struct image img, int w, int h)
+ {
++    // The scaler runs on the raw samples, so an emulated 16-bit unorm texture
++    // needs both bytes of every component.
++    int components = img.components * (image_is_emulated16(img) ? 2 : 1);
++
+     uint64_t reqs = RA_CAP_COMPUTE;
+     if ((p->ra->caps & reqs) != reqs)
+         goto fallback;
+@@ -1931,18 +1958,18 @@ static void pass_dispatch_sample_polar(struct gl_video *p, struct scaler *scaler
+     int iw = (int)ceil(bw / ratiox) + padding + 1,
+         ih = (int)ceil(bh / ratioy) + padding + 1;
+ 
+-    int shmem_req = iw * ih * img.components * sizeof(float);
++    int shmem_req = iw * ih * components * sizeof(float);
+     if (shmem_req > p->ra->max_shmem)
+         goto fallback;
+ 
+     pass_is_compute(p, bw, bh, false);
+-    pass_compute_polar(p->sc, scaler, img.components, bw, bh, iw, ih);
++    pass_compute_polar(p->sc, scaler, components, bw, bh, iw, ih);
+     return;
+ 
+ fallback:
+     // Fall back to regular polar shader when compute shaders are unsupported
+     // or the kernel is too big for shmem
+-    pass_sample_polar(p->sc, scaler, img.components,
++    pass_sample_polar(p->sc, scaler, components,
+                       p->ra->caps & RA_CAP_GATHER);
+ }
+ 
+@@ -1995,8 +2022,11 @@ static void pass_sample(struct gl_video *p, struct image img,
  
      // Apply any required multipliers. Separated scaling already does this in
      // its first stage
@@ -147,7 +186,7 @@ index c0a1be8..2782a7c 100644
  
      // Micro-optimization: Avoid scaling unneeded channels
      skip_unused(p, img.components);
-@@ -2225,9 +2251,17 @@ static void pass_read_video(struct gl_video *p)
+@@ -2225,9 +2255,17 @@ static void pass_read_video(struct gl_video *p)
      }
  
      // If any textures are still in integer format by this point, we need
@@ -167,11 +206,42 @@ index c0a1be8..2782a7c 100644
              GLSLF("// use_integer fix for plane %d\n", n);
              copy_image(p, &(int){0}, img[n]);
              pass_describe(p, "use_integer fix");
+diff --git a/video/out/hwdec/dmabuf_interop_gl.c b/video/out/hwdec/dmabuf_interop_gl.c
+index 6adddb7..fd02c2d 100644
+--- a/video/out/hwdec/dmabuf_interop_gl.c
++++ b/video/out/hwdec/dmabuf_interop_gl.c
+@@ -56,6 +56,7 @@ struct vaapi_gl_mapper_priv {
+     EGLImageKHR images[AV_DRM_MAX_PLANES];
+ 
+     const struct ra_format *planes[AV_DRM_MAX_PLANES];
++    struct ra_format real_unorm16[2]; // by component count
+ 
+     EGLImageKHR (EGLAPIENTRY *CreateImageKHR)(EGLDisplay, EGLContext,
+                                               EGLenum, EGLClientBuffer,
+@@ -148,7 +149,17 @@ static bool vaapi_gl_mapper_init(struct ra_hwdec_mapper *mapper,
+ 
+     // remember format to allow texture recreation
+     for (int n = 0; n < desc->num_planes; n++) {
+-        p->planes[n] = desc->planes[n];
++        const struct ra_format *fmt = desc->planes[n];
++        if (fmt->emulated_unorm16) {
++            // An imported plane is a real 16-bit texture, not the byte pairs
++            // that vo_gpu puts together again for an emulated one. Planes of
++            // one format share the copy, as vo_gpu compares formats by address.
++            struct ra_format *real = &p->real_unorm16[fmt->num_components - 1];
++            *real = *fmt;
++            real->emulated_unorm16 = false;
++            fmt = real;
++        }
++        p->planes[n] = fmt;
+     }
+     if (p->EGLImageTargetTexture2DOES) {
+         // created only once
 diff --git a/video/out/opengl/ra_gl.c b/video/out/opengl/ra_gl.c
-index 0d38f82..0773d25 100644
+index 0d38f82..f686d53 100644
 --- a/video/out/opengl/ra_gl.c
 +++ b/video/out/opengl/ra_gl.c
-@@ -231,8 +231,43 @@ static int ra_init_gl(struct ra *ra, GL *gl)
+@@ -231,8 +231,44 @@ static int ra_init_gl(struct ra *ra, GL *gl)
  
      gl->Disable(GL_DITHER);
  
@@ -183,9 +253,10 @@ index 0d38f82..0773d25 100644
 +        // an extra conversion pass per plane, double the upload bytes the
 +        // driver has to swizzle, and rule out dumb mode. Emulate r16/rg16 on
 +        // rg8/rgba8 instead: same bytes on the wire, and the renderer
-+        // reconstructs the value after (linear) filtering.
++        // reconstructs the value after (linear) filtering. The names are not
++        // those of real formats, as user shaders ask for textures by name.
 +        static const struct { const char *name, *backing; int comps; }
-+            emulated[] = {{"r16", "rg8", 1}, {"rg16", "rgba8", 2}};
++            emulated[] = {{"r16-emu", "rg8", 1}, {"rg16-emu", "rgba8", 2}};
 +        for (int i = 0; i < MP_ARRAY_SIZE(emulated); i++) {
 +            const struct ra_format *backing =
 +                ra_find_named_format(ra, emulated[i].backing);

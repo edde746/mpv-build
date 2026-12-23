@@ -54,7 +54,8 @@ struct vo_internal {
     struct mp_dispatch_queue *dispatch;
     int lock;
     bool hasframe, hasframe_rendered, send_reset;
-    int64_t drop_count, delayed_count;
+    int64_t drop_count, delayed_count, last_due;
+    struct { int held, drop_flip; bool drop; } late;
     uint64_t current_frame_id;
     struct vo_frame *current_frame, *frame_queued;
 };
@@ -73,6 +74,8 @@ struct MPContext {
 static void mp_mutex_lock(int *lock) { (*lock)++; }
 static void mp_mutex_unlock(int *lock) { (*lock)--; }
 static void reset_vsync_timings(struct vo *vo) {}
+static void restart_lateness(struct vo_internal *in) {}
+static void set_presentation_delay(struct vo *vo, int64_t delay) {}
 static void wakeup_locked(struct vo *vo) {}
 
 // The VO thread runs the dispatched call before the core continues.

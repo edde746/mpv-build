@@ -1,0 +1,94 @@
+Subject: [PATCH] vd_lavc: keep the last MediaCodec frames across the end of the file
+
+decode_frame() flushes a decoder that has reported the end of the stream, so
+that it takes packets again should any come. A MediaCodec surface frame is
+one of the codec's output buffers, and a flush takes all of them back. The
+decoder reaches the end while the last frames still wait for display, up to
+half a second of them behind a decoder queue, and releasing one of those
+afterwards shows nothing: every file lost its last frames, and keep-open
+rested on an earlier one.
+
+Leave such a decoder drained, and flush it when the next packet does come.
+Until then it answers what a flushed one does, that it wants a packet. A seek
+and the decoder's teardown flush at once, as before. Decoders whose frames
+are their own, mediacodec-copy included, are unchanged.
+
+A MediaCodec frame carries no duration, so the file also ended the moment the
+VO took its last frame, and closing the decoder took that frame back before a
+GL VO had drawn it. Give such frames the length the container's frame rate
+says, and the last one stays up for its own time.
+
+diff --git a/video/decode/vd_lavc.c b/video/decode/vd_lavc.c
+index a975f93020..bfaa68bb36 100644
+--- a/video/decode/vd_lavc.c
++++ b/video/decode/vd_lavc.c
+@@ -224,6 +224,7 @@ typedef struct lavc_ctx {
+     bool flushing;
+     struct lavc_state state;
+     bool requeue_progress; // decode_frame: send_queued_packet consumed one
++    bool eof_reset_pending; // drained; reset_avctx waits for the next packet
+     const char *decoder;
+     bool hwdec_failed;
+     bool hwdec_notified;
+@@ -956,6 +957,7 @@ static void reset_avctx(struct mp_filter *vd)
+ 
+     if (ctx->avctx && avcodec_is_open(ctx->avctx))
+         avcodec_flush_buffers(ctx->avctx);
++    ctx->eof_reset_pending = false;
+     ctx->flushing = false;
+     ctx->hwdec_request_reinit = false;
+     // Wait for the first keyframe after reset to ensure the decoder state is
+@@ -1311,6 +1313,9 @@ static int send_packet(struct mp_filter *vd, struct demux_packet *pkt)
+     if (!ctx->avctx)
+         return AVERROR_EOF;
+ 
++    if (ctx->eof_reset_pending)
++        reset_avctx(vd);
++
+     prepare_decoding(vd);
+ 
+     if (ctx->wait_for_keyframe > 0 && pkt) {
+@@ -1371,6 +1376,9 @@ static int decode_frame(struct mp_filter *vd)
+     // Re-send old packets (typically after a hwdec fallback during init).
+     ctx->requeue_progress = ctx->num_requeue_packets && send_queued_packet(vd);
+ 
++    if (ctx->eof_reset_pending)
++        return AVERROR(EAGAIN); // as after the reset: only a packet helps
++
+     int ret = avcodec_receive_frame(avctx, ctx->pic);
+     if (ret < 0) {
+         if (ret == AVERROR_EOF) {
+@@ -1378,8 +1386,17 @@ static int decode_frame(struct mp_filter *vd)
+             // start over in case we get new packets at some point in the future.
+             // This must take the delay queue into account, so avctx returns EOF
+             // until the delay queue has been drained.
+-            if (!ctx->num_delay_queue)
+-                reset_avctx(vd);
++            // A MediaCodec surface frame is one of the codec's own buffers,
++            // and a flush takes them all back: the last frames, still queued
++            // for display here, would never be shown. Leave the drained
++            // decoder alone until a packet does come.
++            if (!ctx->num_delay_queue) {
++                if (avctx->pix_fmt == AV_PIX_FMT_MEDIACODEC) {
++                    ctx->eof_reset_pending = true;
++                } else {
++                    reset_avctx(vd);
++                }
++            }
+         } else if (ret == AVERROR(EAGAIN)) {
+             // just retry after caller writes a packet
+         } else {
+@@ -1413,6 +1430,13 @@ static int decode_frame(struct mp_filter *vd)
+     mpi->dts = mp_pts_from_av(ctx->pic->pkt_dts, &ctx->codec_timebase);
+     mpi->pkt_duration = mp_pts_from_av(ctx->pic->duration, &ctx->codec_timebase);
+ 
++    // MediaCodec frames come without a duration. Playback would end as soon as
++    // the VO has taken the last one, and take the decoder down before the VO
++    // has put that frame, still one of the codec's own buffers, on screen.
++    if (mpi->pkt_duration <= 0 && ctx->codec->fps > 0 &&
++        mpi->imgfmt == IMGFMT_MEDIACODEC)
++        mpi->pkt_duration = 1.0 / ctx->codec->fps;
++
+     av_frame_unref(ctx->pic);
+ 
+     MP_TARRAY_APPEND(ctx, ctx->delay_queue, ctx->num_delay_queue, mpi);

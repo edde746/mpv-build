@@ -3,6 +3,7 @@ package dev.edde746.mpv.engine
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class MpvLoadTest {
@@ -22,7 +23,8 @@ class MpvLoadTest {
         assertEquals(
             mapOf(
                 "force-media-title" to "", "start" to "none", "demuxer-lavf-format" to "", "demuxer-lavf-o" to "",
-                "cache-pause-initial" to "no", "cache-pause-wait" to "1", "demuxer-hysteresis-secs" to "0",
+                "cache-pause-initial" to "no", "cache-pause-wait" to "1",
+                "demuxer-hysteresis-secs" to "0",
                 "stream-lavf-o" to "", "network-timeout" to "60", "stream-buffer-size" to "131072",
             ),
             MpvLoad.fileProperties(request()),
@@ -34,7 +36,8 @@ class MpvLoadTest {
         assertEquals(
             mapOf(
                 "force-media-title" to "News, Live", "start" to "61.500", "demuxer-lavf-format" to "hls", "demuxer-lavf-o" to "",
-                "cache-pause-initial" to "no", "cache-pause-wait" to "1", "demuxer-hysteresis-secs" to "0",
+                "cache-pause-initial" to "no", "cache-pause-wait" to "1",
+                "demuxer-hysteresis-secs" to "0",
                 "stream-lavf-o" to "", "network-timeout" to "60", "stream-buffer-size" to "131072",
             ),
             MpvLoad.fileProperties(request(title = "News, Live", startSeconds = 61.5, demuxerFormat = "hls")),
@@ -60,10 +63,10 @@ class MpvLoadTest {
     }
 
     @Test
-    fun aServersStreamReconnectsForTenMinutesOnA503Too() {
+    fun aServersStreamReconnectsEveryFiveSecondsOnA503AndAStallToo() {
         val direct = MpvLoad.fileProperties(request(server = ServerStream(transcode = false, container = "mkv", bitrateKbps = 8_000)))
-        assertEquals(RECONNECT, direct["stream-lavf-o"])
-        assertEquals("60", direct["network-timeout"])
+        assertEquals(RECONNECT, direct["stream-lavf-o"], "a timeout is a network error, which reconnects")
+        assertEquals("20", direct["network-timeout"])
         assertEquals("", direct["demuxer-lavf-o"])
         assertEquals("131072", direct["stream-buffer-size"], "a common Matroska file keeps mpv's ring")
     }
@@ -74,7 +77,10 @@ class MpvLoadTest {
         val transcode = MpvLoad.fileProperties(request(server = ServerStream(transcode = true, container = "mp4", bitrateKbps = 100_000)))
         assertEquals(RECONNECT, transcode["stream-lavf-o"])
         assertEquals("20", transcode["network-timeout"])
-        assertEquals("reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1", transcode["demuxer-lavf-o"])
+        assertEquals(
+            "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_cap=5,reconnect_delay_total_max=247",
+            transcode["demuxer-lavf-o"],
+        )
         assertEquals("131072", transcode["stream-buffer-size"], "the ring reads only the playlist")
     }
 
@@ -141,6 +147,12 @@ class MpvLoadTest {
         assertEquals("no" to "6", buffering(-20), "a rewind")
     }
 
+    /** An engine that doesn't reload live streams keeps mpv's pause at their end. */
+    @Test
+    fun aLiveFilesPauseAtItsEndIsLeftToTheLifecycle() {
+        assertNull(MpvLoad.fileProperties(request(live = true))["keep-open-pause"])
+    }
+
     @Test
     fun headersAreOneListWithEscapedCommas() {
         val headers = mapOf("User-Agent" to "Player/1, like mpv", "X-Path" to "a\\b")
@@ -187,6 +199,7 @@ class MpvLoadTest {
     private companion object {
         const val URL = "http://host/a.mkv"
         const val MIB = 1024L * 1024
-        const val RECONNECT = "reconnect=1,reconnect_on_network_error=1,reconnect_on_http_error=503,reconnect_streamed=1,reconnect_delay_max=600"
+        const val RECONNECT = "reconnect=1,reconnect_on_network_error=1,reconnect_on_http_error=503,reconnect_streamed=1," +
+            "reconnect_delay_max=600,reconnect_delay_cap=5,reconnect_delay_total_max=500"
     }
 }

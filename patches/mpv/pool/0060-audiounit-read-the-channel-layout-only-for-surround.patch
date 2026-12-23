@@ -23,7 +23,7 @@ layout it opens in surround, and a layout that fails to read fails the
 open without a double free (it aborted before).
 
 diff --git a/audio/out/ao_audiounit.m b/audio/out/ao_audiounit.m
-index fbbfd6b..eacb19d 100644
+index 33292b378f..637ab614ce 100644
 --- a/audio/out/ao_audiounit.m
 +++ b/audio/out/ao_audiounit.m
 @@ -49,7 +49,7 @@ static OSStatus au_get_ary(AudioUnit unit, AudioUnitPropertyID inID, AudioUnitSc
@@ -35,7 +35,7 @@ index fbbfd6b..eacb19d 100644
  coreaudio_error:
      return err;
  }
-@@ -151,24 +151,33 @@ static bool init_audiounit(struct ao *ao)
+@@ -151,26 +151,33 @@ static bool init_audiounit(struct ao *ao)
      CHECK_CA_ERROR_L(coreaudio_error_component,
                       "unable to initialize audio unit");
  
@@ -79,8 +79,10 @@ index fbbfd6b..eacb19d 100644
 +        }
      }
  
--    if (instance.outputNumberOfChannels <= 2) {
-+    if (channels <= 2) {
+-    if (instance.outputNumberOfChannels <= 2 ||
+-        layout->mNumberChannelDescriptions > MP_NUM_CHANNELS)
+-    {
++    if (channels <= 2 || layout->mNumberChannelDescriptions > MP_NUM_CHANNELS) {
          ao->channels = (struct mp_chmap)MP_CHMAP_INIT_STEREO;
          MP_VERBOSE(ao, "using stereo output\n");
      } else {

@@ -10,6 +10,7 @@
 #include "libass/ass.h"
 #include <stdio.h>
 #include <stdint.h>
+#include <string.h>
 
 // libass's frame-retention API is declared in its private ass_render.h.
 // This fixture links the static library without depending on private structs.
@@ -28,7 +29,7 @@ static const char script[] =
     "Dialogue: 0,0:00:00.00,0:00:10.00,Box,,0,0,0,,Opaque box background\n"
     "Dialogue: 1,0:00:00.00,0:00:10.00,Default,,0,0,0,,{\\blur2\\pos(320,100)}Blurred over the box\n"
     "Dialogue: 2,0:00:00.00,0:00:10.00,Default,,0,0,0,,{\\clip(m 100 100 l 500 100 500 300 100 300)\\pos(320,200)}Vector clipped\n"
-    "Dialogue: 3,0:00:00.00,0:00:10.00,Default,,0,0,0,,{\\an5\\pos(320,220)\\p1\\c&H0000FF&}m 0 0 l 200 0 200 60 0 60{\\p0}\n";
+    "Dialogue: 3,0:00:00.00,0:00:10.00,Default,,0,0,0,,{\\an5\\pos(320,220)\\bord0\\shad0\\p1\\c&H0000FF&}m 0 0 l 200 0 200 60 0 60{\\p0}\n";
 
 static void quiet(int level, const char *fmt, va_list args, void *data)
 {
@@ -82,6 +83,114 @@ static int check_retained(const ASS_Image *img, uint64_t expected,
         return 1;
     }
     return 0;
+}
+
+// Render once without snapshots at every timestamp, then replay with a
+// warm cache. Include both sides of steps, seeks into a different still
+// interval, an initially empty event and overlapping independent effects.
+static int check_animation(ASS_Library *lib, ASS_Renderer *r)
+{
+    static const char cues[] =
+        "Dialogue: 4,0:00:00.00,0:00:04.00,Default,,0,0,0,,"
+        "{\\move(130,100,390,100,800,800)\\t(1300,1600,\\frz45)"
+        "\\clip(m 0 0 l 600 0 600 300 0 300)}Move\n"
+        "Dialogue: 5,0:00:00.00,0:00:04.00,Default,,0,0,0,,"
+        "{\\alpha&HFF&\\t(900,900,\\alpha&H00&)\\t(2000,2400,\\alpha&HFF&)}Appear\n"
+        "Dialogue: 6,0:00:00.00,0:00:04.00,Default,,0,0,0,,"
+        "{\\fad(200,300)\\move(140,200,300,200,1800,1200)}Fade\n"
+        "Dialogue: 7,0:00:00.00,0:00:04.00,Default,,0,0,0,,"
+        "{\\fade(255,0,128,400,600,2800,3200)\\pos(320,270)}Fade again\n"
+        "Dialogue: 8,0:00:00.00,0:00:04.00,Default,,0,0,0,,"
+        "{\\kf100}One {\\kf200}two\n";
+    static const int times[] = {
+        0, 100, 201, 399, 400, 510, 601, 799, 800, 801, 899, 900, 901,
+        1250, 1300, 1400, 1600, 1700, 1801, 2001, 2260, 2401, 2799,
+        3000, 3201, 3699, 3700, 3800, 3999, 3300, 1950, 901, 799, 0,
+    };
+    char input[sizeof(script) + sizeof(cues)];
+    snprintf(input, sizeof(input), "%s%s", script, cues);
+    ASS_Track *track = ass_read_memory(lib, input, sizeof(input) - 2, NULL);
+    if (!track || track->n_events != 9) {
+        fprintf(stderr, "FAIL: animation cues did not parse\n");
+        return 1;
+    }
+
+    uint64_t expected[sizeof(times) / sizeof(times[0])];
+    for (size_t i = 0; i < sizeof(times) / sizeof(times[0]); i++) {
+        ass_renderer_clear_layout_cache(r);
+        expected[i] = frame_hash(ass_render_frame(r, track, times[i], NULL));
+    }
+    int failed = 0;
+    for (size_t i = 0; i < sizeof(times) / sizeof(times[0]); i++)
+        failed |= check_frame(r, track, times[i], expected[i], -1, "animation");
+
+    // A changed duration moves the implicit start of \fad's fade-out.
+    ass_render_frame(r, track, 3300, NULL);
+    track->events[6].Duration = 3400;
+    uint64_t shortened = frame_hash(ass_render_frame(r, track, 3300, NULL));
+    ass_renderer_clear_layout_cache(r);
+    failed |= check_frame(r, track, 3300, shortened, -1, "shortened fade");
+    ass_free_track(track);
+    return failed;
+}
+
+// The highest row of the first image in this color, or -1.
+static int line_top(ASS_Renderer *r, ASS_Track *track, long long now, uint32_t color)
+{
+    int top = -1;
+    for (ASS_Image *img = ass_render_frame(r, track, now, NULL); img; img = img->next) {
+        if ((img->color >> 8) == color && img->h && (top < 0 || img->dst_y < top))
+            top = img->dst_y;
+    }
+    return top;
+}
+
+// A line that collision handling moved keeps its place when the line it
+// avoided ends, whichever of two renderers taking turns draws it: one renders
+// the next line ahead of time and then takes over. The first renderer has been
+// configured more often, as after an option change.
+static int check_shared_placement(ASS_Library *lib)
+{
+    static const char cues[] =
+        "Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,{\\1c&H0000FF&\\bord0}First\n"
+        "Dialogue: 0,0:00:03.00,0:00:10.00,Default,,0,0,0,,{\\1c&H00FF00&\\bord0}Second\n"
+        "Dialogue: 0,0:00:08.00,0:00:12.00,Default,,0,0,0,,{\\1c&HFF0000&\\bord0}Third\n";
+    const uint32_t second = 0x00FF00;
+    // The header and styles of script, without its events.
+    size_t head = (size_t)(strstr(script, "Dialogue:") - script);
+    char input[sizeof(script) + sizeof(cues)];
+    int len = snprintf(input, sizeof(input), "%.*s%s", (int)head, script, cues);
+    ASS_Track *track = ass_read_memory(lib, input, len, NULL);
+    ASS_Renderer *r[2];
+    for (int i = 0; i < 2; i++) {
+        r[i] = ass_renderer_init(lib);
+        ass_set_frame_size(r[i], 1280, 720);
+        ass_set_fonts(r[i], NULL, "sans-serif", ASS_FONTPROVIDER_AUTODETECT, NULL, 1);
+    }
+    ass_set_line_position(r[0], 5);
+    ass_set_line_position(r[0], 0);
+
+    int alone = line_top(r[0], track, 3000, second);
+    int after_first = line_top(r[0], track, 5100, second);
+    ass_renderer_share_placement(r[1], r[0]);
+    int ahead = line_top(r[1], track, 8001, second);
+    ass_renderer_share_placement(r[0], r[1]);
+    int current = line_top(r[0], track, 5200, second);
+    ass_renderer_share_placement(r[1], r[0]);
+    int taken_over = line_top(r[1], track, 8001, second);
+
+    int failed = 0;
+    if (alone < 0 || after_first != alone || ahead != alone || current != alone ||
+        taken_over != alone)
+    {
+        fprintf(stderr, "FAIL: a line moved between renderers: %d %d %d %d %d\n",
+                alone, after_first, ahead, current, taken_over);
+        failed = 1;
+    }
+    ass_free_track(track);
+    ass_renderer_done(r[0]);
+    ass_renderer_done(r[1]);
+    return failed;
 }
 
 int main(void)
@@ -183,15 +292,21 @@ int main(void)
     failed |= check_retained(old_frame, early, "old owner after cue clearing and replay");
     failed |= check_retained(warm_frame, overlap, "warm owner after cue clearing and replay");
 
+    // The drawing pins a raw glyph bitmap, not a composite. Its retained
+    // pixels must survive destruction of the renderer's bitmap cache.
+    ass_set_frame_size(warm, 640, 360);
+    failed |= check_retained(warm_frame, overlap, "warm frame after resize");
     ass_frame_unref(old_frame);
     ass_frame_unref(warm_frame);
 
     ass_free_track(t);
+    failed |= check_animation(lib, r);
+    failed |= check_shared_placement(lib);
     ass_renderer_done(r);
     ass_renderer_done(warm);
     ass_library_done(lib);
     if (failed)
         return 1;
-    printf("PASS: libass preserves pixels, retained images and change detection across reusable renderer handoffs\n");
+    printf("PASS: libass preserves pixels across animation boundaries, seeks and renderer handoffs\n");
     return 0;
 }

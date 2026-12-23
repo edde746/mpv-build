@@ -1,0 +1,390 @@
+From: edde746 <86283021+edde746@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 16:00:00 +0100
+Subject: [PATCH] demux_mkv: search for the target of a seek without Cues
+
+A Matroska file without Cues (a remux that was cut off, a recording, the
+output of a muxer that could not seek) is indexed as it is read, and a seek
+past the end of that index read everything up to its target: 259 MiB to
+resume at 90 % of a 286 MiB file.
+
+Search for a cluster shortly before the target instead: guess its position
+from the timestamps on both sides, halve the range when that is slow, and
+check each cluster found by its header. The index starts over there and is
+read on to the target as before. It still covers one contiguous part of the
+file, from index_start on, so a seek out of that part searches again. If the
+part turns out to start too late for the keyframe or for the subtitle
+preroll, the search goes twice as far back, in the worst case to the first
+cluster. A seek therefore lands where it did with an index read from the
+start. As an estimate, about 4 MiB plus 5 seconds of the file are read, and
+10 seconds more with a subtitle track selected.
+
+A byte seek and --demuxer-mkv-probe-video-duration=yes left a gap in the
+index, which later seeks into it did not notice; they start it over too.
+
+A seek that a newer one interrupts (demux_read_interrupted()) stops searching
+and keeps the index it had, or the part it read on.
+
+Nothing changes for files with Cues, and for streams that cannot seek or
+have no known size.
+
+FFmpeg master searches the same way since 098c7804b5
+(avformat/matroskadec: implement read_seek2); this is not a port of it, as
+mpv demuxes Matroska itself. Not upstream; test_demux_mkv_bisect.sh.
+
+diff --git a/demux/demux_mkv.c b/demux/demux_mkv.c
+index 59201e477d..bb94e290d4 100644
+--- a/demux/demux_mkv.c
++++ b/demux/demux_mkv.c
+@@ -215,6 +215,9 @@ typedef struct mkv_demuxer {
+     mkv_index_t *indexes;
+     size_t num_indexes;
+     bool index_complete;
++    // Without Cues, the index has the keyframes of the clusters from
++    // index_start up to its last entry, and none of any other cluster.
++    uint64_t index_start;
+ 
+     int edition_id;
+ 
+@@ -2788,6 +2791,7 @@ static int demux_mkv_open(demuxer_t *demuxer, enum demux_check check)
+         if (id == MATROSKA_ID_CLUSTER) {
+             MP_DBG(demuxer, "|+ found cluster\n");
+             mkv_d->first_cluster = start_pos;
++            mkv_d->index_start = start_pos;
+             mkv_d->cluster_start = start_pos;
+             break;
+         }
+@@ -3675,36 +3679,254 @@ static mkv_index_t *get_highest_index_entry(struct demuxer *demuxer)
+     return index;
+ }
+ 
+-static int create_index_until(struct demuxer *demuxer, int64_t timecode)
++// Start the index over with the cluster at pos.
++static void restart_index(struct mkv_demuxer *mkv_d, uint64_t pos)
++{
++    mkv_d->num_indexes = 0;
++    mkv_d->index_start = pos;
++    for (int n = 0; n < mkv_d->num_tracks; n++)
++        mkv_d->tracks[n]->last_index_entry = (size_t)-1;
++}
++
++struct cluster_pos {
++    int64_t pos;
++    int64_t end;    // no other cluster starts before this
++    int64_t tc;     // nanoseconds, -1 if unknown
++};
++
++// How far to read for the start of a cluster before giving up. Longer than a
++// cluster (5 seconds in most files) at the bitrate of a UHD Blu-ray.
++#define CLUSTER_SCAN_MAX (64 << 20)
++
++// Read the header of a cluster, behind its ID, up to its timestamp. False if
++// it has none near its start, as when the ID was found in other data.
++static bool read_cluster_header(struct demuxer *demuxer, struct cluster_pos *c)
+ {
+     struct mkv_demuxer *mkv_d = demuxer->priv;
+-    struct stream *s = demuxer->stream;
++    stream_t *s = demuxer->stream;
+ 
+-    read_deferred_cues(demuxer);
++    uint64_t len = ebml_read_length(s);
++    if (len == EBML_UINT_INVALID)
++        return false;
++    c->end = stream_tell(s);
++    // Of unknown size, or cut off by the end of the file.
++    if (len <= INT64_MAX - c->end && c->end + len <= stream_get_size(s))
++        c->end += len;
++
++    // CRC-32, Void, Position and PrevSize can come first.
++    for (int n = 0; n < 8; n++) {
++        if (ebml_read_id(s) == MATROSKA_ID_TIMECODE) {
++            uint64_t num;
++            if (!ebml_read_uint(s, &num) || num > INT64_MAX / mkv_d->tc_scale - INT16_MAX)
++                return false;
++            c->tc = num * mkv_d->tc_scale;
++            return !s->eof;
++        }
++        len = ebml_read_length(s);
++        if (len > 1024 || !stream_seek_skip(s, stream_tell(s) + len))
++            return false;
++    }
++    return false;
++}
+ 
+-    if (mkv_d->index_complete)
+-        return 0;
++// Find the first cluster that starts in [pos, end).
++static bool find_cluster(struct demuxer *demuxer, int64_t pos, int64_t end,
++                         struct cluster_pos *c)
++{
++    stream_t *s = demuxer->stream;
++
++    if (!stream_seek(s, pos))
++        return false;
++    end = MPMIN(end, pos + CLUSTER_SCAN_MAX);
++    uint32_t id = 0;
++    while (stream_tell(s) - 3 < end) {
++        int byte = stream_read_char(s);
++        if (byte == STREAM_EOF)
++            break;
++        id = (id << 8) | byte;
++        if (id == MATROSKA_ID_CLUSTER) {
++            c->pos = stream_tell(s) - 4;
++            if (read_cluster_header(demuxer, c))
++                return true;
++            stream_seek(s, c->pos + 4);
++            id = 0;
++        }
++    }
++    return false;
++}
++
++// Find a cluster that starts at or before timecode, and not much before it: lo
++// is one, and the clusters from hi.pos on start later. hi.tc can be a guess, if
++// hi_tc_known is false.
++static struct cluster_pos search_cluster(struct demuxer *demuxer, int64_t timecode,
++                                         struct cluster_pos lo, struct cluster_pos hi,
++                                         bool hi_tc_known)
++{
++    // Reading on is as good as another seek if this little is left. (The
++    // stream reads instead of seeking within the size of its buffer.)
++    int64_t near = MPMAX(4 << 20, demuxer->stream->requested_buffer_size);
++    bool halve = false;
++
++    while (lo.tc < timecode && lo.end < hi.pos && !demux_read_interrupted(demuxer)) {
++        int64_t span = hi.pos - lo.end;
++        int64_t pos = lo.end + span / 2;
++        int64_t left = hi.pos - lo.pos;
++        if (hi.tc > timecode) {
++            // Bytes to the target, were the bitrate constant. Aim before it,
++            // to read on from there, but first behind it, for a time to go by.
++            left *= (timecode - lo.tc) / (double)(hi.tc - lo.tc);
++            int64_t aim = lo.pos + left + (hi_tc_known ? -near / 2 : near / 2);
++            if (!halve)
++                pos = MPCLAMP(aim, lo.end, hi.pos - 1);
++        }
++        if (left <= near && (hi_tc_known || hi.pos - lo.pos <= near))
++            break;
++        struct cluster_pos c;
++        if (!find_cluster(demuxer, pos, hi.pos, &c)) {
++            hi.pos = pos;
++        } else if (c.tc <= timecode) {
++            lo = c;
++        } else {
++            hi = (struct cluster_pos){ .pos = pos, .tc = c.tc };
++            hi_tc_known = true;
++        }
++        // The guess can stay on one side of the target all the time.
++        halve = hi.pos - lo.end > span / 2;
++    }
++    return lo;
++}
++
++// Have the index reach back to timecode: unless it does, or ends so little
++// before it that reading on is best, start it over with a cluster shortly
++// before timecode.
++static void move_index(struct demuxer *demuxer, int64_t timecode)
++{
++    struct mkv_demuxer *mkv_d = demuxer->priv;
++    stream_t *s = demuxer->stream;
++
++    int64_t size = stream_get_size(s);
++    if (mkv_d->segment_end > 0)
++        size = MPMIN(size, mkv_d->segment_end);
++
++    struct cluster_pos lo = {
++        .pos = mkv_d->first_cluster,
++        .end = mkv_d->first_cluster,
++        .tc = demuxer->start_time * 1e9,
++    };
++    // Without a size, or seeking, there is nothing to search.
++    struct cluster_pos hi = { .pos = s->seekable ? size : 0, .tc = -1 };
++    if (mkv_d->duration > 0)
++        hi.tc = (demuxer->start_time + mkv_d->duration) * 1e9;
++    bool hi_tc_known = false;
++
++    mkv_index_t *last = get_highest_index_entry(demuxer);
++    if (last) {
++        int64_t first_tc = mkv_d->indexes[0].timecode * mkv_d->tc_scale;
++        int64_t last_tc = last->timecode * mkv_d->tc_scale;
++        if (timecode >= last_tc) {
++            lo = (struct cluster_pos){ last->filepos, last->filepos, last_tc };
++        } else if (timecode < first_tc && mkv_d->index_start != mkv_d->first_cluster) {
++            hi = (struct cluster_pos){ .pos = mkv_d->index_start, .tc = first_tc };
++            hi_tc_known = true;
++        } else {
++            return;
++        }
++    }
++
++    struct cluster_pos c = search_cluster(demuxer, timecode, lo, hi, hi_tc_known);
++    // (A search that was interrupted is repeated by the seek that is waiting.)
++    if ((last && c.pos == last->filepos) || demux_read_interrupted(demuxer))
++        return;
++    MP_VERBOSE(demuxer, "index starts at %"PRId64", TC %"PRId64"\n", c.pos, c.tc);
++    restart_index(mkv_d, c.pos);
++}
++
++// Read on from the end of the index until it has an entry at or after timecode.
++static void extend_index(struct demuxer *demuxer, int64_t timecode)
++{
++    struct mkv_demuxer *mkv_d = demuxer->priv;
+ 
+     mkv_index_t *index = get_highest_index_entry(demuxer);
++    if (index && index->timecode * mkv_d->tc_scale >= timecode)
++        return;
+ 
+-    if (!index || index->timecode * mkv_d->tc_scale < timecode) {
+-        stream_seek(s, index ? index->filepos : mkv_d->cluster_start);
+-        MP_VERBOSE(demuxer, "creating index until TC %"PRId64"\n", timecode);
+-        for (;;) {
+-            int res;
+-            struct block_info block;
+-            res = read_next_block(demuxer, &block);
+-            if (res < 0)
+-                break;
+-            if (res > 0) {
+-                free_block(&block);
+-            }
+-            index = get_highest_index_entry(demuxer);
+-            if (index && index->timecode * mkv_d->tc_scale >= timecode)
+-                break;
++    MP_VERBOSE(demuxer, "creating index until TC %"PRId64"\n", timecode);
++    mkv_d->cluster_end = 0;
++    stream_seek(demuxer->stream, index ? index->filepos : mkv_d->index_start);
++    do {
++        struct block_info block;
++        if (read_next_block(demuxer, &block) < 0)
++            break;
++        free_block(&block);
++        index = get_highest_index_entry(demuxer);
++    } while ((!index || index->timecode * mkv_d->tc_scale < timecode) &&
++             !demux_read_interrupted(demuxer));
++}
++
++// How far before a keyframe to look for subtitles still shown at it, in ticks.
++static int64_t get_subtitle_preroll(struct mkv_demuxer *mkv_d)
++{
++    double secs = mkv_d->opts->subtitle_preroll_secs;
++    if (mkv_d->index_has_durations)
++        secs = MPMAX(secs, mkv_d->opts->subtitle_preroll_secs_index);
++    double pre = secs * 1e9 / mkv_d->tc_scale;
++    return pre >= (double)INT64_MAX ? INT64_MAX : (int64_t)pre;
++}
++
++// Whether the index starts early enough for seek_with_cues() to find what it
++// would find in an index of the whole file up to timecode.
++static bool index_reaches_back(struct mkv_demuxer *mkv_d, int seek_id,
++                               int64_t timecode, int flags)
++{
++    if (mkv_d->index_start == mkv_d->first_cluster)
++        return true;
++
++    // From the target back to the entry to start from, and from there to the
++    // one the preroll starts at.
++    int64_t tc = timecode / mkv_d->tc_scale;
++    for (int n = 0; n < (flags & SEEK_HR ? 2 : 1); n++) {
++        int64_t found = -1;
++        for (size_t i = 0; i < mkv_d->num_indexes; i++) {
++            mkv_index_t *cur = &mkv_d->indexes[i];
++            if ((seek_id < 0 || cur->tnum == seek_id) && cur->timecode <= tc)
++                found = MPMAX(found, cur->timecode);
+         }
++        if (found < 0)
++            return false;
++        tc = found - MPMIN(found, get_subtitle_preroll(mkv_d));
+     }
+-    if (!mkv_d->indexes) {
++    return true;
++}
++
++// Make the index good for a seek to timecode, if it has to be built from the
++// clusters. Only those shortly before the target are read if the stream can
++// seek, as reading all before it can mean most of the file.
++static int create_index_until(struct demuxer *demuxer, int seek_id,
++                              int64_t timecode, int flags)
++{
++    struct mkv_demuxer *mkv_d = demuxer->priv;
++
++    read_deferred_cues(demuxer);
++
++    if (mkv_d->index_complete)
++        return 0;
++
++    mkv_index_t *index = get_highest_index_entry(demuxer);
++    if (!index || index->timecode * mkv_d->tc_scale < timecode ||
++        !index_reaches_back(mkv_d, seek_id, timecode, flags))
++    {
++        // Enough for most keyframe intervals, else twice as far each time.
++        double back = 5e9;
++        if (flags & SEEK_HR)
++            back += get_subtitle_preroll(mkv_d) * (double)mkv_d->tc_scale;
++        do {
++            move_index(demuxer, MPMAX(timecode - back, 0));
++            extend_index(demuxer, timecode);
++            back *= 2;
++        } while (!index_reaches_back(mkv_d, seek_id, timecode, flags) &&
++                 !demux_read_interrupted(demuxer));
++    }
++    if (!mkv_d->num_indexes) {
+         MP_WARN(demuxer, "no target for seek found\n");
+         return -1;
+     }
+@@ -3750,11 +3972,7 @@ static struct mkv_index *seek_with_cues(struct demuxer *demuxer, int seek_id,
+         } else if (flags & SEEK_HR) {
+             // Find the cluster with the highest filepos, that has a timestamp
+             // still lower than min_tc.
+-            double secs = mkv_d->opts->subtitle_preroll_secs;
+-            if (mkv_d->index_has_durations)
+-                secs = MPMAX(secs, mkv_d->opts->subtitle_preroll_secs_index);
+-            double pre_f = secs * 1e9 / mkv_d->tc_scale;
+-            int64_t pre = pre_f >= (double)INT64_MAX ? INT64_MAX : (int64_t)pre_f;
++            int64_t pre = get_subtitle_preroll(mkv_d);
+             int64_t min_tc = pre < index->timecode ? index->timecode - pre : 0;
+             uint64_t prev_target = mkv_d->first_cluster;
+             int64_t prev_tc = 0;
+@@ -3829,15 +4047,18 @@ static void demux_mkv_seek(demuxer_t *demuxer, double seek_pts, int flags)
+         seek_pts = MPMAX(seek_pts, 0);
+         int64_t target_timecode = seek_pts * 1e9 + 0.5;
+ 
+-        if (create_index_until(demuxer, target_timecode) >= 0) {
+-            int seek_id = st_active[STREAM_VIDEO] ? v_tnum : a_tnum;
++        int seek_id = st_active[STREAM_VIDEO] ? v_tnum : a_tnum;
++        if (create_index_until(demuxer, seek_id, target_timecode, flags) >= 0) {
+             index = seek_with_cues(demuxer, seek_id, target_timecode, flags);
+             if (!index)
+                 index = seek_with_cues(demuxer, -1, target_timecode, flags);
+         }
+ 
+-        if (!index)
++        if (!index) {
+             stream_seek(demuxer->stream, old_pos);
++            if (!mkv_d->index_complete)
++                restart_index(mkv_d, old_pos);
++        }
+ 
+         if (flags & SEEK_FORWARD)
+             mkv_d->skip_to_timecode = target_timecode;
+@@ -3872,6 +4093,13 @@ static void demux_mkv_seek(demuxer_t *demuxer, double seek_pts, int flags)
+             if (ebml_resync_cluster(mp_null_log, s) < 0) {
+                 // Assume EOF
+                 mkv_d->cluster_end = size;
++            } else if (!mkv_d->index_complete) {
++                // Reading on here leaves a gap in the index, unless it has
++                // the cluster.
++                uint64_t pos = stream_tell(s);
++                mkv_index_t *last = get_highest_index_entry(demuxer);
++                if (!last || pos < mkv_d->index_start || pos > last->filepos)
++                    restart_index(mkv_d, pos);
+             }
+         }
+     }
+@@ -3954,6 +4182,9 @@ static void probe_last_timestamp(struct demuxer *demuxer, int64_t start_pos)
+ 
+     stream_seek(demuxer->stream, start_pos);
+     mkv_d->cluster_start = mkv_d->cluster_end = 0;
++    // The index has the end of the file now, and nothing before it.
++    if (!mkv_d->index_complete && mkv_d->opts->probe_duration != 2)
++        restart_index(mkv_d, start_pos);
+ }
+ 
+ static void probe_first_timestamp(struct demuxer *demuxer)

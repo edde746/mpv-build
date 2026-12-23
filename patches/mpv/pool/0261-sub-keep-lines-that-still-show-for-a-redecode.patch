@@ -1,0 +1,241 @@
+From: edde746 <86283021+edde746@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 20:00:00 +0100
+Subject: [PATCH] sub: keep the lines that still show for a redecode
+
+A change of --sub-ass-override (or another option that needs the ASS track
+again) clears the track and decodes the packets kept for that. A packet was
+dropped once the one after it had started, but ASS lines overlap: with three on
+screen, only the last came back, until a seek or the next line.
+
+Keep a packet of a text format until its line has ended. Images replace each
+other and are dropped as before.
+
+Keep it over a seek too. The decoder keeps the lines it has, but a seek in the
+demuxer cache, as any seek of a file from a server can be, reads only the last
+line that started before its target, and that one alone came back.
+
+An external file is read as a whole and decoded ahead of time. mpv did that
+again after such a change only with the next video frame, so a paused picture
+lost lines; do it at once. A change of the subtitle filters clears the track as
+well, so read the file again for that too.
+
+This is mpv issue 19022, open and without a fix as of 2026-12-23. The apps
+write the option when the viewer changes the subtitle style while a file plays.
+test_sub_redecode.sh covers it. Not upstream.
+
+diff --git a/player/command.c b/player/command.c
+index 0de8fdb..b876445 100644
+--- a/player/command.c
++++ b/player/command.c
+@@ -8543,7 +8543,9 @@ void mp_option_run_callback(struct MPContext *mpctx, struct mp_option_callback *
+             struct dec_sub *sub = track ? track->d_sub : NULL;
+             if (sub) {
+                 int ret = sub_control(sub, SD_CTRL_UPDATE_OPTS, &flags);
+-                if (ret == CONTROL_OK && flags & (UPDATE_SUB_FILT | UPDATE_SUB_HARD)) {
++                if (ret == CONTROL_OK && flags & (UPDATE_SUB_FILT | UPDATE_SUB_HARD) &&
++                    !preload_subtitle(track))
++                {
+                     sub_redecode_cached_packets(sub);
+                 }
+             }
+diff --git a/player/core.h b/player/core.h
+index 4a06637..ecfb7d7 100644
+--- a/player/core.h
++++ b/player/core.h
+@@ -684,6 +684,7 @@ void uninit_sub(struct MPContext *mpctx, struct track *track);
+ void uninit_sub_all(struct MPContext *mpctx);
+ void update_osd_msg(struct MPContext *mpctx);
+ bool update_subtitles(struct MPContext *mpctx, double video_pts);
++bool preload_subtitle(struct track *track);
+ 
+ // discnav.c
+ struct stream;
+diff --git a/player/sub.c b/player/sub.c
+index 294922a..9e5369e 100644
+--- a/player/sub.c
++++ b/player/sub.c
+@@ -92,6 +92,18 @@ void uninit_sub_all(struct MPContext *mpctx)
+         uninit_sub(mpctx, mpctx->tracks[n]);
+ }
+ 
++// Decode all of a subtitle file that is read as a whole, unless that is done.
++bool preload_subtitle(struct track *track)
++{
++    // Assume fully_read implies no interleaved audio/video streams.
++    // (Reading packets will change the demuxer position.)
++    if (!track->demuxer->fully_read || !sub_can_preload(track->d_sub))
++        return false;
++    demux_seek(track->demuxer, 0, 0);
++    sub_preload(track->d_sub);
++    return true;
++}
++
+ static bool update_subtitle(struct MPContext *mpctx, double video_pts,
+                             struct track *track)
+ {
+@@ -115,12 +127,7 @@ static bool update_subtitle(struct MPContext *mpctx, double video_pts,
+                        mpctx->current_track[0][STREAM_VIDEO]->image);
+     sub_control(dec_sub, SD_CTRL_SET_ANIMATED_CHECK, &still_image);
+ 
+-    if (track->demuxer->fully_read && sub_can_preload(dec_sub)) {
+-        // Assume fully_read implies no interleaved audio/video streams.
+-        // (Reading packets will change the demuxer position.)
+-        demux_seek(track->demuxer, 0, 0);
+-        sub_preload(dec_sub);
+-    }
++    preload_subtitle(track);
+ 
+     bool packets_read = false;
+     bool sub_updated = false;
+diff --git a/sub/dec_sub.c b/sub/dec_sub.c
+index c2f77ab..5328357 100644
+--- a/sub/dec_sub.c
++++ b/sub/dec_sub.c
+@@ -101,6 +101,10 @@ struct dec_sub {
+     struct demux_packet **cached_pkts;
+     int cached_pkt_pos;
+     int num_cached_pkts;
++    // Packets of lines that can still show and are not in cached_pkts: the
++    // current one is past them, or a seek may not read them again.
++    struct demux_packet **shown_pkts;
++    int num_shown_pkts;
+ };
+ 
+ static void update_subtitle_speed(struct dec_sub *sub)
+@@ -161,6 +165,13 @@ static void destroy_cached_pkts(struct dec_sub *sub)
+     sub->num_cached_pkts = 0;
+ }
+ 
++static void destroy_shown_pkts(struct dec_sub *sub)
++{
++    for (int n = 0; n < sub->num_shown_pkts; n++)
++        demux_packet_pool_push(sub->packet_pool, sub->shown_pkts[n]);
++    sub->num_shown_pkts = 0;
++}
++
+ // Called locked. Block until no render holds the decoder. Every caller that
+ // reads or mutates sd while a render may be in flight goes through this;
+ // the exceptions are sub_read_packets and the two per-frame controls, which
+@@ -200,6 +211,7 @@ void sub_destroy(struct dec_sub *sub)
+     demux_set_stream_wakeup_cb(sub->sh, NULL, NULL);
+     if (sub->sd) {
+         sub_reset(sub);
++        destroy_shown_pkts(sub);
+         sub->sd->driver->uninit(sub->sd);
+     }
+     talloc_free(sub->sd);
+@@ -327,6 +339,8 @@ void sub_preload(struct dec_sub *sub)
+     demux_set_stream_wakeup_cb(sub->sh, wakeup_demux, demux_waiter);
+ 
+     sub->preload_attempted = true;
++    destroy_cached_pkts(sub);
++    destroy_shown_pkts(sub);
+ 
+     for (;;) {
+         struct demux_packet *pkt = NULL;
+@@ -359,6 +373,56 @@ static bool is_packet_visible(struct demux_packet *p, double video_pts)
+            p->sub_duration < 0);
+ }
+ 
++static double get_pkt_end(struct demux_packet *pkt)
++{
++    return pkt->sub_duration >= 0 ? pkt->pts + pkt->sub_duration : INT_MAX;
++}
++
++// Images replace each other, but lines can overlap. Whether the packet is one to
++// keep for sub_redecode_cached_packets(), and is not kept already.
++static bool keep_packet(struct dec_sub *sub, struct demux_packet *pkt)
++{
++    if (!sub->sd->driver->accept_packets_in_advance || pkt->sub_duration < 0)
++        return false;
++    for (int n = sub->num_shown_pkts - 1; n >= 0; n--) {
++        struct demux_packet *kept = sub->shown_pkts[n];
++        if (kept->pts == pkt->pts && kept->len == pkt->len &&
++            !memcmp(kept->buffer, pkt->buffer, pkt->len))
++            return false;
++    }
++    return true;
++}
++
++// The next packet is the current one now.
++static void retire_packet(struct dec_sub *sub, struct demux_packet *pkt,
++                          double video_pts)
++{
++    for (int n = sub->num_shown_pkts - 1; n >= 0; n--) {
++        if (get_pkt_end(sub->shown_pkts[n]) < video_pts) {
++            talloc_free(sub->shown_pkts[n]);
++            MP_TARRAY_REMOVE_AT(sub->shown_pkts, sub->num_shown_pkts, n);
++        }
++    }
++    if (get_pkt_end(pkt) >= video_pts && keep_packet(sub, pkt)) {
++        MP_TARRAY_APPEND(sub, sub->shown_pkts, sub->num_shown_pkts, pkt);
++    } else {
++        talloc_free(pkt);
++    }
++}
++
++// The lines the decoder has stay with it over a seek, and a seek in the demuxer
++// cache reads no more than the last that started before its target.
++static void keep_cached_pkts(struct dec_sub *sub)
++{
++    for (int n = sub->cached_pkt_pos; n < sub->num_cached_pkts; n++) {
++        if (keep_packet(sub, sub->cached_pkts[n])) {
++            MP_TARRAY_APPEND(sub, sub->shown_pkts, sub->num_shown_pkts,
++                             sub->cached_pkts[n]);
++            sub->cached_pkts[n] = NULL;
++        }
++    }
++}
++
+ static bool update_pkt_cache(struct dec_sub *sub, double video_pts)
+ {
+     if (!sub->cached_pkts[sub->cached_pkt_pos])
+@@ -372,11 +436,12 @@ static bool update_pkt_cache(struct dec_sub *sub, double video_pts)
+ 
+     double pts = video_pts + sub->shared_opts->sub_delay[sub->order];
+     double next_pts = next_pkt ? next_pkt->pts : INT_MAX;
+-    double end_pts = pkt->sub_duration >= 0 ? pkt->pts + pkt->sub_duration : INT_MAX;
++    double end_pts = get_pkt_end(pkt);
+ 
+     if (next_pts < pts || end_pts < pts) {
+         if (sub->cached_pkt_pos + 1 < sub->num_cached_pkts) {
+-            TA_FREEP(&sub->cached_pkts[sub->cached_pkt_pos]);
++            sub->cached_pkts[sub->cached_pkt_pos] = NULL;
++            retire_packet(sub, pkt, video_pts);
+             pkt = NULL;
+             sub->cached_pkt_pos++;
+         }
+@@ -482,6 +547,8 @@ void sub_redecode_cached_packets(struct dec_sub *sub)
+ {
+     mp_mutex_lock(&sub->lock);
+     wait_render_done(sub);
++    for (int n = 0; n < sub->num_shown_pkts; n++)
++        sub->sd->driver->decode(sub->sd, sub->shown_pkts[n]);
+     int index = sub->cached_pkt_pos;
+     while (index < sub->num_cached_pkts) {
+         sub->sd->driver->decode(sub->sd, sub->cached_pkts[index]);
+@@ -584,6 +651,11 @@ void sub_reset(struct dec_sub *sub)
+ {
+     mp_mutex_lock(&sub->lock);
+     wait_render_done(sub);
++    if (sub->opts->sub_clear_on_seek) {
++        destroy_shown_pkts(sub);
++    } else if (!sub->preload_attempted) { // (or all of it can be decoded again)
++        keep_cached_pkts(sub);
++    }
+     if (sub->sd->driver->reset)
+         sub->sd->driver->reset(sub->sd);
+     sub->last_pkt_pts = MP_NOPTS_VALUE;
+@@ -645,10 +717,9 @@ int sub_control(struct dec_sub *sub, enum sd_ctrl cmd, void *arg)
+             update_subtitle_speed(sub);
+         m_config_cache_update(sub->shared_opts_cache);
+         propagate = true;
+-        if (flags & UPDATE_SUB_HARD) {
++        if (flags & (UPDATE_SUB_HARD | UPDATE_SUB_FILT)) {
+             // forget about the previous preload because
+-            // UPDATE_SUB_HARD will cause a sub reinit
+-            // that clears all preloaded sub packets
++            // either will clear all preloaded sub packets
+             sub->preload_attempted = false;
+         }
+         break;

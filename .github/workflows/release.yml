@@ -44,11 +44,8 @@ jobs:
           from pathlib import Path
 
           def normalize_version(version_string):
-            version_string = re.sub(r'[^.0-9]+|-.+', '', version_string)
-            parts = re.split(r'\.', version_string)
-            major = int(parts[0])
-            minor = int(parts[1]) if len(parts) > 1 else 0
-            patch = int(parts[2]) if len(parts) > 2 else 0
+            # The release a pin past one (v0.42.0-219-g37d7b139a) is counted from.
+            major, minor, patch = re.match(r'v?(\d+)\.(\d+)(?:\.(\d+))?', version_string).groups(default='0')
             return f"{major}.{minor}.{patch}"
 
           file_path = Path('versions.json')
@@ -70,7 +67,7 @@ jobs:
             output.write(f'release_version={release_version}\n')
 
           Path('/tmp/RELEASE_NOTE.txt').write_text(textwrap.dedent(f'''
-          * mpv version: {mpv_version} ([changelog](https://github.com/mpv-player/mpv/releases/tag/{mpv_version}))
+          * mpv version: {mpv_version} ([source](https://github.com/mpv-player/mpv/tree/{components['mpv']['ref']}))
           * ffmpeg version: {ffmpeg_version} ([changelog](https://github.com/FFmpeg/FFmpeg/blob/{ffmpeg_version}/Changelog))
           * placebo version: v{libplacebo_version}
           * MoltenVK version: v{vulkan_version}

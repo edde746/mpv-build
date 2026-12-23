@@ -1,0 +1,1167 @@
+ass: cache the images between transitions, not the glyph layout
+
+A particle can live for four seconds, but move and fade for only half a
+second. Keep the final images (including an empty list) for the interval
+in which every parsed move, transform and fade is constant. Intersect the
+intervals in the parser, after its VSFilter timestamp conversions, and
+exclude endpoints. Karaoke and scrolling still render every frame. Check
+both ends on lookup: a seek can go backwards, too.
+
+The frame assembler needs only the pre-collision rectangles and images.
+Store those in one allocation instead of copying every glyph, cluster,
+line, vector clip and combined bitmap, then restoring them just to clone
+the images. Each cached image holds its own reference to the composite
+or shared buffer. On failure, leave the event uncached. Use the same
+validity test to budget worker wakeups and to serve hits.
+
+scripts/test_libass_change_detection.c compares warm and uncached renders
+at transitions and across seeks. test_libass_key_padding.c explicitly
+drops the image cache to keep exercising glyph lookups after a transform.
+
+diff --git a/libass/ass_parse.c b/libass/ass_parse.c
+index c667a38..21cd536 100644
+--- a/libass/ass_parse.c
++++ b/libass/ass_parse.c
+@@ -351,6 +351,24 @@ static ASS_Style *lookup_style_strict(ASS_Track *track, char *name, size_t len)
+     return NULL;
+ }
+ 
++// Intersect the event's still interval with the constant side of this
++// transition. Exclude both endpoints: \move and \t disagree at a step,
++// and even a zero power's base is significant for some accelerations.
++// Called with the actual parsed times, including nested tags and defaults.
++static void limit_still_interval(RenderContext *state, int32_t from, int32_t to)
++{
++    if (!state->still_end)
++        return;
++
++    long long t = state->renderer->time - state->event->Start;
++    if (t < from)
++        state->still_end = FFMIN(state->still_end, from);
++    else if (t > to && from <= to)
++        state->still_start = FFMAX(state->still_start, to + 1);
++    else
++        state->still_end = 0;
++}
++
+ /**
+  * \brief Parse style override tags.
+  * \param p string to parse
+@@ -602,6 +620,7 @@ char *ass_parse_tags(RenderContext *state, char *p, char *end, double pwr,
+             x = k * (x2 - x1) + x1;
+             y = k * (y2 - y1) + y1;
+             if (!(state->evt_type & EVENT_POSITIONED)) {
++                limit_still_interval(state, t1, t2);
+                 state->pos_x = x;
+                 state->pos_y = y;
+                 state->detect_collisions = 0;
+@@ -729,6 +748,8 @@ char *ass_parse_tags(RenderContext *state, char *p, char *end, double pwr,
+                 t3 = (uint32_t) t4 - t3;
+             }
+             if ((state->parsed_tags & PARSED_FADE) == 0) {
++                limit_still_interval(state, t1, t2);
++                limit_still_interval(state, t3, t4);
+                 state->fade =
+                     interpolate_alpha(render_priv->time -
+                             state->event->Start, t1, t2,
+@@ -775,6 +796,7 @@ char *ass_parse_tags(RenderContext *state, char *p, char *end, double pwr,
+             state->detect_collisions = 0;
+             if (t2 == 0)
+                 t2 = state->event->Duration;
++            limit_still_interval(state, t1, t2);
+             delta_t = (uint32_t) t2 - t1;
+             t = render_priv->time - state->event->Start;        // FIXME: move to render_context
+             if (t < t1)
+@@ -1143,6 +1165,7 @@ void ass_process_karaoke_effects(RenderContext *state)
+             effect_type = start->effect_type;
+         if (effect_type == EF_NONE)
+             continue;
++        state->still_end = 0;  // karaoke has its own timeline
+ 
+         if (start->reset_effect)
+             timing = 0;
+@@ -1236,14 +1259,10 @@ unsigned ass_get_next_char(RenderContext *state, char **str)
+     return chr;
+ }
+ 
+-// Return the tag classes (EVENT_*, ass_parse.h) present in an event's text.
+-// The walk (brace skipping, the "\<char>" escape, the "\\" escape outside
+-// braces) is the same for both; they differ in token set and in where the tag
+-// name starts: ass_parse_tags skips spaces/tabs after the backslash before the
+-// name, ass_get_next_char (which the hard-override scan mirrors) does not.
++// Hard overrides only. Timing is tracked by the parser, not a second
++// approximation of tag syntax here.
+ int ass_event_tag_flags(char *str)
+ {
+-    int flags = 0;
+     // mirrors ass_get_next_char, but is faster and doesn't change any global state
+     while (*str) {
+         if (str[0] == '\\' && str[1] != '\0') {
+@@ -1252,27 +1271,13 @@ int ass_event_tag_flags(char *str)
+             str++;
+             while (*str && *str != '}') {
+                 if (*str == '\\') {
+-                    char *p = str + 1, *tag;
+                     // \pos, \move, \clip, \iclip, \org, \pbo, \p
+-                    tag = p;
++                    char *tag = str + 1;
+                     if (mystrcmp(&tag, "pos") || mystrcmp(&tag, "move") ||
+                         mystrcmp(&tag, "clip") || mystrcmp(&tag, "iclip") ||
+                         mystrcmp(&tag, "org") || mystrcmp(&tag, "pbo") ||
+                         mystrcmp(&tag, "p"))
+-                        flags |= EVENT_HARD_OVERRIDES;
+-                    // \t, \move, \fad/\fade, karaoke (\k, \K, \kf, \ko). An
+-                    // event with any of these (or a scrolling/banner
+-                    // transition effect, handled separately) cannot be served
+-                    // from a single static layout snapshot. Over-detection only
+-                    // disables the layout cache, while a missed tag would
+-                    // render wrongly, so the token set errs broad ("k" also
+-                    // covers \kf/\ko).
+-                    skip_spaces(&p);
+-                    tag = p;
+-                    if (mystrcmp(&tag, "move") || mystrcmp(&tag, "fad") ||
+-                        mystrcmp(&tag, "t") || mystrcmp(&tag, "k") ||
+-                        mystrcmp(&tag, "K"))
+-                        flags |= EVENT_TIME_DEPENDENT_TAGS;
++                        return EVENT_HARD_OVERRIDES;
+                 }
+                 str++;
+             }
+@@ -1280,5 +1285,5 @@ int ass_event_tag_flags(char *str)
+             str++;
+         }
+     }
+-    return flags;
++    return 0;
+ }
+diff --git a/libass/ass_parse.h b/libass/ass_parse.h
+index b26538f..8fbb323 100644
+--- a/libass/ass_parse.h
++++ b/libass/ass_parse.h
+@@ -40,8 +40,6 @@ enum {
+     // tags that apply overrides the selective style override code should not
+     // touch: \pos, \move, \clip, \iclip, \org, \pbo, \p
+     EVENT_HARD_OVERRIDES = 1 << 0,
+-    // \t, \move, \fad, \fade, karaoke: the event looks different over time
+-    EVENT_TIME_DEPENDENT_TAGS = 1 << 1,
+ };
+ int ass_event_tag_flags(char *str);
+ void ass_apply_fade(uint32_t *clr, int fade);
+diff --git a/libass/ass_render.c b/libass/ass_render.c
+index 32798bd..170524a 100644
+--- a/libass/ass_render.c
++++ b/libass/ass_render.c
+@@ -89,7 +89,7 @@ static int event_tag_flags(RenderPriv *rp, ASS_Event *event)
+     return rp->tag_flags;
+ }
+ 
+-// Static-event layout cache — see ass_render.h:LayoutSnapshot.
++// Event image cache — see ass_render.h:LayoutSnapshot.
+ static void layout_cache_prune(ASS_Renderer *priv, uint64_t oldest_frame);
+ static ASS_RenderPriv *get_render_priv(ASS_Renderer *render_priv, ASS_Event *event);
+ 
+@@ -365,8 +365,8 @@ void ass_renderer_done(ASS_Renderer *render_priv)
+     ass_frame_unref(render_priv->images_root);
+     ass_frame_unref(render_priv->prev_images_root);
+ 
+-    // Free all live layout snapshots (dec_ref'ing held outline/font refs) while
+-    // the caches are still alive, then drop the registry mutex.
++    // Free all live snapshots (dec_ref'ing the bitmaps and composites they hold)
++    // while the caches are still alive, then drop the registry mutex.
+     ass_renderer_clear_layout_cache(render_priv);
+ #if ENABLE_THREADS
+     if (render_priv->layout_cache_mutex_inited)
+@@ -402,13 +402,14 @@ void ass_renderer_done(ASS_Renderer *render_priv)
+  * \brief Create a new ASS_Image
+  * Parameters are the same as ASS_Image fields.
+  */
+-static ASS_Image *my_draw_bitmap(unsigned char *bitmap, int bitmap_w,
+-                                 int bitmap_h, int stride, int dst_x,
+-                                 int dst_y, uint32_t color,
++static ASS_Image *my_draw_bitmap(RenderContext *state, unsigned char *bitmap,
++                                 int bitmap_w, int bitmap_h, int stride,
++                                 int dst_x, int dst_y, uint32_t color,
+                                  CompositeHashValue *source)
+ {
+     ASS_ImagePriv *img = malloc(sizeof(ASS_ImagePriv));
+     if (!img) {
++        state->alloc_error = true;
+         if (!source)
+             ass_aligned_free(bitmap);
+         return NULL;
+@@ -432,7 +433,7 @@ static ASS_Image *my_draw_bitmap(unsigned char *bitmap, int bitmap_w,
+ }
+ 
+ // Ref-counted read-only pixel buffer backing cloned owned-buffer images (vector
+-// clip / opaque-box background) in the layout cache. The capturing snapshot holds
++// clip / opaque-box background) in the event image cache. The capturing snapshot holds
+ // one ref; each clone holds one ref; the buffer (and this header) is freed only
+ // when the last ref drops. So a shared master always outlives every emitted image
+ // that points into it, even if the snapshot is freed (gen bump / teardown) while
+@@ -622,7 +623,7 @@ static ASS_Image **render_glyph_i(RenderContext *state,
+         if (lbrk > r[j].x0) {
+             if (lbrk > r[j].x1) lbrk = r[j].x1;
+             if (_a(color) != 0xFF) {
+-                img = my_draw_bitmap(bm->buffer + r[j].y0 * bm->stride + r[j].x0,
++                img = my_draw_bitmap(state, bm->buffer + r[j].y0 * bm->stride + r[j].x0,
+                                      lbrk - r[j].x0, r[j].y1 - r[j].y0, bm->stride,
+                                      dst_x + r[j].x0, dst_y + r[j].y0, color, source);
+                 if (!img) break;
+@@ -634,7 +635,7 @@ static ASS_Image **render_glyph_i(RenderContext *state,
+         if (lbrk < r[j].x1) {
+             if (lbrk < r[j].x0) lbrk = r[j].x0;
+             if (_a(color2) != 0xFF) {
+-                img = my_draw_bitmap(bm->buffer + r[j].y0 * bm->stride + lbrk,
++                img = my_draw_bitmap(state, bm->buffer + r[j].y0 * bm->stride + lbrk,
+                                      r[j].x1 - lbrk, r[j].y1 - r[j].y0, bm->stride,
+                                      dst_x + lbrk, dst_y + r[j].y0, color2, source);
+                 if (!img) break;
+@@ -713,7 +714,7 @@ render_glyph(RenderContext *state, Bitmap *bm, int dst_x, int dst_y,
+         if (brk > b_x1)
+             brk = b_x1;
+         if (_a(color) != 0xFF) {
+-            img = my_draw_bitmap(bm->buffer + bm->stride * b_y0 + b_x0,
++            img = my_draw_bitmap(state, bm->buffer + bm->stride * b_y0 + b_x0,
+                                  brk - b_x0, b_y1 - b_y0, bm->stride,
+                                  dst_x + b_x0, dst_y + b_y0, color, source);
+             if (!img) return tail;
+@@ -726,7 +727,7 @@ render_glyph(RenderContext *state, Bitmap *bm, int dst_x, int dst_y,
+         if (brk < b_x0)
+             brk = b_x0;
+         if (_a(color2) != 0xFF) {
+-            img = my_draw_bitmap(bm->buffer + bm->stride * b_y0 + brk,
++            img = my_draw_bitmap(state, bm->buffer + bm->stride * b_y0 + brk,
+                                  b_x1 - brk, b_y1 - b_y0, bm->stride,
+                                  dst_x + brk, dst_y + b_y0, color2, source);
+             if (!img) return tail;
+@@ -951,7 +952,7 @@ static inline size_t bitmap_size(const Bitmap *bm)
+  */
+ static void blend_vector_clip(RenderContext *state, ASS_Image *head)
+ {
+-    if (!state->clip_drawing_text.str)
++    if (!head || !state->clip_drawing_text.str)
+         return;
+ 
+     ASS_Renderer *render_priv = state->renderer;
+@@ -973,13 +974,18 @@ static void blend_vector_clip(RenderContext *state, ASS_Image *head)
+     ASS_Vector pos;
+     BitmapHashKey key;
+     key.outline = ass_cache_get(render_priv->cache.outline_cache, state->cache_client, &ol_key, render_priv);
+-    if (!key.outline || !key.outline->valid ||
+-            !quantize_transform(m, &pos, NULL, true, &key))
++    if (!key.outline) {
++        state->alloc_error = true;
++        return;
++    }
++    if (!key.outline->valid || !quantize_transform(m, &pos, NULL, true, &key))
+         return;
+ 
+     Bitmap *clip_bm = ass_cache_get(render_priv->cache.bitmap_cache, state->cache_client, &key, state);
+-    if (!clip_bm)
++    if (!clip_bm) {
++        state->alloc_error = true;
+         return;
++    }
+ 
+     // Iterate through bitmaps and blend/clip them
+     for (ASS_Image *cur = head; cur; cur = cur->next) {
+@@ -1024,8 +1030,10 @@ static void blend_vector_clip(RenderContext *state, ASS_Image *head)
+ 
+             // Allocate new buffer and add to free list
+             nbuffer = ass_aligned_alloc(align, as * ah + align, false);
+-            if (!nbuffer)
++            if (!nbuffer) {
++                state->alloc_error = true;
+                 break;
++            }
+ 
+             // Blend together
+             memcpy(nbuffer, abuffer, ((ah - 1) * as) + aw);
+@@ -1043,8 +1051,10 @@ static void blend_vector_clip(RenderContext *state, ASS_Image *head)
+             // Allocate new buffer and add to free list
+             unsigned ns = ass_align(align, w);
+             nbuffer = ass_aligned_alloc(align, ns * h + align, false);
+-            if (!nbuffer)
++            if (!nbuffer) {
++                state->alloc_error = true;
+                 break;
++            }
+ 
+             // Blend together
+             render_priv->engine.mul_bitmaps(nbuffer, ns,
+@@ -1373,6 +1383,10 @@ init_render_context(RenderContext *state, ASS_Event *event)
+     state->event = event;
+     state->parsed_tags = 0;
+     state->evt_type = EVENT_NORMAL;
++    // \move and \t narrow their clocks to int32_t. Don't extrapolate a
++    // still interval across wraparound on unusually long events.
++    state->still_start = 0;
++    state->still_end = event->Duration <= INT32_MAX ? event->Duration : 0;
+ 
+     state->wrap_style = render_priv->track->WrapStyle;
+ 
+@@ -3165,11 +3179,12 @@ static void add_background(RenderContext *state, EventImages *event_images)
+     if (_a(clr) == 0xFF)
+         return;
+     void *nbuffer = ass_aligned_alloc(1, w * h, false);
+-    if (!nbuffer)
++    if (!nbuffer) {
++        state->alloc_error = true;
+         return;
++    }
+     memset(nbuffer, 0xFF, w * h);
+-    ASS_Image *img = my_draw_bitmap(nbuffer, w, h, w, left, top,
+-                                    clr, NULL);
++    ASS_Image *img = my_draw_bitmap(state, nbuffer, w, h, w, left, top, clr, NULL);
+     if (img) {
+         img->next = event_images->imgs;
+         event_images->imgs = img;
+@@ -3191,76 +3206,17 @@ static void setup_shaper(ASS_Shaper *shaper, ASS_Renderer *render_priv)
+             track->parser_priv->feature_flags & FEATURE_MASK(ASS_FEATURE_WHOLE_TEXT_LAYOUT));
+ }
+ 
+-// ---- Static-event layout cache -------------------------------------------
+-//
+-// For an event with no time-dependent overrides (and no scrolling transition),
+-// the entire parse/shape/layout pipeline up to render_and_combine_glyphs is a
+-// pure function of (event, renderer config). We snapshot its result on the
+-// first render (a miss) and restore it on later frames (a hit), skipping the
+-// pipeline. See ass_render.h:LayoutSnapshot for the storage/lifetime model.
+-
+-// Copy one laid-out glyph (cluster head or chain node) into snapshot/live
+-// storage: drop the per-render bitmap pointers and the drawing-text view (both
+-// unused past the cache boundary). Snapshot copies (take_ref) take a counted
+-// ref on outline/font so they survive LRU eviction; live restore copies borrow.
+-static void copy_layout_glyph(GlyphInfo *dst, const GlyphInfo *src, bool take_ref)
+-{
+-    *dst = *src;
+-    dst->bm = dst->bm_o = NULL;
+-    dst->drawing_text = (ASS_StringView) { NULL, 0 };
+-    dst->next = NULL;
+-    if (take_ref) {
+-        if (dst->outline)
+-            ass_cache_inc_ref(dst->outline);
+-        if (dst->font)
+-            ass_cache_inc_ref(dst->font);
+-    }
+-}
+-
+-// Free a cluster next-chain (the head struct itself is array-owned, kept).
+-// Snapshot chains dec_ref their counted refs; live restore chains only borrow.
+-static void free_layout_chain(GlyphInfo *head, bool dec_ref)
+-{
+-    GlyphInfo *node = head->next;
+-    head->next = NULL;
+-    while (node) {
+-        GlyphInfo *next = node->next;
+-        if (dec_ref) {
+-            if (node->outline)
+-                ass_cache_dec_ref(node->outline);
+-            if (node->font)
+-                ass_cache_dec_ref(node->font);
+-        }
+-        free(node);
+-        node = next;
+-    }
+-}
++// ---- Event image cache ---------------------------------------------------
+ 
+ static void layout_snapshot_free_contents(LayoutSnapshot *snap)
+ {
+-    for (int i = 0; i < snap->length; i++) {
+-        GlyphInfo *head = &snap->glyphs[i];
+-        free_layout_chain(head, true);
+-        if (head->outline)
+-            ass_cache_dec_ref(head->outline);
+-        if (head->font)
+-            ass_cache_dec_ref(head->font);
+-    }
+-    for (unsigned i = 0; i < snap->n_bitmaps; i++) {
+-        if (snap->combined_bitmaps[i].image)
+-            ass_cache_dec_ref(snap->combined_bitmaps[i].image);
+-    }
+-    // Drop the snapshot's ref on each shared master; source-backed cached images
+-    // borrow the composite pinned via combined_bitmaps above (no per-image ref).
+-    for (unsigned i = 0; i < snap->n_images; i++) {
+-        if (snap->images[i].shared)
+-            shared_buffer_unref(snap->images[i].shared);
++    for (size_t i = 0; i < snap->n_images; i++) {
++        CachedImage *ci = &snap->images[i];
++        if (ci->source)
++            ass_cache_dec_ref(ci->source);
++        else
++            shared_buffer_unref(ci->shared);
+     }
+-    free(snap->images);
+-    free(snap->combined_bitmaps);
+-    free(snap->glyphs);
+-    free(snap->lines);
+-    free(snap->clip_drawing_text);
+     free(snap);
+ }
+ 
+@@ -3351,104 +3307,81 @@ void ass_render_priv_done(RenderPriv *priv)
+     free(priv);
+ }
+ 
+-// Memoized time-dependent-tag scan, keyed on the event's Text pointer (like
+-// has_hard_overrides). Combined with the evt_type scroll check, this is the
+-// layout-cache eligibility gate.
+-static bool event_has_time_dependent_tags(RenderPriv *rp, ASS_Event *event)
++// The same predicate drives worker wakeups and the render fast path. Use
++// relative time even when seeking backwards; Duration sets implicit tag ends.
++static bool snapshot_matches(ASS_Renderer *priv, ASS_Event *event, LayoutSnapshot *snap)
+ {
+-    return event_tag_flags(rp, event) & EVENT_TIME_DEPENDENT_TAGS;
++    long long t = priv->time - event->Start;
++    return snap->owner == priv && snap->gen == priv->layout_gen &&
++           snap->text == event->Text && snap->duration == event->Duration &&
++           t >= snap->still_start && t < snap->still_end;
+ }
+ 
+-// Build a snapshot of the fully laid-out event (called on a cacheable miss,
+-// just before render_and_combine_glyphs). On any allocation failure the event
+-// is simply not cached (the render proceeds normally).
+-static void build_layout_snapshot(RenderContext *state, RenderPriv *rp,
+-                                  double device_x, double device_y,
+-                                  const ASS_DRect *bbox)
++// Cache the output, not the glyphs, lines and composites that led to it.
++// The empty list is useful too: particles often wait invisible for a \t.
++// Capture before collision handling, which can move or crop images anew
++// on every frame. A failed capture simply leaves the event uncached.
++static void build_image_snapshot(RenderContext *state, RenderPriv *rp,
++                                 const EventImages *result)
+ {
+-    ASS_Renderer *priv = state->renderer;
+-    TextInfo *ti = &state->text_info;
+-    int length = ti->length;
++    if (state->alloc_error || !state->still_end ||
++            (state->evt_type & (EVENT_HSCROLL | EVENT_VSCROLL)))
++        return;
+ 
+-    // A stale snapshot should have been evicted at lookup; drop any survivor.
+-    if (rp->layout) {
+-        free_layout_snapshot(rp->layout);
+-        rp->layout = NULL;
++    for (unsigned i = 0; i < state->text_info.n_bitmaps; i++) {
++        CombinedBitmapInfo *s = &state->text_info.combined_bitmaps[i];
++        if (s->image && !s->bm && !s->bm_o && !s->bm_s)
++            return;  // don't pin an allocation failure
+     }
+ 
+-    LayoutSnapshot *snap = calloc(1, sizeof(*snap));
++    size_t n = 0;
++    for (ASS_Image *cur = result->imgs; cur; cur = cur->next)
++        n++;
++    if (n > (SIZE_MAX - sizeof(LayoutSnapshot)) / sizeof(CachedImage))
++        return;
++    LayoutSnapshot *snap = malloc(sizeof(*snap) + n * sizeof(CachedImage));
+     if (!snap)
+         return;
++
++    ASS_Renderer *priv = state->renderer;
+     snap->owner = priv;
+     snap->back = rp;
+     snap->gen = priv->layout_gen;
+     snap->last_used_frame = priv->layout_frame;
+-
+-    snap->glyphs = calloc(length, sizeof(GlyphInfo));
+-    if (length && !snap->glyphs) {
+-        free(snap);
+-        return;
+-    }
+-    for (int i = 0; i < length; i++) {
+-        GlyphInfo *head = &snap->glyphs[i];
+-        copy_layout_glyph(head, &ti->glyphs[i], true);
+-        GlyphInfo *src = ti->glyphs[i].next;
+-        GlyphInfo **tail = &head->next;
+-        while (src) {
+-            GlyphInfo *node = malloc(sizeof(GlyphInfo));
+-            if (!node)
+-                goto fail;
+-            copy_layout_glyph(node, src, true);
+-            *tail = node;
+-            tail = &node->next;
+-            src = src->next;
++    snap->still_start = state->still_start;
++    snap->still_end = state->still_end;
++    snap->duration = result->event->Duration;
++    snap->text = result->event->Text;
++    snap->geometry = *result;
++    snap->geometry.event = NULL;  // the track's events array can move
++    snap->geometry.imgs = NULL;
++
++    snap->n_images = 0;
++    for (ASS_Image *cur = result->imgs; cur; cur = cur->next) {
++        ASS_ImagePriv *img = (ASS_ImagePriv *) cur;
++        CachedImage *ci = &snap->images[snap->n_images];
++        ci->result = *cur;
++        ci->result.next = NULL;
++        ci->source = img->source;
++        if (img->source) {
++            ass_cache_inc_ref(img->source);
++        } else {
++            // Adopt, don't copy: detect_change compares bitmap addresses.
++            if (!img->shared && img->buffer) {
++                img->shared = shared_buffer_adopt(img->buffer);
++                if (img->shared)
++                    img->buffer = NULL;
++            }
++            if (!img->shared) {
++                layout_snapshot_free_contents(snap);
++                return;
++            }
++            shared_buffer_ref(img->shared);
+         }
+-        snap->length = i + 1;
++        ci->shared = img->shared;
++        snap->n_images++;
+     }
+ 
+-    snap->n_lines = ti->n_lines;
+-    if (ti->n_lines) {
+-        snap->lines = malloc(ti->n_lines * sizeof(LineInfo));
+-        if (!snap->lines)
+-            goto fail;
+-        memcpy(snap->lines, ti->lines, ti->n_lines * sizeof(LineInfo));
+-    }
+-    snap->height = ti->height;
+-    snap->border_top = ti->border_top;
+-    snap->border_bottom = ti->border_bottom;
+-    snap->border_x = ti->border_x;
+-
+-    snap->blur_scale_x = state->blur_scale_x;
+-    snap->blur_scale_y = state->blur_scale_y;
+-    snap->border_scale_x = state->border_scale_x;
+-    snap->border_scale_y = state->border_scale_y;
+-    snap->screen_scale_x = state->screen_scale_x;
+-    snap->screen_scale_y = state->screen_scale_y;
+-    snap->border_style = state->border_style;
+-    snap->back_color = state->c[3];
+-    snap->fade = state->fade;
+-    snap->shadow_x = state->shadow_x;
+-    snap->shadow_y = state->shadow_y;
+-    snap->clip_x0 = state->clip_x0;
+-    snap->clip_y0 = state->clip_y0;
+-    snap->clip_x1 = state->clip_x1;
+-    snap->clip_y1 = state->clip_y1;
+-    snap->clip_mode = state->clip_mode;
+-    if (state->clip_drawing_text.str) {
+-        snap->clip_drawing_text = ass_copy_string(state->clip_drawing_text);
+-        if (!snap->clip_drawing_text)
+-            goto fail;
+-        snap->clip_drawing_len = state->clip_drawing_text.len;
+-    }
+-    snap->clip_drawing_scale = state->clip_drawing_scale;
+-    snap->clip_drawing_mode = state->clip_drawing_mode;
+-    snap->detect_collisions = state->detect_collisions;
+-    snap->alignment = state->alignment;
+-
+-    snap->device_x = device_x;
+-    snap->device_y = device_y;
+-    snap->bbox = *bbox;
+-
+     layout_cache_lock(priv);
+     snap->reg_prev = NULL;
+     snap->reg_next = priv->layout_cache;
+@@ -3457,189 +3390,22 @@ static void build_layout_snapshot(RenderContext *state, RenderPriv *rp,
+     priv->layout_cache = snap;
+     layout_cache_unlock(priv);
+     rp->layout = snap;
+-    return;
+-
+-fail:
+-    // A chain malloc failed mid-head: clean the partially-built head (not yet
+-    // counted in snap->length) before the generic free.
+-    if (snap->glyphs && snap->length < length) {
+-        GlyphInfo *head = &snap->glyphs[snap->length];
+-        free_layout_chain(head, true);
+-        if (head->outline)
+-            ass_cache_dec_ref(head->outline);
+-        if (head->font)
+-            ass_cache_dec_ref(head->font);
+-    }
+-    layout_snapshot_free_contents(snap);
+-}
+-
+-// Restore a snapshot into the live (thread-local) RenderContext, ready to skip
+-// straight to render_and_combine_glyphs. Returns false on allocation failure,
+-// leaving text_info empty so the caller can fall back to the full pipeline.
+-static bool restore_layout_snapshot(RenderContext *state, const LayoutSnapshot *snap,
+-                                    ASS_Event *event, double *device_x,
+-                                    double *device_y, ASS_DRect *bbox)
+-{
+-    TextInfo *ti = &state->text_info;
+-    int length = snap->length;
+-
+-    // The snapshot may have been built by another worker whose RenderContext
+-    // grew larger; grow glyphs/event_text/breaks together to preserve the
+-    // invariant the miss path relies on.
+-    if (length > ti->max_glyphs) {
+-        int new_max = length;
+-        if (!ASS_REALLOC_ARRAY(ti->glyphs, new_max) ||
+-                !ASS_REALLOC_ARRAY(ti->event_text, new_max) ||
+-                !ASS_REALLOC_ARRAY(ti->breaks, new_max))
+-            return false;
+-        ti->max_glyphs = new_max;
+-    }
+-    if (snap->n_lines > ti->max_lines) {
+-        int new_max = snap->n_lines;
+-        if (!ASS_REALLOC_ARRAY(ti->lines, new_max))
+-            return false;
+-        ti->max_lines = new_max;
+-    }
+-
+-    for (int i = 0; i < length; i++) {
+-        copy_layout_glyph(&ti->glyphs[i], &snap->glyphs[i], false);
+-        GlyphInfo *src = snap->glyphs[i].next;
+-        GlyphInfo **tail = &ti->glyphs[i].next;
+-        while (src) {
+-            GlyphInfo *node = malloc(sizeof(GlyphInfo));
+-            if (!node) {
+-                for (int k = 0; k <= i; k++)
+-                    free_layout_chain(&ti->glyphs[k], false);
+-                ti->length = 0;
+-                return false;
+-            }
+-            copy_layout_glyph(node, src, false);
+-            *tail = node;
+-            tail = &node->next;
+-            src = src->next;
+-        }
+-    }
+-    ti->length = length;
+-    ti->n_lines = snap->n_lines;
+-    if (snap->n_lines)
+-        memcpy(ti->lines, snap->lines, snap->n_lines * sizeof(LineInfo));
+-    ti->height = snap->height;
+-    ti->border_top = snap->border_top;
+-    ti->border_bottom = snap->border_bottom;
+-    ti->border_x = snap->border_x;
+-
+-    state->event = event;
+-    state->blur_scale_x = snap->blur_scale_x;
+-    state->blur_scale_y = snap->blur_scale_y;
+-    state->border_scale_x = snap->border_scale_x;
+-    state->border_scale_y = snap->border_scale_y;
+-    state->screen_scale_x = snap->screen_scale_x;
+-    state->screen_scale_y = snap->screen_scale_y;
+-    state->border_style = snap->border_style;
+-    state->c[3] = snap->back_color;
+-    state->fade = snap->fade;
+-    state->shadow_x = snap->shadow_x;
+-    state->shadow_y = snap->shadow_y;
+-    state->clip_x0 = snap->clip_x0;
+-    state->clip_y0 = snap->clip_y0;
+-    state->clip_x1 = snap->clip_x1;
+-    state->clip_y1 = snap->clip_y1;
+-    state->clip_mode = snap->clip_mode;
+-    state->clip_drawing_text.str = snap->clip_drawing_text;
+-    state->clip_drawing_text.len = snap->clip_drawing_len;
+-    state->clip_drawing_scale = snap->clip_drawing_scale;
+-    state->clip_drawing_mode = snap->clip_drawing_mode;
+-    state->detect_collisions = snap->detect_collisions;
+-    state->alignment = snap->alignment;
+-
+-    *device_x = snap->device_x;
+-    *device_y = snap->device_y;
+-    *bbox = snap->bbox;
+-    return true;
+ }
+ 
+ static ASS_Image *ass_free_image(ASS_Image *img);
+ 
+-// Capture the emitted ASS_Image list of a static event (post render_text +
+-// add_background) so a later hit can skip render_text entirely. Runs on the miss
+-// frame, after the combined snapshot is built. Each image is either source-backed
+-// (borrows the composite pinned via combined_bitmaps) or owns a buffer (vector
+-// clip / opaque-box background), which becomes the ref-counted read-only
+-// SharedBuffer itself: the live image turns into its first clone, so it keeps
+-// its bitmap pointer and no pixels are copied. That pointer identity is what
+-// ass_detect_change compares; a copy would report the first hit frame after
+-// the miss as changed content. On any allocation failure the partial capture
+-// is rolled back and images_cached stays false, so hits fall back to
+-// render_text.
+-static void build_image_snapshot(RenderContext *state, LayoutSnapshot *snap,
+-                                 ASS_Image *imgs)
+-{
+-    unsigned n = 0;
+-    for (ASS_Image *cur = imgs; cur; cur = cur->next)
+-        n++;
+-    if (!n) {
+-        snap->images_cached = true;   // trivial (empty) list is a valid cache
+-        return;
+-    }
+-    CachedImage *arr = malloc(n * sizeof(CachedImage));
+-    if (!arr)
+-        return;
+-    unsigned i = 0;
+-    for (ASS_Image *cur = imgs; cur; cur = cur->next, i++) {
+-        ASS_ImagePriv *priv = (ASS_ImagePriv *) cur;
+-        CachedImage *ci = &arr[i];
+-        ci->result = *cur;            // struct fields incl. the bitmap pointer
+-        ci->result.next = NULL;
+-        ci->source = priv->source;    // NULL => owned-buffer; else pinned composite
+-        ci->shared = NULL;
+-        if (!priv->source) {
+-            // Owned-buffer image: bitmap == buffer (start of the aligned alloc).
+-            SharedBuffer *sb = priv->shared;
+-            if (sb) {
+-                shared_buffer_ref(sb);
+-            } else if (priv->buffer) {
+-                sb = shared_buffer_adopt(priv->buffer);
+-                if (sb) {
+-                    shared_buffer_ref(sb);   // the live image's own reference
+-                    priv->shared = sb;
+-                    priv->buffer = NULL;
+-                }
+-            }
+-            if (!sb) {                // OOM or a degenerate image: don't cache
+-                for (unsigned k = 0; k < i; k++)
+-                    if (arr[k].shared)
+-                        shared_buffer_unref(arr[k].shared);
+-                free(arr);
+-                return;
+-            }
+-            ci->shared = sb;          // the snapshot's reference
+-        }
+-        // source-backed: ci->result.bitmap keeps its pointer into the pinned
+-        // composite buffer (kept alive by the combined snapshot's inc_ref).
+-    }
+-    snap->images = arr;
+-    snap->n_images = n;
+-    snap->images_cached = true;
+-}
+-
+-// Reconstruct the cached emitted ASS_Image list into fresh shells. Source-
+-// backed images inc_ref the pinned composite; owned-buffer images take a ref on
+-// the shared read-only master — so every emitted image independently keeps its
+-// bitmap alive (surviving snapshot free / gen bump), exactly as render_text's
+-// output does, with no per-clone pixel copy. Returns the list via *out and true;
+-// on OOM frees the partial list and returns false (caller runs
+-// render_text instead).
++// Clone just the shells. Each emitted image keeps its pixels alive even
++// after the snapshot is evicted or another renderer takes over the track.
+ static bool clone_image_snapshot(RenderContext *state, const LayoutSnapshot *snap,
+-                                 ASS_Image **out)
++                                 EventImages *out)
+ {
+     ASS_Image *head = NULL, **tail = &head;
+-    for (unsigned i = 0; i < snap->n_images; i++) {
++    for (size_t i = 0; i < snap->n_images; i++) {
+         const CachedImage *ci = &snap->images[i];
+         ASS_ImagePriv *img = malloc(sizeof(ASS_ImagePriv));
+         if (!img) {
+             for (ASS_Image *cur = head; cur; )
+                 cur = ass_free_image(cur);
+-            *out = NULL;
+             return false;
+         }
+         img->result = ci->result;     // incl. bitmap ptr into composite or master
+@@ -3655,80 +3421,10 @@ static bool clone_image_snapshot(RenderContext *state, const LayoutSnapshot *sna
+         *tail = &img->result;         // link before next iter so fail path frees it
+         tail = &img->result.next;
+     }
+-    *out = head;
+-    return true;
+-}
+-
+-// Extend a freshly-built layout snapshot with the combined-bitmap output of
+-// render_and_combine_glyphs, so later frames skip that per-frame work too. Holds
+-// an inc_ref on each group's composite `image` (which owns bm/bm_o/bm_s), just as
+-// the snapshot holds outline/font refs. render_text() reads only bm/bm_o/bm_s,
+-// x/y, c[], effect_*, and image, so the per-group `bitmaps` key array (owned by
+-// the RenderContext) is not copied. Returns false on OOM (caller drops the
+-// whole snapshot, so a surviving snapshot always carries its combined bitmaps).
+-static bool build_combined_snapshot(LayoutSnapshot *snap, TextInfo *ti)
+-{
+-    unsigned n = ti->n_bitmaps;
+-    // A group that produced a composite (image != NULL) but whose bm/bm_o/bm_s are
+-    // all empty is an allocation-failure artifact: a successful composite of a
+-    // non-empty group (bitmap_count > 0, guaranteed here — empty groups are
+-    // skipped in render_and_combine_glyphs) always yields at least one non-empty
+-    // buffer. Refuse to snapshot such an event: pinning (inc_ref) the empty
+-    // composite would freeze the best-effort-degraded render on every later hit,
+-    // defeating the self-heal a re-render gives once memory frees up. Falling back
+-    // to running render_and_combine_glyphs each frame tracks the shared composite
+-    // cache exactly as the non-cached path does.
+-    for (unsigned i = 0; i < n; i++) {
+-        CombinedBitmapInfo *s = &ti->combined_bitmaps[i];
+-        if (s->image && !s->bm && !s->bm_o && !s->bm_s)
+-            return false;
+-    }
+-    if (n) {
+-        snap->combined_bitmaps = malloc(n * sizeof(CombinedBitmapInfo));
+-        if (!snap->combined_bitmaps)
+-            return false;
+-        for (unsigned i = 0; i < n; i++) {
+-            CombinedBitmapInfo *dst = &snap->combined_bitmaps[i];
+-            *dst = ti->combined_bitmaps[i];
+-            if (dst->image)
+-                ass_cache_inc_ref(dst->image);
+-        }
+-    }
+-    snap->n_bitmaps = n;
+-    return true;
+-}
+-
+-// Restore cached combined bitmaps into the live RenderContext, ready to skip
+-// straight to render_text(). Copies only the fields render_text/add_background
+-// read. The
+-// composite `image` (and thus bm/bm_o/bm_s) is kept alive by the snapshot's ref.
+-// Returns false on OOM (caller falls back to running render_and_combine_glyphs).
+-static bool restore_combined_snapshot(RenderContext *state, const LayoutSnapshot *snap)
+-{
+-    TextInfo *ti = &state->text_info;
+-    unsigned n = snap->n_bitmaps;
+-    if (n > ti->max_bitmaps) {
+-        if (!ASS_REALLOC_ARRAY(ti->combined_bitmaps, n))
+-            return false;
+-        ti->max_bitmaps = n;
+-    }
+-    for (unsigned i = 0; i < n; i++) {
+-        CombinedBitmapInfo *dst = &ti->combined_bitmaps[i];
+-        const CombinedBitmapInfo *src = &snap->combined_bitmaps[i];
+-        dst->filter = src->filter;
+-        dst->c[0] = src->c[0]; dst->c[1] = src->c[1];
+-        dst->c[2] = src->c[2]; dst->c[3] = src->c[3];
+-        dst->effect_type = src->effect_type;
+-        dst->effect_timing = src->effect_timing;
+-        dst->leftmost_x = src->leftmost_x;
+-        dst->x = src->x;
+-        dst->y = src->y;
+-        dst->bm = src->bm;
+-        dst->bm_o = src->bm_o;
+-        dst->bm_s = src->bm_s;
+-        dst->image = src->image;
+-    }
+-    ti->n_bitmaps = n;
++    ASS_Event *event = out->event;
++    *out = snap->geometry;
++    out->event = event;
++    out->imgs = head;
+     return true;
+ }
+ 
+@@ -3755,42 +3451,20 @@ ass_render_event(RenderContext *state, EventImages *event_images)
+ 
+     TextInfo *text_info = &state->text_info;
+ 
+-    // Shared geometry, produced by either the layout-cache restore (hit) or the
+-    // full pipeline (miss) below, and consumed from the `render:` label onward.
+-    int valign = 0;
+-    double device_x = 0;
+-    double device_y = 0;
+-    ASS_DRect bbox;
+-    bool built_layout = false;   // this frame built a fresh snapshot (miss path)
+-
+-    // On a static-layout-cache hit, restore the laid-out state and skip the
+-    // whole parse/shape/layout pipeline.
+     RenderPriv *rp = get_render_priv(render_priv, event);
+-    // A track can be shared by several renderers; the single per-event snapshot
+-    // slot belongs to whichever renderer filled it. Only the owning renderer may
+-    // use it — its outline/font refs live in that renderer's caches, so a foreign
+-    // snapshot must be left untouched (this renderer just runs the full pipeline
+-    // without caching while the other renderer is alive).
+-    bool foreign_snapshot = rp && rp->layout && rp->layout->owner != render_priv;
+-    if (rp && rp->layout && !foreign_snapshot) {
+-        if (rp->layout->gen == render_priv->layout_gen &&
+-                restore_layout_snapshot(state, rp->layout, event,
+-                                        &device_x, &device_y, &bbox)) {
+-            rp->layout->last_used_frame = render_priv->layout_frame;
+-            valign = state->alignment & 12;
+-            // A live snapshot always carries its combined bitmaps: restore them
+-            // and skip render_and_combine_glyphs too. Only on an OOM growing the
+-            // combined array do we fall back to running render_and_combine.
+-            if (restore_combined_snapshot(state, rp->layout))
+-                goto render_combined;
+-            goto render;
++    if (rp && rp->layout) {
++        LayoutSnapshot *snap = rp->layout;
++        if (snapshot_matches(render_priv, event, snap) &&
++                clone_image_snapshot(state, snap, event_images)) {
++            snap->last_used_frame = render_priv->layout_frame;
++            return true;
+         }
+-        // Own snapshot but stale generation, or a restore that ran out of
+-        // memory: drop it and fall back to the full pipeline.
+-        free_layout_snapshot(rp->layout);
++        // A shared track has only one slot per event. Leave another
++        // renderer's snapshot and its references alone.
++        if (snap->owner == render_priv)
++            free_layout_snapshot(snap);
+     }
+ 
+-    {   // --- full layout pipeline (cache miss) ---
+     setup_shaper(state->shaper, render_priv);
+ 
+     free_render_context(state);
+@@ -3823,7 +3497,7 @@ ass_render_event(RenderContext *state, EventImages *event_images)
+ 
+     preliminary_layout(state);
+ 
+-    valign = state->alignment & 12;
++    int valign = state->alignment & 12;
+ 
+     int MarginL =
+         (event->MarginL) ? event->MarginL : state->style->MarginL;
+@@ -3848,13 +3522,13 @@ ass_render_event(RenderContext *state, EventImages *event_images)
+     align_lines(state, max_text_width);
+ 
+     // determine text bounding box
++    ASS_DRect bbox;
+     compute_string_bbox(text_info, &bbox);
+ 
+     apply_baseline_shear(state);
+ 
+     // determine device coordinates for text
+-    device_x = 0;
+-    device_y = 0;
++    double device_x = 0, device_y = 0;
+ 
+     // handle positioned events first: an event can be both positioned and
+     // scrolling, and the scrolling effect overrides the position on one axis
+@@ -3971,31 +3645,8 @@ ass_render_event(RenderContext *state, EventImages *event_images)
+ 
+     calculate_rotation_params(state, &bbox, device_x, device_y);
+ 
+-    // Cache this static event's laid-out state so later frames hit. Eligible =
+-    // no scrolling/banner transition and no time-dependent override tags. Skip
+-    // when another renderer owns the snapshot slot for this shared event.
+-    if (rp && !foreign_snapshot &&
+-            !(state->evt_type & (EVENT_HSCROLL | EVENT_VSCROLL)) &&
+-            !event_has_time_dependent_tags(rp, event)) {
+-        build_layout_snapshot(state, rp, device_x, device_y, &bbox);
+-        built_layout = rp->layout != NULL;
+-    }
+-    }   // --- end full layout pipeline (cache miss) ---
+-
+-render:
+     render_and_combine_glyphs(state, device_x, device_y);
+ 
+-    // Extend the fresh snapshot with the combined bitmaps just produced, so later
+-    // frames skip render_and_combine too. If render_and_combine hit an allocation
+-    // failure (its best-effort partial output would otherwise be frozen and the
+-    // dropped glyphs lost on every future frame), or the copy itself OOMs, drop
+-    // the whole snapshot so the next frame re-renders and self-heals. Either way
+-    // the current frame is unaffected (it renders from the live text_info below).
+-    if (built_layout &&
+-            (state->alloc_error || !build_combined_snapshot(rp->layout, text_info)))
+-        free_layout_snapshot(rp->layout);
+-
+-render_combined:
+     // VSFilter does *not* shift lines with a border > margin to be within the
+     // frame, so negative values for top and left may occur
+     event_images->top = device_y - text_info->lines[0].asc - text_info->border_top;
+@@ -4009,35 +3660,11 @@ render_combined:
+     event_images->detect_collisions = state->detect_collisions;
+     event_images->shift_direction = (valign == VALIGN_SUB) ? -1 : 1;
+ 
+-    // Image-list cache: on a hit for a static event, clone the cached emitted
+-    // images (skipping render_text/add_background). Any per-frame collision shift
+-    // is applied by the frame assembly to this (pre-shift) clone exactly as it is
+-    // to render_text's output, so caching stays bit-exact.
+-    //
+-    // Honor the same ownership/generation invariant as the restore paths (3756,
+-    // 3956): only clone THIS renderer's own, current-generation snapshot. A
+-    // foreign snapshot (shared track rendered by another renderer) was never
+-    // restored into this frame's text_info — its images belong to a different
+-    // config — and is also mutable state guarded by the OTHER renderer's lock, so
+-    // cloning it would emit wrong output and race its free. Fall through to
+-    // render_text instead, exactly as the miss path does for a foreign event.
+-    if (!built_layout && rp && rp->layout && !foreign_snapshot &&
+-            rp->layout->gen == render_priv->layout_gen &&
+-            rp->layout->images_cached &&
+-            clone_image_snapshot(state, rp->layout, &event_images->imgs)) {
+-        // cached list already includes any border-style-4 background
+-    } else {
+-        event_images->imgs = render_text(state);
+-
+-        if (state->border_style == 4)
+-            add_background(state, event_images);
+-
+-        // On the miss frame, capture the emitted (pre-shift) list so later hits
+-        // can clone it — only when the snapshot survived (rp->layout != NULL, so
+-        // its inc_ref keeps every source-backed image's composite alive).
+-        if (built_layout && rp && rp->layout)
+-            build_image_snapshot(state, rp->layout, event_images->imgs);
+-    }
++    event_images->imgs = render_text(state);
++    if (state->border_style == 4)
++        add_background(state, event_images);
++    if (rp && !rp->layout)
++        build_image_snapshot(state, rp, event_images);
+ 
+     ass_shaper_cleanup(state->shaper, text_info);
+     free_render_context(state);
+@@ -4233,10 +3860,10 @@ ass_start_frame(ASS_Renderer *render_priv, ASS_Track *track,
+     }
+ 
+     // Snapshots cover runs of consecutive active frames only. Keeping the
+-    // laid-out state of every event ever seen would avoid rebuilding it after a
+-    // seek or a replay, but it pins that event's glyphs, outlines and fonts for
+-    // the renderer's whole lifetime, so the retained set would grow without
+-    // bound with the track. Pruning happens before workers start, after the
++    // images of every event ever seen would avoid rendering them again after a
++    // seek or a replay, but it pins those bitmaps (and, through their cache
++    // keys, outlines and fonts) for the renderer's whole lifetime, so the
++    // retained set would grow without bound with the track. Pruning happens before workers start, after the
+     // previous frame is complete, so registry entries cannot be in use here.
+     render_priv->layout_frame++;
+     if (render_priv->layout_frame > 1 && render_priv->layout_cache)
+@@ -4249,13 +3876,12 @@ ass_start_frame(ASS_Renderer *render_priv, ASS_Track *track,
+ }
+ 
+ // Whether ass_render_event() will only clone the image list the event's
+-// snapshot holds (its own checks, without the restore).
++// snapshot holds (its own checks, without the clone).
+ static bool event_images_cached(ASS_Renderer *render_priv, ASS_Event *event)
+ {
+     RenderPriv *rp = event->render_priv;
+     return rp && rp->render_id == render_priv->render_id && rp->layout &&
+-        rp->layout->owner == render_priv &&
+-        rp->layout->gen == render_priv->layout_gen && rp->layout->images_cached;
++        snapshot_matches(render_priv, event, rp->layout);
+ }
+ 
+ static int cmp_event_layer(const void *p1, const void *p2)
+diff --git a/libass/ass_render.h b/libass/ass_render.h
+index 84abade..a540688 100644
+--- a/libass/ass_render.h
++++ b/libass/ass_render.h
+@@ -59,7 +59,7 @@
+ #define PARSED_A    (1<<1)
+ 
+ // Ref-counted read-only pixel buffer shared by cached emitted images (opaque
+-// here; defined in ass_render.c). Lets the layout-cache clone owned-buffer
++// here; defined in ass_render.c). Lets the event image cache clone owned-buffer
+ // images (vector clip / opaque-box background) without a per-clone pixel copy.
+ typedef struct shared_buffer SharedBuffer;
+ 
+@@ -233,14 +233,14 @@ struct render_context {
+     RasterizerData rasterizer;
+     CacheClient *cache_client;
+ 
+-    // Set by render_and_combine_glyphs/get_bitmap_glyph when an allocation
+-    // (cache creation) fails mid-render, so its best-effort partial result is
+-    // not frozen into the combined-bitmap snapshot (which would render the same
+-    // dropped glyphs forever). Reset at the start of render_and_combine_glyphs.
++    // Don't cache a partial result on bitmap or image allocation failure.
++    // Reset at the start of render_and_combine_glyphs.
+     bool alloc_error;
+ 
+     ASS_Event *event;
+     ASS_Style *style;
++    // Event-relative interval on which all parsed effects are constant.
++    int32_t still_start, still_end;
+ 
+     ASS_Font *font;
+     double font_size;
+@@ -345,24 +345,8 @@ typedef struct {
+     size_t shape_max_size;
+ } CacheStore;
+ 
+-// One fully laid-out static event, cached across consecutive active frames.
+-// Built once (on a layout-cache miss for an eligible event) right before
+-// render_and_combine_glyphs, restored on later frames to skip the whole
+-// parse/shape/layout pipeline. Owns deep copies of the laid-out glyphs (including
+-// cluster next-chains) and holds an inc_ref on each
+-// glyph's outline/font so they survive LRU eviction while the snapshot lives.
+-// Snapshots are owned by a per-renderer intrusive registry (reg_next/reg_prev)
+-// so the renderer can dec_ref/free them while its caches are still alive,
+-// regardless of renderer-vs-track teardown order.
+-// One cached emitted ASS_Image (post render_text + add_background) for a static
+-// event, so a hit can skip render_text entirely. A clone into a fresh shell
+-// either inc_refs the pinned composite (source-backed) or takes a ref on a shared
+-// read-only master buffer (owned-buffer: vector clip / opaque-box background) —
+-// no per-clone pixel copy. Because collision shift and every other post-emission
+-// consumer only offset the bitmap pointer (never write pixels), and source-backed
+-// composite buffers are already shared read-only across a frame, sharing an owned
+-// buffer read-only is safe; the ref keeps the master alive for exactly as long as
+-// any emitted image points into it (surviving snapshot free / gen bump).
++// A cached image and each of its emitted clones independently hold a
++// reference to the composite or the shared vector clip/background buffer.
+ typedef struct {
+     ASS_Image result;            // template; .bitmap into composite or master, .next per clone
+     CompositeHashValue *source;  // source-backed: pinned composite; NULL if shared-buffer
+@@ -373,55 +357,18 @@ typedef struct layout_snapshot {
+     uint32_t gen;               // renderer layout_gen this was built under
+     uint64_t last_used_frame;   // renderer layout_frame of the most recent use
+ 
+-    // deep-copied laid-out text_info payload
+-    GlyphInfo *glyphs;          // owned cluster-head array (length entries)
+-    int length;
+-    LineInfo *lines;            // owned (n_lines entries)
+-    int n_lines;
+-    double height;
+-    int border_top, border_bottom, border_x;
+-
+-    // Post-render_and_combine output: the combined bitmaps this event emits.
+-    // Present iff the snapshot was fully built; lets a hit skip render_and_combine
+-    // and jump straight to render_text. Holds an inc_ref on each group's composite
+-    // `image` (which owns bm/bm_o/bm_s) so they survive LRU eviction.
+-    CombinedBitmapInfo *combined_bitmaps;
+-    unsigned n_bitmaps;
+-
+-    // Cached emitted ASS_Image list, letting a hit skip render_text/add_background
+-    // too. images_cached is false when the capture failed (fall back to render_text
+-    // on hits). Each cached image is either source-backed (borrows the composite
+-    // pinned via combined_bitmaps) or shared-buffer (owns one SharedBuffer ref for
+-    // a vector-clip / opaque-box-background master).
+-    CachedImage *images;
+-    unsigned n_images;
+-    bool images_cached;
+-
+-    // RenderContext scalars read at/after the cache boundary
+-    double blur_scale_x, blur_scale_y;
+-    double border_scale_x, border_scale_y;
+-    double screen_scale_x, screen_scale_y;
+-    int border_style;
+-    uint32_t back_color;        // state->c[3]
+-    int fade;
+-    double shadow_x, shadow_y;
+-    int clip_x0, clip_y0, clip_x1, clip_y1;   // screen-space (post-transform)
+-    char clip_mode;
+-    char *clip_drawing_text;    // owned copy, or NULL
+-    size_t clip_drawing_len;
+-    int clip_drawing_scale;
+-    int clip_drawing_mode;
+-    char detect_collisions;
+-    int alignment;
+-
+-    // local geometry consumed at/after the boundary
+-    double device_x, device_y;
+-    ASS_DRect bbox;
++    EventImages geometry;       // pre-collision; event and imgs supplied on hit
++    int32_t still_start, still_end;
++    long long duration;
++    const char *text;
+ 
+     // registry bookkeeping
+     struct layout_snapshot *reg_next, *reg_prev;
+     struct ass_renderer *owner; // for registry-aware free from ass_free_event
+     struct render_priv *back;   // event->render_priv, to null ->layout on flush
++
++    size_t n_images;
++    CachedImage images[];
+ } LayoutSnapshot;
+ 
+ // Track-side layout inputs that have no setter funnel. ass_start_frame compares
+@@ -447,7 +394,7 @@ struct ass_renderer {
+     ASS_Settings settings;
+     int render_id;
+ 
+-    // Static-event layout cache. layout_gen is bumped on any layout-affecting
++    // Event image cache. layout_gen is bumped on any layout-affecting
+     // change; snapshots store the gen they were built under and are invalidated
+     // on mismatch. layout_frame bounds the cache to events that were active on
+     // the immediately preceding frame; older snapshots are pruned every frame.
+@@ -522,7 +469,7 @@ typedef struct render_priv {
+     // is half a megabyte of text, per event and frame)
+     char *tag_flags_text;
+     int tag_flags;
+-    // Static-layout cache: the cached layout snapshot.
++    // Pre-collision images for the current still interval.
+     LayoutSnapshot *layout;
+ } RenderPriv;
+ 

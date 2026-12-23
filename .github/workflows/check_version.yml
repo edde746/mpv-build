@@ -12,31 +12,17 @@ on:
 
 jobs:
   check:
+    # The sources this repository patches. A pin moves along its own release line
+    # (major.minor) only: point releases carry the security fixes and the series
+    # mostly still applies to them. A newer line is reported, never proposed:
+    # moving to one is a port. Nor is anything proposed for a pin that is no
+    # release (a commit past one).
     permissions:
       contents: write
       pull-requests: write
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v4
-
-      - name: Resolve the latest upstream tags
-        id: latest
-        run: |
-          # GitHub runs this with `bash -e {0}`: no pipefail, so a failed
-          # ls-remote would be masked by `tail` and resolve to an empty tag.
-          # The guard below refuses to write an empty pin, but the lookup
-          # failing is itself a failure and must not read as "already current".
-          set -o pipefail
-          mpv_latest="$(git ls-remote --tags --refs https://github.com/mpv-player/mpv \
-            | sed 's#.*refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1)"
-          ffmpeg_latest="$(git ls-remote --tags --refs https://github.com/FFmpeg/FFmpeg \
-            | sed 's#.*refs/tags/##' | grep -E '^n[0-9]+(\.[0-9]+)*$' | sort -V | tail -n1)"
-          echo "mpv latest tag: ${mpv_latest}"
-          echo "ffmpeg latest tag: ${ffmpeg_latest}"
-          {
-            echo "mpv=${mpv_latest}"
-            echo "ffmpeg=${ffmpeg_latest}"
-          } >> "$GITHUB_OUTPUT"
 
       - name: Update versions.json pins
         id: bump
@@ -45,37 +31,54 @@ jobs:
           import json
           import os
           import re
+          import subprocess
           from pathlib import Path
+
+          # Release tags alone: no -dev or -rc tag matches.
+          RELEASES = {
+              'mpv': r'v\d+\.\d+\.\d+',
+              'ffmpeg': r'n\d+(\.\d+)+',
+              'libass': r'\d+\.\d+\.\d+',
+          }
 
           path = Path('versions.json')
           document = json.loads(path.read_text(encoding='utf-8'))
           components = document['components']
 
-          # The same rule as check-deps, which owns the other half of the pin
-          # bump: an empty resolution is a failed lookup rather than a version,
-          # and only a strictly newer tag moves a pin.
           def parsed(tag):
-              """The tag's numbers, or None when it carries none to compare."""
-              numbers = re.findall(r'\d+', tag)
-              return tuple(int(number) for number in numbers) or None
+              return tuple(int(number) for number in re.findall(r'\d+', tag))
 
-          def accept(current, latest):
-              """True when the resolved tag may replace the pin."""
-              if not latest:
-                  return False
-              current_numbers, latest_numbers = parsed(current), parsed(latest)
-              if current_numbers is None or latest_numbers is None:
-                  return latest != current
-              return latest_numbers > current_numbers
+          def releases(component):
+              """Upstream's release tags, oldest first; none at all is a failed lookup."""
+              listed = subprocess.run(
+                  ['git', 'ls-remote', '--tags', '--refs', components[component]['url']],
+                  check=True, capture_output=True, text=True,
+              ).stdout
+              tags = [line.split('refs/tags/')[1] for line in listed.splitlines()]
+              tags = [tag for tag in tags if re.fullmatch(RELEASES[component], tag)]
+              if not tags:
+                  raise SystemExit(f'{component}: no release tag found upstream')
+              return sorted(tags, key=parsed)
 
           found = {}
-          for component, env in (('mpv', 'MPV'), ('ffmpeg', 'FFMPEG')):
-              latest = os.environ[env]
+          report = []
+          for component in RELEASES:
               current = components[component]['version']
-              if accept(current, latest):
+              tags = releases(component)
+              if not re.fullmatch(RELEASES[component], current):
+                  # A commit past a release: a point release of that line may lack it.
+                  report.append(f'* {component}: {current} is no release and moves by hand; the newest release is {tags[-1]}')
+                  continue
+              latest = max((tag for tag in tags if parsed(tag)[:2] == parsed(current)[:2]), key=parsed, default=current)
+              if parsed(latest) > parsed(current):
                   found[component] = latest
-              elif latest:
-                  print(f'{component}: keeping {current}, resolved tag is {latest!r}')
+                  report.append(f'* {component}: {current} -> {latest}')
+              else:
+                  report.append(f'* {component}: {current} is the newest of its line')
+              if parsed(tags[-1])[:2] > parsed(current)[:2]:
+                  report.append(f'  * a newer line exists, not proposed: {tags[-1]}')
+          Path('/tmp/REPORT.md').write_text('\n'.join(report) + '\n', encoding='utf-8')
+          print('\n'.join(report))
 
           # Read README.md before anything is written: it renders the same pins
           # as shields badges, and a missing or unreadable file must fail the
@@ -85,7 +88,6 @@ jobs:
 
           outputs = Path(os.environ['GITHUB_OUTPUT'])
           if not found:
-              print('both pins are already current')
               outputs.open('a').write('changed=false\n')
               raise SystemExit(0)
           # The PR text names what moves, not what the resolver found: a
@@ -102,10 +104,9 @@ jobs:
           # is what makes keys.py invalidate the affected libraries.
           for component, latest in found.items():
               components[component]['version'] = latest
-              print(f'{component}: -> {latest}')
 
-          # README.md renders the same pins as shields badges, so it is the
-          # other half of the bump: without this it silently drifts from
+          # README.md renders the mpv and FFmpeg pins as shields badges, so it is
+          # the other half of the bump: without this it silently drifts from
           # versions.json. Only the components whose pin moved are rewritten,
           # and anything but exactly one badge for a component is a failure
           # rather than a no-op: re.sub() returns its input unchanged when it
@@ -114,48 +115,74 @@ jobs:
           # files are written only after every badge has been substituted, so a
           # failure here leaves the tree untouched rather than half-bumped.
           for component, latest in sorted(found.items()):
-              # Count before substituting: `re.sub(..., count=1)` returns at
-              # most one replacement, so testing its return value can only ever
-              # catch a badge that is missing. A README that grew a second
-              # badge would get its first rewritten and the step would pass,
-              # leaving the rest stale.
-              found_badges = len(re.findall(rf'badge/{component}-.*-blue', readme_text))
-              if found_badges != 1:
-                  raise SystemExit(
-                      f'README.md: expected exactly one {component} badge, found {found_badges}'
-                  )
-              readme_text = re.sub(
-                  rf'badge/{component}-.*-blue', rf'badge/{component}-{latest}-blue',
-                  readme_text, count=1,
+              if component == 'libass':
+                  continue
+              readme_text, badges = re.subn(
+                  rf'badge/{component}-.*-blue', f'badge/{component}-{latest}-blue', readme_text,
               )
+              if badges != 1:
+                  raise SystemExit(f'README.md: expected exactly one {component} badge, found {badges}')
 
           # No sort_keys: versions.json's field order is deliberate (kind,
           # version, url, ref, commit, provenance, platforms, overrides) and a
-          # sorted dump rewrites all 790 lines of the file, burying the one-line
-          # pin change this PR exists to show.
+          # sorted dump rewrites the whole file, burying the one-line pin change
+          # this PR exists to show.
           path.write_text(json.dumps(document, indent=2) + '\n', encoding='utf-8')
           readme.write_text(readme_text, encoding='utf-8')
-
-          Path('/tmp/BUMPED.txt').write_text(
-              '\n'.join(f'{component} -> {latest}' for component, latest in sorted(found.items())),
-              encoding='utf-8',
-          )
+          Path('/tmp/FOUND.json').write_text(json.dumps(found), encoding='utf-8')
           PY
-        env:
-          MPV: ${{ steps.latest.outputs.mpv }}
-          FFMPEG: ${{ steps.latest.outputs.ffmpeg }}
 
-      - name: Summarize the bump
+      - name: Apply every group's series to the proposed releases
         if: steps.bump.outputs.changed == 'true'
         run: |
-          {
-            echo "### Proposed pin bump"
-            echo
-            cat /tmp/BUMPED.txt
-            echo
-            echo "Audit each upstream release before merging (versions.json refreshContract):"
-            echo "the version field alone does not move \`ref\`, \`commit\` or \`provenance\`."
-          } >> "$GITHUB_STEP_SUMMARY"
+          python3 - <<'PY'
+          import json
+          import subprocess
+          import sys
+          import tempfile
+          from pathlib import Path
+
+          sys.path.insert(0, 'scripts')
+          import patches
+
+          components = json.loads(Path('versions.json').read_text(encoding='utf-8'))['components']
+          report = ['', 'Patch series on the proposed releases (`scripts/patches.py apply`):', '']
+          with tempfile.TemporaryDirectory() as work:
+              for component, tag in json.loads(Path('/tmp/FOUND.json').read_text(encoding='utf-8')).items():
+                  source = Path(work) / component
+                  subprocess.run(
+                      ['git', 'clone', '--quiet', '--depth', '1', '--branch', tag, components[component]['url'], str(source)],
+                      check=True,
+                  )
+                  for group in components[component]['platforms']:
+                      if patches.has_own_pin(component, group):
+                          report.append(f'* {component} {group}: has a pin of its own, which stays')
+                          continue
+                      applied = subprocess.run(
+                          [sys.executable, 'scripts/patches.py', 'apply', component, group, str(source), '--check'],
+                          capture_output=True, text=True,
+                      )
+                      print(applied.stdout + applied.stderr)
+                      if applied.returncode == 0:
+                          report.append(f'* {component} {group}: applies')
+                      else:
+                          report.append(f'* {component} {group}: **{applied.stderr.strip().splitlines()[-1]}**')
+          with Path('/tmp/REPORT.md').open('a', encoding='utf-8') as handle:
+              handle.write('\n'.join(report) + '\n')
+          print('\n'.join(report))
+          PY
+
+      - name: Write the pull request's text
+        run: |
+          cat /tmp/REPORT.md >> "$GITHUB_STEP_SUMMARY"
+          cat >> /tmp/REPORT.md <<'EOF'
+
+          `versions.json` has been updated with the new `version` fields only. Per its
+          `refreshContract`, the `ref`, `commit` and `provenance` fields still need to be
+          re-derived and audited against the upstream tag records, and
+          `python3 scripts/patches.py check` plus a full CI run prove the series on the
+          audited sources.
+          EOF
 
       - name: Create Pull Request
         if: steps.bump.outputs.changed == 'true'
@@ -167,24 +194,14 @@ jobs:
           branch: "create-pull-request/pin-bump"
           delete-branch: true
           title: "bump pins: ${{ steps.bump.outputs.summary }}"
-          body: |
-            Latest upstream tags:
-
-            * mpv `${{ steps.latest.outputs.mpv }}`
-            * FFmpeg `${{ steps.latest.outputs.ffmpeg }}`
-
-            `versions.json` has been updated with the new `version` fields only. Per its
-            `refreshContract`, the `ref`, `commit` and `provenance` fields still need to be
-            re-derived and audited against the upstream tag records, and
-            `python3 scripts/patches.py check` plus a full CI run prove the series still
-            applies to the new sources.
+          body-path: /tmp/REPORT.md
           commit-message: "chore: bump pins to ${{ steps.bump.outputs.summary }}"
 
   check-deps:
     # The prebuilt dependency pins track third-party release tags of their build
     # repositories rather than upstream's own tags, so they are checked against
     # those repositories. Each row names every versions.json component that one
-    # repository's release produces: libass-build ships its four dependencies at
+    # repository's release produces: libass-build ships its dependencies at
     # the same tag, which is why they move together.
     permissions:
       contents: write
@@ -193,12 +210,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - repository: "libass/libass"
-            branch: libass
-            components: "libass"
           - repository: "mpvkit/libass-build"
             branch: libass-build
-            components: "libunibreak libfreetype libfribidi libharfbuzz"
+            components: "libunibreak libfribidi libharfbuzz"
           - repository: "mpvkit/moltenvk-build"
             branch: moltenvk-build
             components: "vulkan"
@@ -312,7 +326,7 @@ jobs:
             Updated `versions.json` components: `${{ steps.bump.outputs.changed_components }}`.
 
             Per `versions.json`'s `refreshContract`, audit the release before merging: the
-            `url`, `ref`, `commit`, `provenance` and `upstream` fields must be re-derived from
-            the new tag and verified, `python3 scripts/licenses.py apple` must regenerate
+            `url`, `sha256`, `ref`, `commit`, `provenance` and `upstream` fields must be re-derived
+            from the new tag and verified, `python3 scripts/licenses.py apple` must regenerate
             `Sources/_MPVKit/licenses`, and a full CI run must prove the patch series still applies.
           commit-message: "chore: bump ${{ steps.bump.outputs.changed_components }} to ${{ steps.latest.outputs.tag }}"

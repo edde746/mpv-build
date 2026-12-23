@@ -15,10 +15,10 @@ The count is not atomic; the documentation says on which thread to use
 it and that every reference must be dropped before ass_renderer_done.
 
 diff --git a/libass/ass.h b/libass/ass.h
-index 8d0bf15..c98c086 100644
+index e993b2c..2a33e36 100644
 --- a/libass/ass.h
 +++ b/libass/ass.h
-@@ -662,6 +662,29 @@ void ass_set_cache_limits(ASS_Renderer *priv, int glyph_max,
+@@ -684,6 +684,29 @@ void ass_set_cache_limits(ASS_Renderer *priv, int glyph_max,
  ASS_Image *ass_render_frame(ASS_Renderer *priv, ASS_Track *track,
                              long long now, int *detect_change);
  
@@ -48,11 +48,24 @@ index 8d0bf15..c98c086 100644
  
  /*
   * The following functions operate on track objects and do not need
+diff --git a/libass/ass_render.h b/libass/ass_render.h
+index b1948e6..201ac9c 100644
+--- a/libass/ass_render.h
++++ b/libass/ass_render.h
+@@ -532,8 +532,6 @@ typedef struct {
+ } Rect;
+ 
+ void ass_reset_render_context(RenderContext *state, ASS_Style *style);
+-void ass_frame_ref(ASS_Image *img);
+-void ass_frame_unref(ASS_Image *img);
+ void ass_await_font_turn(RenderContext *state);
+ ASS_Vector ass_layout_res(ASS_Renderer *render_priv);
+ 
 diff --git a/libass/libass.sym b/libass/libass.sym
-index 1b5a3bd..14b0891 100644
+index f5914a7..c76752e 100644
 --- a/libass/libass.sym
 +++ b/libass/libass.sym
-@@ -19,6 +19,8 @@ ass_set_line_spacing
+@@ -20,6 +20,8 @@ ass_set_line_spacing
  ass_get_available_font_providers
  ass_set_fonts
  ass_render_frame

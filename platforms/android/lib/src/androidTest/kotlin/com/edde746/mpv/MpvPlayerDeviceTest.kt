@@ -132,6 +132,7 @@ class MpvPlayerDeviceTest {
     fun planeReplacementShowsThePausedPictureWithoutSeekingWhilePlaying() {
         val recorder = Recorder()
         val player = createPlayer(recorder, vo = "mediacodec", hwdec = "mediacodec", loop = false)
+        player.setLogLevel("v")
         val video1 = sink("plane-1")
         player.attachSurfaces(video1.surface, null, videoGeneration = 1, osdGeneration = 1)
         player.observeProperty("pause", PropertyFormat.Flag)
@@ -146,9 +147,12 @@ class MpvPlayerDeviceTest {
         val video2 = sink("plane-2")
         player.attachSurfaces(video2.surface, null, videoGeneration = 2, osdGeneration = 2)
         video2.awaitFrames(3, "the plane Surface replaced while playing")
+        // A device FFmpeg knows to break on setOutputSurface gets a new decoder, which starts at the current position.
+        val rebuilt = recorder.countLogs { it.contains("Platform cannot repoint the decoder") }
+        assertTrue("one replacement rebuilt the decoder $rebuilt times", rebuilt <= 1)
         assertEquals(
             "replacing the plane Surface while playing restarted playback",
-            restarts,
+            restarts + rebuilt,
             recorder.countEvents { it is MpvEvent.PlaybackRestart },
         )
 
@@ -281,6 +285,8 @@ class MpvPlayerDeviceTest {
         fun awaitEvent(what: String, matches: (MpvEvent) -> Boolean) = await(what) { events.any(matches) }
 
         fun countEvents(matches: (MpvEvent) -> Boolean): Int = lock.withLock { events.count(matches) }
+
+        fun countLogs(matches: (String) -> Boolean): Int = lock.withLock { logs.count(matches) }
 
         fun awaitChange(what: String, matches: (PropertyChange) -> Boolean) = await(what) { changes.any(matches) }
 

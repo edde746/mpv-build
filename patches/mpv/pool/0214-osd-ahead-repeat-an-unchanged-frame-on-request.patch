@@ -14,7 +14,7 @@ and that slot is then not what the screen shows. Unset, the default,
 nothing changes for any VO.
 
 diff --git a/video/out/osd_ahead.c b/video/out/osd_ahead.c
-index 69dfb8d..5167ec8 100644
+index 1e8152b..75e760f 100644
 --- a/video/out/osd_ahead.c
 +++ b/video/out/osd_ahead.c
 @@ -96,7 +96,7 @@ double osd_cadence_delta(const struct osd_cadence *c)
@@ -34,15 +34,15 @@ index 69dfb8d..5167ec8 100644
      struct osd_request last;  // last serviced request
      uint64_t planned_seq;     // last.seq whose pre-renders were decided
      // Per OSD object: the change id libass last reported, and when that
-@@ -537,6 +538,7 @@ static bool osd_post_result(struct osd_ahead *s, struct osd_render_state *rs,
+@@ -561,6 +562,7 @@ static bool osd_post_result(struct osd_ahead *s, struct osd_render_state *rs,
          return false;
      }
      rs->posted_change_id = s->slots[slot].sbs->change_id;
 +    rs->posted_slot = slot;
      rs->force_full = false;
+     osd_item_ids(s->slots[slot].sbs, rs->posted_ids);
      mp_cond_broadcast(&s->wakeup);
-     return true;
-@@ -548,7 +550,18 @@ static void osd_notify_posted(struct osd_ahead *s, bool queued)
+@@ -573,7 +575,18 @@ static void osd_notify_posted(struct osd_ahead *s, bool queued)
          s->cb.result_posted(s->cb.ctx);
  }
  
@@ -62,7 +62,7 @@ index 69dfb8d..5167ec8 100644
  static void osd_mark_served(struct osd_ahead *s, const struct osd_request *req)
  {
      s->served_seq = req->seq;
-@@ -577,6 +590,8 @@ static void osd_service_request(struct osd_ahead *s, struct osd_render_state *rs
+@@ -602,6 +615,8 @@ static void osd_service_request(struct osd_ahead *s, struct osd_render_state *rs
                                                  rs->force_full, req.delta);
      s->spec.slot = -1;
      if (hit == OSD_SPEC_HIT) {
@@ -71,7 +71,7 @@ index 69dfb8d..5167ec8 100644
          bool queued = spec_slot >= 0 && osd_post_result(s, rs, spec_slot, &req);
          osd_prefetch_retire(&s->prefetch, req.pts, req.epoch);
          osd_mark_served(s, &req);
-@@ -599,7 +614,8 @@ static void osd_service_request(struct osd_ahead *s, struct osd_render_state *rs
+@@ -624,7 +639,8 @@ static void osd_service_request(struct osd_ahead *s, struct osd_render_state *rs
      bool posted = osd_render_pass(s, rs, req.pts, slot);
  
      mp_mutex_lock(&s->lock);
@@ -81,7 +81,7 @@ index 69dfb8d..5167ec8 100644
      osd_prefetch_retire(&s->prefetch, req.pts, req.epoch);
      osd_mark_served(s, &req);
      mp_mutex_unlock(&s->lock);
-@@ -653,7 +669,7 @@ static MP_THREAD_VOID osd_render_thread(void *arg)
+@@ -678,7 +694,7 @@ static MP_THREAD_VOID osd_render_thread(void *arg)
      if (s->cb.thread_init)
          s->cb.thread_init(s->cb.ctx);
  
@@ -90,7 +90,7 @@ index 69dfb8d..5167ec8 100644
  
      mp_mutex_lock(&s->lock);
      while (!s->terminate) {
-@@ -833,6 +849,7 @@ bool osd_ahead_start(struct osd_ahead *s)
+@@ -860,6 +876,7 @@ bool osd_ahead_start(struct osd_ahead *s)
          .cb = s->cb,
          .epoch = s->epoch + 1,
          .paused = s->paused,

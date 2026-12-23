@@ -45,14 +45,19 @@ public class MpvVideoView(context: Context) : FrameLayout(context) {
 
     private var videoWidth = 0
     private var videoHeight = 0
+    private var videoSideways = false
     private var gpuVo = false
     private var hints = SurfaceHints.NONE
     private var osdFixedSize: PlaneSize? = null
     private var layout = VideoLayout.DEFAULT
 
+    // The picture as it shows: a GL vo turns it, the plane shows it as it is coded.
+    private val shownWidth get() = if (gpuVo && videoSideways) videoHeight else videoWidth
+    private val shownHeight get() = if (gpuVo && videoSideways) videoWidth else videoHeight
+
     /**
-     * Called when the picture's size (mpv's display size, `dwidth`×`dheight`) changes, and once it is laid out, so a
-     * picture-in-picture window can follow its aspect ratio and bounds ([pictureBoundsInWindow]).
+     * Called when the picture's size as it shows (mpv's display size, turned as the output turns it) changes, and once
+     * it is laid out, so a picture-in-picture window can follow its aspect ratio and bounds ([pictureBoundsInWindow]).
      */
     public var onPictureChanged: ((width: Int, height: Int) -> Unit)? = null
 
@@ -61,12 +66,13 @@ public class MpvVideoView(context: Context) : FrameLayout(context) {
 
     // What the bound engine tells its view ([MpvPlayerEngine.bindHost]), from any thread; applied on the main thread.
 
-    /** mpv's display size of the picture (`dwidth`/`dheight`). */
-    internal fun onVideoSize(width: Int, height: Int) {
+    /** mpv's display size of the picture (`dwidth`/`dheight`), and whether the output turns it by a quarter ([sideways]). */
+    internal fun onVideoSize(width: Int, height: Int, sideways: Boolean) {
         post {
-            if (width == videoWidth && height == videoHeight) return@post
+            if (width == videoWidth && height == videoHeight && sideways == videoSideways) return@post
             videoWidth = width
             videoHeight = height
+            videoSideways = sideways
             requestLayout()
         }
     }
@@ -195,7 +201,7 @@ public class MpvVideoView(context: Context) : FrameLayout(context) {
      * the fitted picture's; null before the picture's size is known.
      */
     public fun pictureBoundsInWindow(): Rect? {
-        val size = VideoRectPolicy.sizeFor(width, height, videoWidth, videoHeight) ?: return null
+        val size = VideoRectPolicy.sizeFor(width, height, shownWidth, shownHeight) ?: return null
         val origin = IntArray(2).also(::getLocationInWindow)
         val left = origin[0] + (width - size.width) / 2
         val top = origin[1] + (height - size.height) / 2
@@ -219,7 +225,7 @@ public class MpvVideoView(context: Context) : FrameLayout(context) {
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
-        if (videoWidth > 0 && videoHeight > 0) onPictureChanged?.invoke(videoWidth, videoHeight)
+        if (videoWidth > 0 && videoHeight > 0) onPictureChanged?.invoke(shownWidth, shownHeight)
         if (gpuVo) return
         VideoRectPolicy.rectFor(
             osdView.width,

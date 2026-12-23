@@ -33,6 +33,8 @@
 #define AVERROR_EXTERNAL (-0x6C787445)
 #define AVERROR_EOF (-0x20464F45)
 #define AV_NOPTS_VALUE INT64_MIN
+#define AV_PKT_FLAG_KEY 1
+#define KEY_WAIT_PACKETS 300
 #define AV_LOG_ERROR 16
 #define AV_LOG_WARNING 24
 #define AV_LOG_INFO 32
@@ -40,6 +42,7 @@
 #define AV_LOG_DEBUG 48
 #define AV_LOG_TRACE 56
 #define FFMIN(a, b) ((a) > (b) ? (b) : (a))
+#define av_clip64(a, lo, hi) ((a) < (lo) ? (lo) : (a) > (hi) ? (hi) : (a))
 #define av_err2str(e) "error"
 #define AV_FIFO_FLAG_AUTO_GROW 1
 #define AVDISCARD_NONREF 8
@@ -49,7 +52,10 @@
 typedef struct AVRational { int num, den; } AVRational;
 static const AVRational AV_TIME_BASE_Q = { 1, 1000000 };
 
+enum AVMediaType { AVMEDIA_TYPE_VIDEO, AVMEDIA_TYPE_AUDIO };
+
 typedef struct AVCodecContext {
+    enum AVMediaType codec_type;
     AVRational pkt_timebase;
     void *priv_data;
     int skip_frame;
@@ -58,7 +64,8 @@ typedef struct AVCodecContext {
 typedef struct AVPacket {
     uint8_t *data;
     int size;
-    int64_t pts;
+    int64_t pts, dts;
+    int flags;
 } AVPacket;
 
 typedef struct AVFrame { int unused; } AVFrame;
@@ -143,6 +150,13 @@ static size_t av_fifo_can_read(const AVFifo *f)
     return f->count;
 }
 
+// Presentation-order recovery (mediacodec_reorder.h) is not what this harness
+// exercises.
+enum { FF_MEDIACODEC_REORDER_OFF = -1 };
+struct MediaCodecReorder { int mode; };
+
+#include "mediacodec_input_types.inc"
+
 typedef struct MediaCodecDecContext {
     AVCodecContext *avctx;
     atomic_int refcount;
@@ -153,6 +167,7 @@ typedef struct MediaCodecDecContext {
     int draining;
     int flushing;
     int eos;
+    int key_wait;
     uint64_t output_buffer_count;
     ssize_t current_input_buffer;
     int input_since_flush;
@@ -166,6 +181,7 @@ typedef struct MediaCodecDecContext {
     AVFifo *async_output;
     int async_error;
     int async_generation;
+    int64_t newest_input_pts;
     void (*wakeup)(void *opaque);
     void *wakeup_opaque;
     int wakeup_in_flight;
@@ -177,10 +193,13 @@ typedef struct MediaCodecDecContext {
     bool parked;
     int64_t pending_drop_pts[8];
     int pending_drops;
-    // Presentation-order recovery (mediacodec_reorder.h) and the input-time
-    // ring (0028) are not what this harness exercises.
-    struct MediaCodecReorder { int unused; } reorder;
+    struct MediaCodecReorder reorder;
+    MediaCodecInputTime input_times[FF_MEDIACODEC_INPUT_TIMES];
     unsigned input_times_next;
+    int64_t last_output_pts;
+    enum MediaCodecTimestamps timestamps;
+    bool eos_due;
+    int64_t eos_deadline;
 } MediaCodecDecContext;
 
 typedef struct MediaCodecAsyncOutput {
@@ -227,7 +246,7 @@ static void ff_mediacodec_reorder_flush(struct MediaCodecReorder *r)
 }
 
 static void mediacodec_dec_reorder_input(AVCodecContext *avctx, MediaCodecDecContext *s,
-                                         int64_t pts, const uint8_t *data, int size)
+                                         int64_t pts)
 {
 }
 
@@ -236,11 +255,7 @@ static int64_t mediacodec_monotonic_ns(void)
     return 0;
 }
 
-static void mediacodec_dec_input_time_record(MediaCodecDecContext *s, int64_t pts)
-{
-}
-
-static int64_t mediacodec_dec_input_time_find(const MediaCodecDecContext *s, int64_t pts)
+static int ff_mediacodec_reorder_pending(const struct MediaCodecReorder *r)
 {
     return 0;
 }
@@ -396,8 +411,7 @@ static char *ff_AMediaFormat_toString(FFAMediaFormat *format)
     return NULL;
 }
 
-static int mediacodec_dec_parse_format(AVCodecContext *avctx, MediaCodecDecContext *s,
-                                       int output_format_changed)
+static int mediacodec_dec_parse_format(AVCodecContext *avctx, MediaCodecDecContext *s)
 {
     return 0;
 }

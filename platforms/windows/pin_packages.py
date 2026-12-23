@@ -97,11 +97,12 @@ COMPONENTS = ("mpv", "ffmpeg", "libass")
 #   llvm: the toolchain's other live-fetch (a moving release branch; its
 #     pristine file carries upstream's own GIT_REMOTE_NAME/GIT_TAG, which
 #     the rewrite replaces).
-#   svt-av1: follows ffmpeg master; SVT-AV1 4.0 removed a field the pinned
-#     release ffmpeg still sets unguarded, so the master tip cannot build
-#     with a release ffmpeg.
+#   svt-av1: follows ffmpeg master; SVT-AV1 4.0 removed a field ffmpeg
+#     n8.0.1 set unguarded, so the master tip did not build with that
+#     release. n8.0.4 takes either.
 #   nv-codec-headers: same shape; the 13.1 in-dev tip reshapes
-#     NV_ENC_CLOCK_TIMESTAMP_SET, which n8.0.1's nvenc wrapper still uses.
+#     NV_ENC_CLOCK_TIMESTAMP_SET, which n8.0.1's nvenc wrapper used as it was.
+#     n8.0.4 takes either.
 #   openssl: winbuild pins an unreleased master snapshot (GIT_RESET, which
 #     the rewrite replaces). Its 4.1-dev TLS defaults offer 34 signature
 #     algorithms, and LibreSSL servers reject a ClientHello with more than
@@ -139,7 +140,7 @@ INJECTED_KEYWORDS = ("GIT_REMOTE_NAME", "GIT_TAG", "GIT_RESET", "PATCH_COMMAND")
 # branch, so each cold build took whatever their branch heads were that day:
 # on 2026-12-10 zstd's dev head crashed clang 22 ("unknown codeview register
 # R19") and Vulkan-Headers' main head no longer declared
-# VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME, which ffmpeg n8.0.1's
+# VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME, which ffmpeg 8.0's
 # hwcontext_vulkan.c uses, while the same key built from sources cloned
 # around 2026-12-01.
 LOCK_FILE = Path(__file__).resolve().parent / "packages.json"
@@ -543,40 +544,34 @@ FFMPEG_CUDA_GUARD = (
 )
 
 
-# winbuild's mpv recipe targets mpv master. The pinned release lacks two of
-# its meson options (subrandr and libcurl landed after v0.41.0), and meson
-# hard-errors on unknown options; vapoursynth links against a script API the
-# pinned mpv resolves as dllimport getVSScriptAPI, which the winbuild
-# vapoursynth import library does not provide for the release, so it is
-# disabled -- it is also the first entry in the README's slimming table and
-# unusable through libmpv in Plezy anyway. The subrandr/vapoursynth DEPENDS
-# entries stay: the libraries just go unused. Re-audit when the mpv pin
-# moves.
-MPV_MASTER_ONLY_OPTIONS = (
-    "        -Dsubrandr=enabled\n",
-    "        -Dlibcurl=enabled\n",
-)
-MPV_VAPOURSYNTH_ENABLED = "        -Dvapoursynth=enabled\n"
-MPV_VAPOURSYNTH_DISABLED = "        -Dvapoursynth=disabled\n"
+# Upstream's one decoder option, after which every --disable- of
+# platforms/ffmpeg-deny.txt goes: configure honours the last option that names
+# a component.
+FFMPEG_DENY_ANCHOR = "        --disable-decoder=libaom_av1\n"
+
+
+# winbuild's mpv recipe turns on three features the hosts must not get or
+# cannot use. libcurl is mpv's own HTTP backend: http:// and https:// would go
+# through it instead of FFmpeg, whose connection reuse, TLS and reconnect
+# options the engines set. subrandr only draws YouTube's SRV3 subtitles.
+# vapoursynth takes a script file and a Python runtime no app ships. Their
+# DEPENDS entries stay: the libraries just go unused (NOT_LINKED). Re-audit
+# when the winbuild pin moves.
+MPV_DISABLED_FEATURES = ("subrandr", "libcurl", "vapoursynth")
 
 
 def gate_mpv_options(text):
-    """mpv.cmake text with release-incompatible options gated; pure for
-    tests."""
-    already = (MPV_VAPOURSYNTH_DISABLED in text
-               and not any(option in text for option in MPV_MASTER_ONLY_OPTIONS))
-    if already:
-        return text
-    if (not any(option in text for option in MPV_MASTER_ONLY_OPTIONS)
-            or MPV_VAPOURSYNTH_ENABLED not in text):
-        fail(
-            "packages/mpv.cmake: the release-incompatible meson options no "
-            "longer match the audited shape; re-audit the option gate against "
-            "the new winbuild commit before pinning to it"
-        )
-    for option in MPV_MASTER_ONLY_OPTIONS:
-        text = text.replace(option, "")
-    return text.replace(MPV_VAPOURSYNTH_ENABLED, MPV_VAPOURSYNTH_DISABLED, 1)
+    """mpv.cmake text with MPV_DISABLED_FEATURES turned off; pure for tests."""
+    for feature in MPV_DISABLED_FEATURES:
+        on, off = (f"        -D{feature}={state}\n" for state in ("enabled", "disabled"))
+        if text.count(on) + text.count(off) != 1:
+            fail(
+                f"packages/mpv.cmake: the {feature} option no longer matches the "
+                "audited shape; re-audit the option gate against the new winbuild "
+                "commit before pinning to it"
+            )
+        text = text.replace(on, off)
+    return text
 
 
 # winbuild's clang toolchain links mpv with PDB=1, so lld writes libmpv-2.pdb
@@ -630,6 +625,22 @@ def gate_ffmpeg_cuda(text):
     return FFMPEG_CUDA_GUARD + text.replace(FFMPEG_CUDA_ORIGINAL, FFMPEG_CUDA_GATED, 1)
 
 
+def deny_ffmpeg_formats(text, deny):
+    """ffmpeg.cmake text configured without what the list `deny` names, one
+    option a line; pure for tests."""
+    options = "".join(f"        --disable-{line}\n" for line in deny.splitlines()
+                      if line and not line.startswith("#"))
+    if text.count(FFMPEG_DENY_ANCHOR) != 1:
+        fail(
+            "packages/ffmpeg.cmake: no single --disable-decoder=libaom_av1 to put "
+            "platforms/ffmpeg-deny.txt's options after; re-audit the configure "
+            "command against the new winbuild commit before pinning to it"
+        )
+    if options in text:
+        return text
+    return text.replace(FFMPEG_DENY_ANCHOR, FFMPEG_DENY_ANCHOR + options, 1)
+
+
 # davs2 (ffmpeg's AVS2 decoder, linked into libmpv-2.dll) logs the
 # XBUILD_TIME its version.sh writes into source/version.h, and version.sh
 # reads `date`, not SOURCE_DATE_EPOCH: published key 442b5d101e4c carries
@@ -670,9 +681,8 @@ def pin_davs2_build_time(text):
 # builds) and 1.13 print different phony nodes, but both print the stamps.
 STAMP_DIR = re.compile(r"(?:^|/)packages/([^/]+)-prefix/src/\1-stamp/")
 # Built for mpv, yet no code of theirs ships: curl and the libraries only it
-# links (the pinned mpv has no libcurl option, see MPV_MASTER_ONLY_OPTIONS,
-# and ffmpeg's libcurl is off) and subrandr (its mpv option is master-only
-# too). The Vulkan loader is a DLL of its own, which libmpv-2.dll imports and
+# links (off in mpv, see MPV_DISABLED_FEATURES, and in ffmpeg) and subrandr
+# (off in mpv). The Vulkan loader is a DLL of its own, which libmpv-2.dll imports and
 # package.sh ships beside it, so its texts ship too. Re-audit when the
 # winbuild or mpv pin moves.
 NOT_LINKED = frozenset({"c-ares", "curl", "libpsl", "nghttp2", "nghttp3", "ngtcp2", "subrandr"})
@@ -958,7 +968,8 @@ def main(argv):
         text = package_file.read_text(encoding="utf-8")
         pinned = rewrite(text, component, pins, bool(staged))
         if component == "ffmpeg":
-            pinned = gate_ffmpeg_cuda(pinned)
+            deny = (repo / "platforms/ffmpeg-deny.txt").read_text(encoding="utf-8")
+            pinned = deny_ffmpeg_formats(gate_ffmpeg_cuda(pinned), deny)
         if component == "mpv":
             pinned = capture_libmpv_pdb(gate_mpv_options(pinned))
         if pinned != text:

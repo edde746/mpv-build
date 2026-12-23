@@ -5,7 +5,7 @@ Subject: [PATCH] vo_gpu_next: render the blended subtitles again after a screens
 In some cases the rendered subtitles may not be in correct size.
 Re-render them after screenshot.
 
-Backport of upstream mpv 19f31e25f8eb8ecedee0ca53fb999752f8b540d1, which landed after the linux pin.
+Backport of upstream mpv 19f31e25f8eb8ecedee0ca53fb999752f8b540d1, which landed after the pin; drop it when the pin moves past it.
 
 diff --git a/video/out/gpu_next/video.c b/video/out/gpu_next/video.c
 index cfd0ee5..1f07c0e 100644

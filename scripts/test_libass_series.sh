@@ -5,8 +5,9 @@
 # copy with a fresh bitmap pointer), a cached shaping result is only reused
 # for a run whose every HarfBuzz input matches, a frame shows exactly its
 # active events however the track changed (the event blocks), a cached glyph
-# is found again whatever a key's padding holds, and what a clip hides whole
-# is not drawn while nothing else is missing. Pass an already-patched
+# is found again whatever a key's padding holds, what a clip hides whole
+# is not drawn while nothing else is missing, and a frame comes out the same
+# however many threads render it. Pass an already-patched
 # libass tree for offline use; otherwise
 # fetch and patch the pinned source in a temporary directory. Needs the host's
 # freetype, fribidi, harfbuzz and libunibreak via pkg-config, autotools, and a
@@ -65,7 +66,8 @@ mkdir -p "$build"
     [[ -f configure ]] || ./autogen.sh >/dev/null 2>&1
     cd "$build"
     "$source_dir/configure" --disable-shared --enable-static --with-pic \
-        --disable-require-system-font-provider --disable-fontconfig >"$build/configure.log" 2>&1 \
+        --disable-require-system-font-provider --disable-fontconfig --enable-pthreads \
+        >"$build/configure.log" 2>&1 \
         || { cat "$build/configure.log" >&2; exit 1; }
     make -j"$(getconf _NPROCESSORS_ONLN)" >"$build/make.log" 2>&1 \
         || { tail -40 "$build/make.log" >&2; exit 1; }
@@ -76,7 +78,8 @@ case "$(uname -s)" in
     Darwin) link=(-liconv -framework CoreText -framework CoreFoundation) ;;
 esac
 for harness in test_libass_change_detection test_libass_shape_cache \
-        test_libass_event_index test_libass_key_padding test_libass_clipped_layers; do
+        test_libass_event_index test_libass_key_padding test_libass_clipped_layers \
+        test_libass_tag_numbers test_libass_thread_order; do
     cc -O1 -std=c11 -Wall -Wextra -Werror -I"$source_dir" \
         -o "$workdir/$harness" "$root/scripts/$harness.c" \
         "$build/libass/.libs/libass.a" \

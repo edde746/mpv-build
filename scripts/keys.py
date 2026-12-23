@@ -310,13 +310,14 @@ class Group:
 
 GROUPS = {
     "apple": Group(
-        self_built=("libass", "openssl", "FFmpeg", "libmpv"),
+        self_built=("libfreetype", "libass", "openssl", "FFmpeg", "libmpv"),
         platforms=("ios", "isimulator", "maccatalyst", "macos", "tvos", "tvsimulator"),
         asset_base=f"{DOWNLOAD_BASE}/binaries-apple",
         driver_sources=(
             Path("Sources/BuildScripts/Package.swift"),
             Path("Sources/BuildScripts/XCFrameworkBuild/base.swift"),
             Path("Sources/BuildScripts/XCFrameworkBuild/main.swift"),
+            Path("platforms/ffmpeg-deny.txt"),
             # The publish job's XCFramework merge writes the bytes of every
             # framework asset, so it keys them like the driver that compiles them.
             Path("scripts/merge_xcframeworks.py"),

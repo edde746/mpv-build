@@ -454,9 +454,6 @@ static int64_t jni_long(JNIEnv *env, jobject stamp, int field)
 static int AudioTrack_New(struct ao *ao);
 static void AudioTrack_recreateOrFail(struct ao *ao);
 static void AudioTrack_checkRouteChange(struct ao *ao) { (void)ao; }
-// The fake AudioTrack_New below attaches no loudness effect, so there is none
-// for AudioTrack_Recreate to release.
-static void AudioTrack_releaseNormalizer(struct ao *ao) { (void)ao; }
 static void ao_request_failure(struct ao *ao) { (void)ao; failures++; }
 static void ao_request_reload(struct ao *ao) { (void)ao; reloads++; }
 static const char *af_fmt_to_str(int format) { (void)format; return "spdif"; }
@@ -543,7 +540,6 @@ static void setup(struct fixture *f, bool raw, int format, bool direct)
     f->p.raw_passthrough = raw;
     f->p.raw_rate_mult = 1;
     f->p.format = format;
-    f->p.cfg_head_reuse = true; // the AO's default
     f->p.chunksize = sizeof(f->chunk);
     f->p.size = sizeof(f->chunk);
     f->p.chunk = f->chunk;
@@ -1074,8 +1070,8 @@ static void check_recreate_request_meets_completed_write(void)
     wait_counter(&pauses, interrupted);
     assert(!atomic_load(&hook_lock) && !hook_after_warning);
     assert(warnings == 1 && strstr(last_warning, "recreating the AudioTrack (attempt 1/1)"));
-    assert(atomic_load(&f.p.recreate_requested));
-    // Stop the monitor before observing the worker.
+    // Stop the monitor before observing the worker, which may have answered
+    // the request already.
     atomic_store(&f.p.monitor_terminate, true);
     mp_cond_signal(&f.p.monitor_wakeup);
     assert(!pthread_join(f.p.monitor, NULL));
@@ -1284,13 +1280,13 @@ static void check_pcm_and_iec(int format, bool direct, int returned, int bytes)
     teardown(&f);
 }
 
-static void check_dead_object(void)
+static void check_dead_object(int error)
 {
     struct fixture f;
     setup(&f, true, 5, true);
     begin_write(&f, burst, sizeof(burst));
     stop(&f.ao);
-    finish_write(&f, AudioManager.ERROR_DEAD_OBJECT);
+    finish_write(&f, error);
     assert(track_count == 1 && !failures);
     assert(!atomic_load(&f.p.recovery_attempts));
     expect_delay(&f, 0);
@@ -1299,15 +1295,73 @@ static void check_dead_object(void)
     // and consumes the existing watchdog budget exactly once.
     begin_write(&f, burst, sizeof(burst));
     atomic_store(&f.p.play_requested, false);
-    finish_write(&f, AudioManager.ERROR_DEAD_OBJECT);
+    finish_write(&f, error);
     assert(track_count == 2 && !failures);
     assert(atomic_load(&f.p.recovery_attempts) == 1);
     expect_delay(&f, 0);
     begin_write(&f, burst, sizeof(burst));
-    finish_write(&f, AudioManager.ERROR_DEAD_OBJECT);
+    finish_write(&f, error);
     assert(track_count == 2 && failures == 1 && atomic_load(&f.p.failed));
     teardown(&f);
-    puts("PASS: stale ERROR_DEAD_OBJECT is ignored; live errors retain recovery budget");
+}
+
+// Display mode switches in a row each re-plug HDMI and kill the track. One that
+// has played is replaced without a charge, however often it happens; one that
+// dies before it plays spends the budget.
+static void check_dead_object_after_playing(int error)
+{
+    struct fixture f;
+    setup(&f, true, 5, true);
+    for (int n = 0; n < 3; n++) {
+        begin_write(&f, burst, sizeof(burst));
+        finish_write(&f, sizeof(payload));
+        mp_mutex_lock(&gate);
+        tracks[n].head = 4;
+        mp_mutex_unlock(&gate);
+        begin_write(&f, burst, sizeof(burst)); // this pass sees the head moved
+        finish_write(&f, error);
+        assert(track_count == n + 2 && !failures);
+        assert(!atomic_load(&f.p.recovery_attempts));
+    }
+    begin_write(&f, burst, sizeof(burst));
+    finish_write(&f, error);
+    assert(track_count == 5 && atomic_load(&f.p.recovery_attempts) == 1);
+    begin_write(&f, burst, sizeof(burst));
+    finish_write(&f, error);
+    assert(track_count == 5 && failures == 1);
+    teardown(&f);
+}
+
+// An error that does not say the track died is charged however long the track
+// has played. The first one replaces the track; the next, the replacement's,
+// gives up, and no more of the core's audio goes to it.
+static void check_write_error(int error)
+{
+    struct fixture f;
+    setup(&f, true, 5, true);
+    begin_write(&f, burst, sizeof(burst));
+    finish_write(&f, sizeof(payload));
+    mp_mutex_lock(&gate);
+    tracks[0].head = 4;
+    mp_mutex_unlock(&gate);
+    begin_write(&f, burst, sizeof(burst)); // this pass sees the head moved
+    atomic_store(&f.p.play_requested, false);
+    finish_write(&f, error);
+    assert(track_count == 2 && tracks[0].released && !failures);
+    assert(atomic_load(&f.p.recovery_attempts) == 1);
+    expect_delay(&f, 0);
+
+    begin_write(&f, burst, sizeof(burst));
+    mp_mutex_lock(&gate);
+    memcpy(input, burst, sizeof(burst)); // more audio, which stays in the core
+    input_bytes = sizeof(burst);
+    const int writes = entered;
+    mp_mutex_unlock(&gate);
+    pause_after_write = false;
+    finish_write(&f, error);
+    assert(track_count == 2 && failures == 1 && atomic_load(&f.p.failed));
+    assert(entered == writes && input_bytes == sizeof(burst));
+    teardown(&f);
 }
 
 // --audio-stream-silence makes the core start the AO before it has audio. A
@@ -1407,7 +1461,6 @@ static void setup_stream_silence(struct fixture *f, bool raw, int format,
     f->p.ka_unit_51 = unit_51;
     f->p.ka_unit_51_len = 16;
     f->p.ka_unit_frames = unit_frames;
-    f->p.cfg_silence_limit = 60;
     mp_mutex_unlock(&f->p.lock);
 }
 
@@ -1790,7 +1843,7 @@ static void resume_stood_down(struct fixture *f, int track, const uint8_t *wire,
     expect_sink(track, silence_ac3_51, 16);
 }
 
-// The feed is bounded by cfg_silence_limit seconds of silence per pause.
+// The feed is bounded by KA_LIMIT_NS of silence per pause.
 // When it is up the worker stands the track down: pauses and flushes it,
 // clears the clock, arms the deferred start and writes nothing more until
 // the core has audio, which then starts the track primed.
@@ -1798,9 +1851,6 @@ static void check_stream_silence_limit(void)
 {
     struct fixture f;
     setup_stream_silence(&f, true, 5, silence_ac3_20, silence_ac3_51, 1536);
-    mp_mutex_lock(&f.p.lock);
-    f.p.cfg_silence_limit = 2;
-    mp_mutex_unlock(&f.p.lock);
     uint8_t wire[32];
     const int len = raw_burst(wire, IEC61937_AC3, layouts[0].frame_51, 10);
 
@@ -1816,14 +1866,14 @@ static void check_stream_silence_limit(void)
     // names as a slow step) and plays some of the queue meanwhile; the
     // pass after it stands the track down instead of feeding unit 3, and
     // the flush takes the head back to 0.
-    atomic_fetch_add(&now_ns, MP_TIME_S_TO_NS(2));
+    atomic_fetch_add(&now_ns, KA_LIMIT_NS);
     mp_mutex_lock(&gate);
     int paused = pauses + 1;
     tracks[0].head = 480;
     mp_mutex_unlock(&gate);
     finish_write(&f, 16);
     wait_counter(&pauses, paused);
-    assert(warnings == 1 && strstr(last_warning, "the silence write took 2000 ms"));
+    assert(warnings == 1 && strstr(last_warning, "the silence write took 60000 ms"));
     expect_stood_down(&f, 0);
 
     resume_stood_down(&f, 0, wire, len);
@@ -2118,7 +2168,7 @@ static void check_stream_silence_resume_answer_waits_for_the_pause(void)
 // down instead of recreating it, a track that dies under it is stood down
 // too, with nothing charged, and the next audio starts the track again,
 // primed, or recovers a dead one on a whole budget.
-static void check_stream_silence_pcm_padding(void)
+static void check_stream_silence_pcm_padding(int error)
 {
     struct fixture f;
     setup(&f, false, 1, true);
@@ -2192,12 +2242,12 @@ static void check_stream_silence_pcm_padding(void)
     assert(!f.p.ka_stood_down && atomic_load(&f.p.ka_feeding) && f.p.ka_feed_units == 1);
     mp_mutex_unlock(&f.p.lock);
 
-    // The track dies under the padding: stood down again, budget intact.
-    // The next audio finds it dead and recovers it the usual way.
+    // The padding's write fails: stood down again, budget intact. The next
+    // audio finds the track dead and recovers it the usual way.
     mp_mutex_lock(&gate);
     interrupted = pauses + 1;
     mp_mutex_unlock(&gate);
-    finish_write(&f, AudioManager.ERROR_DEAD_OBJECT);
+    finish_write(&f, error);
     wait_counter(&pauses, interrupted);
     expect_stood_down(&f, 0);
     mp_mutex_lock(&gate);
@@ -2208,7 +2258,7 @@ static void check_stream_silence_pcm_padding(void)
     wait_counter(&entered, target);
     finish_write(&f, AudioManager.ERROR_DEAD_OBJECT);
     assert(track_count == 2 && !failures && !atomic_load(&f.p.failed));
-    assert(atomic_load(&f.p.recovery_attempts) == 1);
+    assert(!atomic_load(&f.p.recovery_attempts)); // it had played
     // The replacement starts primed with the next audio, as a track stood
     // down does; the padding is not written to it meanwhile.
     assert(atomic_load(&f.p.play_deferred));
@@ -2229,8 +2279,6 @@ static void check_stream_silence_pcm_padding(void)
     assert(warnings == 2 && strstr(last_warning, "recreating the AudioTrack"));
     park_fed_worker(&f);
     teardown(&f);
-    puts("PASS: a padded PCM track is written whole, stands down when the device "
-         "stops taking the padding or the track dies, and restarts with audio");
 }
 
 // The worker has just entered a wait that goes half the way from `queued`
@@ -2598,7 +2646,6 @@ static void check_stream_silence_init_rate(void)
     f.ao.stream_silence = true;
     f.ao.format = AF_FORMAT_S_AC3;
     f.p.samplerate = 48000;
-    f.p.cfg_silence_limit = 60;
     AudioTrack_initKeepAlive(&f.ao);
     assert(f.p.ka_enabled && !f.p.ka_pad_silence);
     assert(f.p.ka_unit_51 == silence_ac3_51 && f.p.ka_unit_20 == silence_ac3_20);
@@ -2828,6 +2875,35 @@ static void check_pcm_delayed_head_reset(void)
     assert(!f.p.head_offset);
     teardown(&f);
     puts("PASS: a delayed post-flush head reset drops the anchor, keeps the writes");
+}
+
+// A HAL that keeps its head across a flush may also revise it down a little.
+// That is no restart: dropping the anchor would put the head far past the
+// writes until the next flush.
+static void check_pcm_head_steps_back(void)
+{
+    struct fixture f;
+    setup(&f, false, 1, true);
+    mp_mutex_lock(&gate);
+    tracks[0].head_resets = false;
+    tracks[0].head = 500000;
+    mp_mutex_unlock(&gate);
+    stop(&f.ao);
+    expect_delay(&f, 0);
+    mp_mutex_lock(&f.p.lock);
+    f.p.written_frames = 14400;
+    mp_mutex_unlock(&f.p.lock);
+    mp_mutex_lock(&gate);
+    tracks[0].head = 504800;
+    mp_mutex_unlock(&gate);
+    expect_delay_played(&f, 14400, 4800);
+    mp_mutex_lock(&gate);
+    tracks[0].head = 504320;
+    mp_mutex_unlock(&gate);
+    expect_delay_played(&f, 14400, 4320);
+    assert(f.p.head_offset == 500000 && !warnings);
+    teardown(&f);
+    puts("PASS: a small step back of the head keeps the epoch's anchor");
 }
 
 // A backward jump at the uint32 boundary is a wrap, not a reset: the anchor
@@ -3072,6 +3148,184 @@ static void check_pcm_pre_flush_timestamp_ignored(void)
     puts("PASS: a timestamp from before flush() is no fetch and holds nothing off");
 }
 
+// The writer starves and the track runs dry under a trusted timestamp, which
+// is fetched every 3 s by then: extrapolated past the frames written, it is
+// dropped for the head and the pipeline, and requalified from the fetches
+// that follow, so the audio after the gap is timed by a fresh one.
+static void check_pcm_timestamp_dropped_when_dry(void)
+{
+    struct fixture f;
+    setup(&f, false, 1, true);
+    const uint8_t data[16] = {1, 2, 3, 4, 5, 6, 7, 8};
+    begin_write(&f, data, sizeof(data));
+    finish_write(&f, 16);
+    mp_mutex_lock(&gate);
+    response = 0; // a write while the test plays the track must credit nothing
+    tracks[0].timestamp_ok = true;
+    tracks[0].latency_ms = 1;
+    mp_mutex_unlock(&gate);
+    for (int n = 0; n < 6; n++) {
+        atomic_fetch_add(&now_ns, MP_TIME_MS_TO_NS(60));
+        mp_mutex_lock(&gate);
+        tracks[0].head = tracks[0].ts_fpos = n + 1;
+        tracks[0].ts_nanos = atomic_load(&now_ns);
+        tracks[0].state = AudioTrack.PLAYSTATE_PLAYING;
+        mp_mutex_unlock(&gate);
+        mp_mutex_lock(&f.p.lock);
+        int64_t sample_time = 0;
+        AudioTrack_getLatency(&f.ao, &sample_time);
+        mp_mutex_unlock(&f.p.lock);
+    }
+    mp_mutex_lock(&f.p.lock);
+    assert(f.p.timestamp_set);
+    f.p.timestamp_stable = 20; // as after a second of playback
+    mp_mutex_unlock(&f.p.lock);
+    expect_delay_played(&f, 8, 6);
+
+    // 100 us on, 4.8 frames: past the 8 written. All of them have played.
+    const uint32_t pipeline = 48; // getLatency()'s 1 ms at 48 kHz
+    atomic_fetch_add(&now_ns, 100000);
+    mp_mutex_lock(&gate);
+    tracks[0].head = 8;
+    mp_mutex_unlock(&gate);
+    expect_delay_played(&f, 8, 8 - pipeline);
+
+    begin_write(&f, data, sizeof(data));
+    finish_write(&f, 16);
+    mp_mutex_lock(&gate);
+    response = 0;
+    mp_mutex_unlock(&gate);
+    for (uint32_t played = 9; played <= 11; played++) {
+        atomic_fetch_add(&now_ns, MP_TIME_MS_TO_NS(60));
+        mp_mutex_lock(&gate);
+        tracks[0].head = tracks[0].ts_fpos = played;
+        tracks[0].ts_nanos = atomic_load(&now_ns);
+        tracks[0].state = AudioTrack.PLAYSTATE_PLAYING;
+        mp_mutex_unlock(&gate);
+        // The write's pass fetched the one to compare with: the timestamp
+        // has the clock again, 60 ms after the audio came back.
+        expect_delay_played(&f, 16, played);
+    }
+    park_worker(&f);
+    teardown(&f);
+    puts("PASS: a timestamp that passes the frames written is dropped and requalified at once");
+}
+
+// A track that has written `frames` with its timestamp trusted, fetched every
+// 3 s by now, and the head and the timestamp at `played`.
+static void setup_trusted_timestamp(struct fixture *f, uint32_t frames, uint32_t played)
+{
+    setup(f, false, 1, true);
+    const uint8_t data[16] = {1, 2, 3, 4, 5, 6, 7, 8};
+    begin_write(f, data, sizeof(data));
+    finish_write(f, 16);
+    mp_mutex_lock(&gate);
+    response = 0; // a write while the test plays the track must credit nothing
+    tracks[0].timestamp_ok = true;
+    mp_mutex_unlock(&gate);
+    mp_mutex_lock(&f->p.lock);
+    f->p.written_frames = frames;
+    for (int n = 2; n >= 0; n--) {
+        atomic_fetch_add(&now_ns, MP_TIME_MS_TO_NS(60));
+        mp_mutex_lock(&gate);
+        tracks[0].head = tracks[0].ts_fpos = played - n;
+        tracks[0].ts_nanos = atomic_load(&now_ns);
+        tracks[0].state = AudioTrack.PLAYSTATE_PLAYING;
+        mp_mutex_unlock(&gate);
+        int64_t sample_time = 0;
+        AudioTrack_getLatency(&f->ao, &sample_time);
+    }
+    assert(f->p.timestamp_set && !f->p.ts_reset_pending);
+    f->p.timestamp_stable = 20;
+    mp_mutex_unlock(&f->p.lock);
+}
+
+// Some HALs (Shield after a flush) serve the last epoch's framePosition under
+// fresh times for a while. A counter that only then starts over lost nothing:
+// the track and what it holds stay.
+static void check_pcm_frozen_timestamp_after_flush(void)
+{
+    struct fixture f;
+    setup(&f, false, 1, true);
+    const uint8_t data[16] = {1, 2, 3, 4, 5, 6, 7, 8};
+    begin_write(&f, data, sizeof(data));
+    finish_write(&f, 8);
+    stop(&f.ao);
+    begin_write(&f, data, sizeof(data));
+    finish_write(&f, 16);
+    mp_mutex_lock(&gate);
+    response = 0; // a write while the test plays the track must credit nothing
+    tracks[0].timestamp_ok = true;
+    mp_mutex_unlock(&gate);
+    mp_mutex_lock(&f.p.lock);
+    f.p.written_frames = 24000;
+    f.p.head_reset_pending = false; // the head restarted at 0 with the flush
+    static const uint32_t head[] = {2400, 4800, 7200, 9600, 12000};
+    static const uint32_t stamp[] = {7000, 7000, 7000, 300, 2700};
+    for (int n = 0; n < 5; n++) {
+        atomic_fetch_add(&now_ns, MP_TIME_S_TO_NS(3)); // past the backoff
+        mp_mutex_lock(&gate);
+        tracks[0].head = head[n];
+        tracks[0].ts_fpos = stamp[n];
+        tracks[0].ts_nanos = atomic_load(&now_ns);
+        tracks[0].state = AudioTrack.PLAYSTATE_PLAYING;
+        mp_mutex_unlock(&gate);
+        int64_t sample_time = 0;
+        AudioTrack_getLatency(&f.ao, &sample_time);
+        assert(!atomic_load(&f.p.recreate_requested));
+    }
+    assert(f.p.timestamp_set); // the counter that runs again is used
+    mp_mutex_unlock(&f.p.lock);
+    park_worker(&f);
+    teardown(&f);
+    puts("PASS: a timestamp frozen by a flush that starts over keeps the track");
+}
+
+// A route change on a direct output has the framework replace the track under
+// AudioTrack: its counters start over and the frames it held are gone, while
+// written_frames goes on counting them. The worker replaces the track, which
+// has played, without a charge.
+static void check_pcm_counter_restarts_with_the_output(void)
+{
+    struct fixture f;
+    setup_trusted_timestamp(&f, 60000, 40000);
+    mp_mutex_lock(&f.p.lock);
+    atomic_store(&f.p.play_requested, false); // the replacement is not started
+    atomic_fetch_add(&now_ns, MP_TIME_S_TO_NS(3));
+    mp_mutex_lock(&gate);
+    tracks[0].head = tracks[0].ts_fpos = 500;
+    tracks[0].ts_nanos = atomic_load(&now_ns);
+    const int target = idle + 1;
+    mp_mutex_unlock(&gate);
+    mp_cond_signal(&f.p.wakeup);
+    mp_mutex_unlock(&f.p.lock);
+    wait_counter(&idle, target);
+    assert(track_count == 2 && tracks[0].released && !failures);
+    assert(!atomic_load(&f.p.recreate_requested));
+    assert(!atomic_load(&f.p.recovery_attempts));
+    expect_delay(&f, 0);
+    teardown(&f);
+    puts("PASS: a timestamp counter that starts over with the output replaces the track");
+}
+
+// A timestamp that puts more in flight than the track can hold is fetched
+// again at once, not 3 s after the last one.
+static void check_pcm_implausible_timestamp_is_fetched_again(void)
+{
+    struct fixture f;
+    setup_trusted_timestamp(&f, 40000 + 48000, 40000);
+    expect_delay_played(&f, 88000, 40000);
+    atomic_fetch_add(&now_ns, MP_TIME_MS_TO_NS(60));
+    mp_mutex_lock(&gate);
+    tracks[0].head = tracks[0].ts_fpos = 80000; // what was lost in between
+    tracks[0].ts_nanos = atomic_load(&now_ns);
+    mp_mutex_unlock(&gate);
+    expect_delay_played(&f, 88000, 80000);
+    park_worker(&f);
+    teardown(&f);
+    puts("PASS: a timestamp with more in flight than the track holds is fetched again at once");
+}
+
 // Passthrough through the smoother: a delayed head reset must reset the
 // (head - clock) ring too, or the estimate crawls toward truth at the 10%
 // drift limit instead of snapping to the new epoch.
@@ -3269,7 +3523,7 @@ static void pass_played(struct fixture *f, int ms, uint32_t head)
 // The passthrough clock takes one head sample every 30 ms and runs on the
 // system clock in between, so the worker's passes inside a sample do not ask
 // the track for its head again: on a direct track each query is a call into
-// the audio server. The clock reads the same with the reuse on and off.
+// the audio server.
 static void check_passthrough_head_is_read_once_per_sample(bool raw)
 {
     struct fixture f;
@@ -3277,19 +3531,14 @@ static void check_passthrough_head_is_read_once_per_sample(bool raw)
     run_passthrough_clock(&f); // its last poll took a sample
     uint32_t played = 1920 * 3;
 
-    for (int reuse = 1; reuse >= 0; reuse--) {
-        mp_mutex_lock(&f.p.lock);
-        f.p.cfg_head_reuse = reuse;
-        mp_mutex_unlock(&f.p.lock);
-        const int before = head_query_count();
-        // Five passes inside the sample, the device playing on meanwhile.
-        for (int n = 0; n < 5; n++)
-            pass_played(&f, 5, played += 240);
-        assert(head_query_count() - before == (reuse ? 0 : 5));
-        // The sixth comes a sample after the last one taken.
+    const int before = head_query_count();
+    // Five passes inside the sample, the device playing on meanwhile.
+    for (int n = 0; n < 5; n++)
         pass_played(&f, 5, played += 240);
-        assert(head_query_count() - before == (reuse ? 1 : 6));
-    }
+    assert(head_query_count() == before);
+    // The sixth comes a sample after the last one taken.
+    pass_played(&f, 5, played += 240);
+    assert(head_query_count() - before == 1);
     teardown(&f);
 }
 
@@ -3338,16 +3587,12 @@ static void check_pcm_head_is_read_on_every_pass(void)
 }
 
 // The step diagnostic with a worker that passes twice per sample. A head
-// that stops moves the estimate at the limiter's pace whether the passes in
-// between read it or not, so the line fires on the same pass either way;
-// what it says of the head comes from the reads alone.
-static void check_playhead_step_between_samples(bool reuse)
+// that stops moves the estimate at the limiter's pace on the passes in
+// between as well; what the line says of the head comes from the reads alone.
+static void check_playhead_step_between_samples(void)
 {
     struct fixture f;
     setup(&f, false, AudioFormat.ENCODING_IEC61937, true);
-    mp_mutex_lock(&f.p.lock);
-    f.p.cfg_head_reuse = reuse;
-    mp_mutex_unlock(&f.p.lock);
     run_passthrough_clock(&f);
     mp_mutex_lock(&f.p.lock);
     f.p.written_frames = 50000; // the clock runs on past the stalled head
@@ -3373,12 +3618,8 @@ static void check_playhead_step_between_samples(bool reuse)
                   &fpos, &nano, &ts_age, &ts_adv) == 15);
     assert(est_ms == -21 && limited == 14 && resets == 0 && raw == 5760);
     assert(over_ms == 2 * 40 + 15 * 15 && polls == 2 + 15);
-    if (reuse) {
-        // Seven samples saw the head stand still, the last of them 15 ms ago.
-        assert(reads == 2 + 7 && head_ms == -210);
-    } else {
-        assert(reads == 2 + 15 && head_ms == -225);
-    }
+    // Seven samples saw the head stand still, the last of them 15 ms ago.
+    assert(reads == 2 + 7 && head_ms == -210);
     teardown(&f);
 }
 
@@ -3416,11 +3657,6 @@ static void check_monitor_takes_the_workers_head(void)
     assert(monitor_poll_head_queries(&f, false) == 1);
     assert(monitor_poll_head_queries(&f, true) == 0);
     assert(monitor_poll_head_queries(&f, false) == 1);
-
-    mp_mutex_lock(&f.p.monitor_lock);
-    f.p.cfg_head_reuse = false;
-    mp_mutex_unlock(&f.p.monitor_lock);
-    assert(monitor_poll_head_queries(&f, true) == 1);
 
     atomic_store(&f.p.play_requested, false);
     teardown(&f);
@@ -3744,15 +3980,14 @@ static void check_pause_outlasts_the_stall_timeout(void)
 // One AO open and close on a thread at niceness `before`: whether the open
 // raised the caller to the audio priority, and that the close then put the
 // thread the open ran on - not its own caller - back to `before`.
-static void open_and_close_at(int format, bool raw, bool option, int before,
-                              bool refused, bool raised)
+static void open_and_close_at(int format, bool raw, int before, bool refused,
+                              bool raised)
 {
     static struct priv p;
     memset(&p, 0, sizeof(p));
     struct ao ao = {.priv = &p};
     p.format = format;
     p.raw_passthrough = raw;
-    p.cfg_audio_priority = option;
     nice_now = before;
     nice_who = -1;
     nice_sets = 0;
@@ -3773,19 +4008,17 @@ static void open_and_close_at(int format, bool raw, bool option, int before,
 
 // The thread that opens a passthrough track runs at the audio priority for
 // as long as the track is open, raw or on the IEC 61937 carrier. A PCM
-// track's opener keeps its own niceness, as does one the option turns off,
-// one the system refuses and one that already runs at or above the audio
-// priority.
+// track's opener keeps its own niceness, as does one the system refuses and
+// one that already runs at or above the audio priority.
 static void check_passthrough_opens_at_audio_priority(void)
 {
-    open_and_close_at(7, true, true, -10, false, true);
-    open_and_close_at(AudioFormat.ENCODING_IEC61937, false, true, 0, false, true);
-    open_and_close_at(1, false, true, -10, false, false);
-    open_and_close_at(AudioFormat.ENCODING_PCM_FLOAT, false, true, -10, false, false);
-    open_and_close_at(7, true, false, -10, false, false);
-    open_and_close_at(7, true, true, -10, true, false);
-    open_and_close_at(7, true, true, THREAD_PRIORITY_AUDIO, false, false);
-    open_and_close_at(7, true, true, -19, false, false);
+    open_and_close_at(7, true, -10, false, true);
+    open_and_close_at(AudioFormat.ENCODING_IEC61937, false, 0, false, true);
+    open_and_close_at(1, false, -10, false, false);
+    open_and_close_at(AudioFormat.ENCODING_PCM_FLOAT, false, -10, false, false);
+    open_and_close_at(7, true, -10, true, false);
+    open_and_close_at(7, true, THREAD_PRIORITY_AUDIO, false, false);
+    open_and_close_at(7, true, -19, false, false);
     puts("PASS: a passthrough track's opening thread runs at the audio priority "
          "until the track closes, and is put back by its thread id");
 }
@@ -3806,7 +4039,17 @@ int main(void)
     check_pcm_and_iec(AudioFormat.ENCODING_PCM_FLOAT, false, 2, 8);
     check_pcm_and_iec(AudioFormat.ENCODING_IEC61937, true, 3, 6);
     puts("PASS: PCM direct/byte/float and IEC partial counts survive reset without stale credit");
-    check_dead_object();
+    static const int dead[] = {-6, -32}; // ERROR_DEAD_OBJECT, native DEAD_OBJECT
+    for (int n = 0; n < MP_ARRAY_SIZE(dead); n++) {
+        check_dead_object(dead[n]);
+        check_dead_object_after_playing(dead[n]);
+    }
+    puts("PASS: a stale error is ignored, a track that dies after playing is "
+         "replaced without a charge, and one that dies before retains the budget");
+    static const int other[] = {-1, -2, -3, -38};
+    for (int n = 0; n < MP_ARRAY_SIZE(other); n++)
+        check_write_error(other[n]);
+    puts("PASS: any other write error replaces the track once, then gives up");
     check_recreate_retries_while_device_away();
     check_recreate_gives_up_after_grace();
     check_recreate_retry_restarts_stall_clock();
@@ -3825,7 +4068,10 @@ int main(void)
     check_stream_silence_stand_down_meets_audio(1);
     check_stream_silence_stand_down_meets_audio(2);
     check_stream_silence_resume_answer_waits_for_the_pause();
-    check_stream_silence_pcm_padding();
+    check_stream_silence_pcm_padding(AudioManager.ERROR_DEAD_OBJECT);
+    check_stream_silence_pcm_padding(-1);
+    puts("PASS: a padded PCM track is written whole, stands down when the device "
+         "stops taking the padding or the track dies, and restarts with audio");
     check_stream_silence_queue_cap();
     check_stream_silence_queue_cap_carrier();
     check_stream_silence_polls();
@@ -3836,20 +4082,24 @@ int main(void)
     check_underrun_reporting();
     check_pcm_stale_head_after_flush();
     check_pcm_delayed_head_reset();
+    check_pcm_head_steps_back();
     check_pcm_head_wrap();
     check_pcm_late_write_after_flush();
     check_pcm_stale_timestamp_after_flush();
     check_pcm_healthy_counters_after_flush();
     check_pcm_timestamp_trailing_head_after_flush();
     check_pcm_pre_flush_timestamp_ignored();
+    check_pcm_timestamp_dropped_when_dry();
+    check_pcm_counter_restarts_with_the_output();
+    check_pcm_frozen_timestamp_after_flush();
+    check_pcm_implausible_timestamp_is_fetched_again();
     check_iec_delayed_reset_smoothing();
     check_iec_playhead_step_line();
     check_passthrough_head_is_read_once_per_sample(false);
     check_passthrough_head_is_read_once_per_sample(true);
     check_passthrough_head_is_read_until_sampled();
     check_pcm_head_is_read_on_every_pass();
-    check_playhead_step_between_samples(true);
-    check_playhead_step_between_samples(false);
+    check_playhead_step_between_samples();
     puts("PASS: a head that stops between two reads logs its step on the same "
          "pass, counting the reads");
     check_monitor_takes_the_workers_head();

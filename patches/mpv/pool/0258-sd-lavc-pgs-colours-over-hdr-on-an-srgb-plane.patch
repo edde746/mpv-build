@@ -1,0 +1,219 @@
+From: edde746 <86283021+edde746@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 18:00:00 +0100
+Subject: [PATCH] sd_lavc: show PGS over HDR in its colours on an sRGB plane
+
+The graphics of a UHD Blu-ray are in the colour of its video: BT.2020 with
+PQ. vo_gpu_next converts them from there (video_color_space), but a VO that
+puts the OSD on a plane of its own, shown as sRGB, passed the PQ code values
+on: white came out as a mid grey, colours pale.
+
+Such a VO sets mp_osd_res.srgb_plane, and the palette is converted for it:
+SDR white (203 nits) becomes white, and a brighter colour is scaled by its
+largest channel, which keeps its hue. HLG video is read as HLG. The
+conversion follows the VO and the video parameters, which may be known only
+after the first subtitle was decoded.
+
+The decoder is told the matrix too, BT.2020 when the video has it (FFmpeg
+patch 0048). BT.601 and BT.709 stay its own choice by the size of the
+graphics: an SD encode of a Blu-ray keeps the subtitles of the disc.
+
+SDR graphics in an HDR file are not marked as such and are converted as well:
+white stays white and black black, greys and dark colours get brighter.
+DVB and DVD subtitles, SDR video and vo_gpu_next are as before.
+
+Kodi does the same since its pull requests 29054 and 29056.
+test_pgs_palette.sh covers it. Not upstream.
+
+diff --git a/sub/osd.h b/sub/osd.h
+index 4d63024..9b7f90e 100644
+--- a/sub/osd.h
++++ b/sub/osd.h
+@@ -125,6 +125,9 @@ struct mp_osd_res {
+     int w, h; // screen dimensions, including black borders
+     int mt, mb, ml, mr; // borders (top, bottom, left, right)
+     double display_par;
++    // The VO shows the OSD as sRGB whatever the color of the video under it: a
++    // plane of its own, which no renderer converts from video_color_space.
++    bool srgb_plane;
+ };
+ 
+ bool osd_res_equals(struct mp_osd_res a, struct mp_osd_res b);
+diff --git a/sub/sd_lavc.c b/sub/sd_lavc.c
+index ce9416e..d61f9a5 100644
+--- a/sub/sd_lavc.c
++++ b/sub/sd_lavc.c
+@@ -48,6 +48,7 @@ struct sub {
+     double pts;
+     double endpts;
+     int64_t id;
++    enum pl_color_transfer converted_from; // priv->convert_from as rendered
+ };
+ 
+ struct seekpoint {
+@@ -67,6 +68,9 @@ struct sd_lavc_priv {
+     int64_t displayed_id;
+     int64_t new_id;
+     struct mp_image_params video_params;
++    // If not 0, palettes are converted from BT.2020 with this HDR transfer to
++    // sRGB (see convert_pal_to_srgb()).
++    enum pl_color_transfer convert_from;
+     double current_pts;
+     struct seekpoint *seekpoints;
+     int num_seekpoints;
+@@ -179,6 +183,45 @@ static void alloc_sub(struct sd_lavc_priv *priv)
+     priv->subs[0].id = priv->new_id++;
+ }
+ 
++// Convert a palette from the HDR color of the video (BT.2020 with the given
++// transfer) to the sRGB of a plane that is shown as such. SDR white, 203 nits,
++// becomes white. A brighter color is scaled down until its largest channel is
++// white, which keeps its hue; no metadata says how bright the graphics get.
++static void convert_pal_to_srgb(uint32_t *colors, size_t count,
++                                enum pl_color_transfer transfer)
++{
++    const struct pl_color_space csp = {PL_COLOR_PRIM_BT_2020, transfer};
++    const pl_matrix3x3 mat = pl_get_color_mapping_matrix(
++        pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020),
++        pl_raw_primaries_get(PL_COLOR_PRIM_BT_709),
++        PL_INTENT_RELATIVE_COLORIMETRIC);
++
++    // Scale to 1.0 = SDR white: libplacebo's linear HLG has the peak there.
++    const float nits = transfer == PL_COLOR_TRC_HLG ? PL_COLOR_HLG_PEAK : 10000;
++    float max[3] = {1, 1, 1};
++    pl_color_linearize(&csp, max);
++    const float scale = nits / PL_COLOR_SDR_WHITE / max[0];
++
++    for (int n = 0; n < count; n++) {
++        uint32_t c = colors[n];
++        if (!(c >> 24))
++            continue;
++        float rgb[3];
++        for (int i = 0; i < 3; i++)
++            rgb[i] = ((c >> (16 - 8 * i)) & 0xFF) / 255.0f;
++        pl_color_linearize(&csp, rgb);
++        pl_matrix3x3_apply(&mat, rgb);
++        float peak = MPMAX(MPMAX(rgb[0], rgb[1]), MPMAX(rgb[2], 1 / scale));
++        c &= 0xFF000000;
++        for (int i = 0; i < 3; i++) {
++            float v = MPMAX(rgb[i], 0.0f) / peak;
++            v = v <= 0.0031308f ? v * 12.92f : 1.055f * powf(v, 1 / 2.4f) - 0.055f;
++            c |= (uint32_t)(v * 255.0f + 0.5f) << (16 - 8 * i);
++        }
++        colors[n] = c;
++    }
++}
++
+ static void convert_pal(uint32_t *colors, size_t count, bool gray)
+ {
+     for (int n = 0; n < count; n++) {
+@@ -204,6 +247,8 @@ static void read_sub_bitmaps(struct sd *sd, struct sub *sub)
+     struct sd_lavc_priv *priv = sd->priv;
+     AVSubtitle *avsub = &sub->avsub;
+ 
++    sub->converted_from = priv->convert_from;
++
+     MP_TARRAY_GROW(priv, sub->inbitmaps, avsub->num_rects);
+ 
+     packer_set_size(priv->packer, avsub->num_rects);
+@@ -298,6 +343,8 @@ static void read_sub_bitmaps(struct sd *sd, struct sub *sub)
+         mp_assert(r->nb_colors <= 256);
+         uint32_t pal[256] = {0};
+         memcpy(pal, data[1], r->nb_colors * 4);
++        if (priv->convert_from)
++            convert_pal_to_srgb(pal, r->nb_colors, priv->convert_from);
+         convert_pal(pal, 256, opts->sub_gray);
+ 
+         // DVD navigation highlight
+@@ -350,21 +397,36 @@ static void read_sub_bitmaps(struct sd *sd, struct sub *sub)
+     }
+ }
+ 
++static void rerender_sub(struct sd *sd, struct sub *sub)
++{
++    struct sd_lavc_priv *priv = sd->priv;
++    sub->count = 0;
++    sub->src_w = 0;
++    sub->src_h = 0;
++    sub->id = priv->new_id++;
++    read_sub_bitmaps(sd, sub);
++}
++
+ static void rerender_queued_subs(struct sd *sd)
+ {
+     struct sd_lavc_priv *priv = sd->priv;
+     for (int n = 0; n < MAX_QUEUE; n++) {
+-        struct sub *sub = &priv->subs[n];
+-        if (!sub->valid)
+-            continue;
+-        sub->count = 0;
+-        sub->src_w = 0;
+-        sub->src_h = 0;
+-        sub->id = priv->new_id++;
+-        read_sub_bitmaps(sd, sub);
++        if (priv->subs[n].valid)
++            rerender_sub(sd, &priv->subs[n]);
+     }
+ }
+ 
++// A PGS palette is in the YCbCr matrix of the video it was made for, and does
++// not say which. The decoder tells BT.601 from BT.709 by the size of the
++// graphics (a video that was scaled to SD keeps its HD subtitles). That they are
++// BT.2020, only the video tells.
++static enum AVColorSpace get_pgs_matrix(const struct mp_image_params *video)
++{
++    bool bt2020 = video->repr.sys == PL_COLOR_SYSTEM_BT_2020_NC ||
++                  pl_color_transfer_is_hdr(video->color.transfer);
++    return bt2020 ? AVCOL_SPC_BT2020_NCL : AVCOL_SPC_UNSPECIFIED;
++}
++
+ static void decode(struct sd *sd, struct demux_packet *packet)
+ {
+     struct mp_subtitle_opts *opts = sd->opts;
+@@ -391,6 +453,9 @@ static void decode(struct sd *sd, struct demux_packet *packet)
+         }
+     }
+ 
++    if (ctx->codec_id == AV_CODEC_ID_HDMV_PGS_SUBTITLE)
++        ctx->colorspace = get_pgs_matrix(&priv->video_params);
++
+     int got_sub;
+     int res = avcodec_decode_subtitle2(ctx, &sub, &got_sub, priv->avpkt);
+     if (res < 0 || !got_sub)
+@@ -480,6 +545,17 @@ static struct sub *get_current(struct sd_lavc_priv *priv, double pts)
+     return current;
+ }
+ 
++// The transfer to convert palettes from, or 0. PGS has the color of its video;
++// a VO that converts it from there itself gets it as it is.
++static enum pl_color_transfer get_conversion(struct sd_lavc_priv *priv,
++                                             struct mp_osd_res d)
++{
++    enum pl_color_transfer transfer = priv->video_params.color.transfer;
++    bool convert = d.srgb_plane && pl_color_transfer_is_hdr(transfer) &&
++                   priv->avctx->codec_id == AV_CODEC_ID_HDMV_PGS_SUBTITLE;
++    return convert ? transfer : PL_COLOR_TRC_UNKNOWN;
++}
++
+ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res d,
+                                        int format, double pts)
+ {
+@@ -494,6 +570,10 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res d,
+     if (!current)
+         return NULL;
+ 
++    priv->convert_from = get_conversion(priv, d);
++    if (current->converted_from != priv->convert_from)
++        rerender_sub(sd, current);
++
+     MP_TARRAY_GROW(priv, priv->outbitmaps, current->count);
+     for (int n = 0; n < current->count; n++)
+         priv->outbitmaps[n] = current->inbitmaps[n];
+@@ -508,7 +588,7 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res d,
+     res->packed_w = current->bound_w;
+     res->packed_h = current->bound_h;
+     res->format = SUBBITMAP_BGRA;
+-    res->video_color_space = true;
++    res->video_color_space = !current->converted_from;
+ 
+     double video_par = 0;
+     if (priv->avctx->codec_id == AV_CODEC_ID_DVD_SUBTITLE &&

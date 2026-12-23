@@ -30,9 +30,26 @@ fi
 E="$root/scripts/extract.py"
 common="$source_dir/libavcodec/mediacodecdec_common.c"
 inc="$workdir/mediacodec_flush.inc"
+# What the recent access units are remembered by: the types the harness's
+# decoder context holds them in.
+python3 "$E" define "$source_dir/libavcodec/mediacodecdec_common.h" "$workdir/mediacodec_input_types.inc" \
+    --name FF_MEDIACODEC_INPUT_TIMES
+python3 "$E" type "$source_dir/libavcodec/mediacodecdec_common.h" "$workdir/mediacodec_input_types.inc" --append \
+    --name MediaCodecTimestamps
+python3 "$E" range "$source_dir/libavcodec/mediacodecdec_common.h" "$workdir/mediacodec_input_types.inc" \
+    --append --last-inclusive --first "typedef struct MediaCodecInputTime {" --last "} MediaCodecInputTime;"
 python3 "$E" define "$common" "$inc" \
-    --name MEDIACODEC_GENERATION_SHIFT --name INPUT_DEQUEUE_TIMEOUT_US
+    --name MEDIACODEC_GENERATION_SHIFT --name MEDIACODEC_GENERATIONS --name INPUT_DEQUEUE_TIMEOUT_US \
+    --name MEDIACODEC_INPUT_TIME_MAX_GAP_US --name MEDIACODEC_EOS_TIMEOUT_US
+python3 "$E" define "$source_dir/libavcodec/mediacodecdec_common.h" "$inc" --append \
+    --name MEDIACODEC_ASYNC_FORMAT_CHANGED
+python3 "$E" symbol "$common" "$inc" --append --fn mediacodec_dec_pts_residue --return int64_t
 python3 "$E" symbol "$common" "$inc" --append --fn mediacodec_dec_tag_pts --return int64_t
+python3 "$E" symbol "$common" "$inc" --append --fn mediacodec_dec_input_record --return void
+python3 "$E" symbol "$common" "$inc" --append --fn mediacodec_dec_input_find --return 'MediaCodecInputTime *'
+python3 "$E" symbol "$common" "$inc" --append --fn mediacodec_dec_all_output --return bool
+python3 "$E" symbol "$common" "$inc" --append --fn mediacodec_dec_await_eos --return void
+python3 "$E" symbol "$common" "$inc" --append --fn mediacodec_dec_input_pts --return int64_t
 python3 "$E" symbol "$common" "$inc" --append --fn ff_mediacodec_dec_dequeue_input --return ssize_t
 python3 "$E" symbol "$common" "$inc" --append --fn mediacodec_dec_flush_codec --return int
 python3 "$E" symbol "$common" "$inc" --append --fn ff_mediacodec_dec_flush --return int

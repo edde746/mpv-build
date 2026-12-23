@@ -1,9 +1,47 @@
+Subject: [PATCH] avcodec/mediacodec: repoint running decoders at another Surface
+
+Android can replace a view's Surface while playback goes on, and a decoder
+configured with the old one had to be recreated.
+av_mediacodec_hwdevice_set_surface() hands every decoder opened from a
+hardware device the new Surface through MediaCodec.setOutputSurface (API 23),
+and later decoders on that device start with it.
+
+On some devices that call leaves the video black, crashes or leaks video
+memory. Media3 keeps the list (MediaCodecVideoRenderer's
+evaluateDeviceNeedsSetOutputSurfaceWorkaround) and recreates the decoder there.
+The table is that list at androidx/media 149bb40d2b92 (15 Dec 2026), whole:
+none of its API bounds lies below 25, the oldest API these builds run on. A
+decoder on such a device is left alone and the call answers ENOSYS.
+
+One device of our own follows it, in an array apart: SEI Robotics' SEI804
+(Build.DEVICE YYJ, sold as Homatics Box R 4K Plus and RockTek G2), on Android
+14. Hiding and showing the view of a paused video froze its decoder for good,
+H.264 and HEVC alike, within the first seven swaps in every run; with the
+decoder recreated 100 of 100 swaps passed, for some 0.3 to 0.4 s each. The
+entry names the device, not its chip (Amlogic sc2): no other box with that
+was tried.
+
+Java wrapper only, the one the engine selects (ndk_codec=0). On the NDK
+wrapper it answers ENOSYS too. On ENOSYS vo_mediacodec has the decoder rebuilt.
+Private to this repository's players.
+
+scripts/test_mediacodec_surface.c covers it. To update Media3's part of the
+table, compare it with the method named above; swap_broken_devices_own is ours.
+
 diff --git a/libavcodec/mediacodec.c b/libavcodec/mediacodec.c
-index 7c55d1e..e5873dd 100644
+index b9a1acb..26ae9c8 100644
 --- a/libavcodec/mediacodec.c
 +++ b/libavcodec/mediacodec.c
-@@ -34,11 +34,43 @@
+@@ -29,16 +29,52 @@
+ #if CONFIG_MEDIACODEC
+ 
+ #include <jni.h>
++#include <limits.h>
++#include <stdbool.h>
+ #include <string.h>
+ 
  #include "libavcodec/avcodec.h"
++#include "libavutil/macros.h"
  #include "libavutil/mem.h"
  
 +#include "libavutil/hwcontext.h"
@@ -11,6 +49,7 @@ index 7c55d1e..e5873dd 100644
  #include "libavutil/thread.h"
  
  #include "ffjni.h"
++#include "mediacodec_wrapper.h"
  #include "mediacodecdec_common.h"
  
 +// Every open MediaCodec decoder, so a hardware device's surface can be
@@ -46,10 +85,98 @@ index 7c55d1e..e5873dd 100644
  AVMediaCodecContext *av_mediacodec_alloc_context(void)
  {
      return av_mallocz(sizeof(AVMediaCodecContext));
-@@ -166,6 +198,31 @@ int av_mediacodec_set_wakeup_callback(AVCodecContext *avctx,
+@@ -166,6 +202,120 @@ int av_mediacodec_set_wakeup_callback(AVCodecContext *avctx,
      return 0;
  }
  
++// Devices on which MediaCodec.setOutputSurface() leaves the video black, crashes
++// or leaks, by Build.DEVICE or Build.MODEL, up to the API level given.
++// Media3's list, taken whole: evaluateDeviceNeedsSetOutputSurfaceWorkaround in
++// MediaCodecVideoRenderer.java, androidx/media 149bb40d2b92 (15 Dec 2026).
++static const char *const swap_broken_devices_28[] = {
++    "aquaman", "dangal", "dangalUHD", "dangalFHD", "magnolia", "machuca", "once", "oneday",
++};
++static const char *const swap_broken_devices_27[] = {
++    "HWEML",
++};
++static const char *const swap_broken_devices_26[] = {
++    "1601", "1713", "1714", "601LV", "602LV", "A10-70F", "A10-70L", "A1601", "A2016a40",
++    "A7000-a", "A7000plus", "A7010a48", "A7020a48", "AquaPowerM", "ASUS_X00AD_2",
++    "Aura_Note_2", "b5", "BLACK-1X", "BRAVIA_ATV2", "BRAVIA_ATV3_4K", "C1", "ComioS1",
++    "CP8676_I02", "CPH1609", "CPH1715", "CPY83_I00", "cv1", "cv3", "deb", "DM-01K", "E5643",
++    "ELUGA_A3_Pro", "ELUGA_Note", "ELUGA_Prim", "ELUGA_Ray_X", "EverStar_S", "F01H", "F01J",
++    "F02H", "F03H", "F04H", "F04J", "F3111", "F3113", "F3116", "F3211", "F3213", "F3215",
++    "F3311", "flo", "fugu", "GiONEE_CBL7513", "GiONEE_GBL7319", "GIONEE_GBL7360",
++    "GIONEE_SWW1609", "GIONEE_SWW1627", "GIONEE_SWW1631", "GIONEE_WBL5708", "GIONEE_WBL7365",
++    "GIONEE_WBL7519", "griffin", "htc_e56ml_dtul", "hwALE-H", "HWBLN-H", "HWCAM-H", "HWVNS-H",
++    "HWWAS-H", "i9031", "iball8735_9806", "Infinix-X572", "iris60", "itel_S41", "j2xlteins",
++    "JGZ", "K50a40", "kate", "l5460", "le_x6", "LS-5017", "M04", "M5c", "manning", "marino_f",
++    "MEIZU_M5", "mh", "mido", "MX6", "namath", "nicklaus_f", "NX541J", "NX573J", "OnePlus5T",
++    "p212", "P681", "P85", "pacificrim", "panell_d", "panell_dl", "panell_ds", "panell_dt",
++    "PB2-670M", "PGN528", "PGN610", "PGN611", "Phantom6", "Pixi4-7_3G", "Pixi5-10_4G", "PLE",
++    "PRO7S", "Q350", "Q4260", "Q427", "Q4310", "Q5", "QM16XE_U", "QX1", "RAIJIN", "santoni",
++    "Slate_Pro", "SVP-DTV15", "s905x018", "taido_row", "TB3-730F", "TB3-730X", "TB3-850F",
++    "TB3-850M", "tcl_eu", "V1", "V23GB", "V5", "vernee_M5", "watson", "whyred", "woods_f",
++    "woods_fn", "X3_HK", "XE2X", "XT1663", "Z12_PRO", "Z80",
++};
++static const char *const swap_broken_models_26[] = {
++    "JSN-L21",
++};
++static const char *const swap_broken_models[] = {
++    "AFTA", "AFTN", "AFTR", "AFTEU011", "AFTEU014", "AFTEUFF014", "AFTJMST12", "AFTKM",
++    "AFTKMST12", "AFTSO001",
++};
++
++// Not in Media3's list, seen by us. SEI Robotics' SEI804 (YYJ: Homatics Box R 4K
++// Plus, RockTek G2; Amlogic sc2), Android 14: after a swap while paused the
++// decoder puts out no more frames, for good, not even once playback goes on.
++// Recreating it instead held for 100 swaps out of 100.
++static const char *const swap_broken_devices_own[] = {
++    "YYJ",
++};
++
++static const struct {
++    const char *const *names;
++    int nb_names;
++    bool model;   // Build.MODEL rather than Build.DEVICE
++    int max_sdk;
++} swap_broken[] = {
++    { swap_broken_devices_28, FF_ARRAY_ELEMS(swap_broken_devices_28), false, 28 },
++    { swap_broken_devices_27, FF_ARRAY_ELEMS(swap_broken_devices_27), false, 27 },
++    { swap_broken_devices_26, FF_ARRAY_ELEMS(swap_broken_devices_26), false, 26 },
++    { swap_broken_models_26,  FF_ARRAY_ELEMS(swap_broken_models_26),  true,  26 },
++    { swap_broken_models,     FF_ARRAY_ELEMS(swap_broken_models),     true,  INT_MAX },
++
++    { swap_broken_devices_own, FF_ARRAY_ELEMS(swap_broken_devices_own), false, INT_MAX },
++};
++
++static bool surface_swap_broken(const char *device, const char *model, int sdk)
++{
++    for (int i = 0; i < FF_ARRAY_ELEMS(swap_broken); i++) {
++        const char *name = swap_broken[i].model ? model : device;
++        if (!name || sdk > swap_broken[i].max_sdk)
++            continue;
++        for (int j = 0; j < swap_broken[i].nb_names; j++)
++            if (!strcmp(name, swap_broken[i].names[j]))
++                return true;
++    }
++    return false;
++}
++
++static bool device_surface_swap_broken(MediaCodecDecContext *s)
++{
++    char *device = ff_Build_get_string("DEVICE", s->codec);
++    char *model  = ff_Build_get_string("MODEL", s->codec);
++    bool broken  = surface_swap_broken(device, model, ff_Build_SDK_INT(NULL));
++
++    if (broken)
++        av_log(s->codec, AV_LOG_INFO, "%s (%s) cannot change a decoder's output "
++               "surface; it has to be recreated\n", model, device);
++    av_free(device);
++    av_free(model);
++    return broken;
++}
++
 +int av_mediacodec_hwdevice_set_surface(AVBufferRef *device_ref, void *surface)
 +{
 +    AVHWDeviceContext *device = device_ref ? (AVHWDeviceContext *)device_ref->data : NULL;
@@ -65,7 +192,8 @@ index 7c55d1e..e5873dd 100644
 +        MediaCodecDecContext *s = registry[i];
 +        if (!s->device_ref || s->device_ref->data != device_ref->data)
 +            continue;
-+        ret = ff_mediacodec_dec_set_surface(s, surface, NULL);
++        ret = device_surface_swap_broken(s) ? AVERROR(ENOSYS)
++                                            : ff_mediacodec_dec_set_surface(s, surface);
 +        if (ret < 0)
 +            break;
 +    }
@@ -78,7 +206,7 @@ index 7c55d1e..e5873dd 100644
  #else
  
  #include <stdlib.h>
-@@ -216,4 +273,9 @@ int av_mediacodec_set_wakeup_callback(AVCodecContext *avctx,
+@@ -216,4 +366,9 @@ int av_mediacodec_set_wakeup_callback(AVCodecContext *avctx,
      return AVERROR(ENOSYS);
  }
  
@@ -89,10 +217,10 @@ index 7c55d1e..e5873dd 100644
 +
  #endif
 diff --git a/libavcodec/mediacodec.h b/libavcodec/mediacodec.h
-index a4abbb1..14e3e6f 100644
+index a2afbf8..3c63c44 100644
 --- a/libavcodec/mediacodec.h
 +++ b/libavcodec/mediacodec.h
-@@ -157,4 +157,17 @@ const char *av_mediacodec_rendered_source(const AVMediaCodecBuffer *buffer);
+@@ -158,4 +158,18 @@ const char *av_mediacodec_rendered_source(const AVMediaCodecBuffer *buffer);
  int av_mediacodec_set_wakeup_callback(AVCodecContext *avctx,
                                        void (*wakeup)(void *opaque), void *opaque);
  
@@ -103,15 +231,16 @@ index a4abbb1..14e3e6f 100644
 + * Buffers already dequeued from the codec render to the new surface when
 + * released.
 + *
-+ * @return 0 on success, AVERROR(ENOSYS) when the platform cannot repoint a
-+ * running decoder (Java API < 23, NDK API < 26), another negative value when
-+ * a codec refused the surface — the device context is then left unchanged.
++ * @return 0 on success, AVERROR(ENOSYS) when a running decoder cannot be
++ * repointed (below API 23, the NDK wrapper, or a device whose platform gets it
++ * wrong), another negative value when a codec refused the surface — the device
++ * context is then left unchanged.
 + */
 +int av_mediacodec_hwdevice_set_surface(AVBufferRef *device_ref, void *surface);
 +
  #endif /* AVCODEC_MEDIACODEC_H */
 diff --git a/libavcodec/mediacodec_wrapper.c b/libavcodec/mediacodec_wrapper.c
-index 479eecf..fa54396 100644
+index a4e6d8a..fa1697b 100644
 --- a/libavcodec/mediacodec_wrapper.c
 +++ b/libavcodec/mediacodec_wrapper.c
 @@ -194,6 +194,7 @@ struct JNIAMediaCodecFields {
@@ -130,7 +259,7 @@ index 479eecf..fa54396 100644
  
      { "android/media/MediaCodec$BufferInfo", NULL, NULL, FF_JNI_CLASS, OFFSET(mediainfo_class), 1 },
  
-@@ -1792,6 +1794,25 @@ static int mediacodec_jni_signalEndOfInputStream(FFAMediaCodec *ctx)
+@@ -1805,6 +1807,25 @@ static int mediacodec_jni_signalEndOfInputStream(FFAMediaCodec *ctx)
      return 0;
  }
  
@@ -156,7 +285,7 @@ index 479eecf..fa54396 100644
  static int mediacodec_jni_setAsyncNotifyCallback(FFAMediaCodec *codec,
                                                   const FFAMediaCodecOnAsyncNotifyCallback *callback,
                                                   void *userdata)
-@@ -1860,6 +1881,7 @@ static const FFAMediaCodec media_codec_jni = {
+@@ -1873,6 +1894,7 @@ static const FFAMediaCodec media_codec_jni = {
      .cleanOutputBuffers = mediacodec_jni_cleanOutputBuffers,
      .signalEndOfInputStream = mediacodec_jni_signalEndOfInputStream,
      .setAsyncNotifyCallback = mediacodec_jni_setAsyncNotifyCallback,
@@ -164,98 +293,59 @@ index 479eecf..fa54396 100644
  };
  
  typedef struct FFAMediaFormatNdk {
-@@ -1893,6 +1915,7 @@ typedef struct FFAMediaCodecNdk {
- 
-     // Available since API level 26.
-     media_status_t (*setInputSurface)(AMediaCodec*, ANativeWindow *);
-+    media_status_t (*setOutputSurface)(AMediaCodec*, ANativeWindow *);
-     media_status_t (*signalEndOfInputStream)(AMediaCodec *);
-     media_status_t (*setAsyncNotifyCallback)(AMediaCodec *,
-             struct AMediaCodecOnAsyncNotifyCallback callback, void *userdata);
-@@ -2138,6 +2161,7 @@ static inline FFAMediaCodec *ndk_codec_create(int method, const char *arg) {
-     GET_SYMBOL(releaseName)
- 
-     GET_SYMBOL(setInputSurface)
-+    GET_SYMBOL(setOutputSurface)
-     GET_SYMBOL(signalEndOfInputStream)
-     GET_SYMBOL(setAsyncNotifyCallback)
-     GET_SYMBOL(setOnFrameRenderedCallback)
-@@ -2548,6 +2572,46 @@ static int mediacodec_ndk_setOnFrameRenderedCallback(FFAMediaCodec *ctx,
-     return 0;
+@@ -2640,6 +2662,31 @@ int ff_Build_SDK_INT(AVCodecContext *avctx)
+     return ret;
  }
  
-+// Repoint the decoder's output. The codec acquires its own reference to the
-+// new window's producer; the one wrapped here replaces the configure-time
-+// window so release drops exactly what is still attached.
-+static int mediacodec_ndk_setOutputSurface(FFAMediaCodec *ctx, FFANativeWindow *window)
++char *ff_Build_get_string(const char *field, void *log_ctx)
 +{
-+    FFAMediaCodecNdk *codec = (FFAMediaCodecNdk *)ctx;
-+    ANativeWindow *native_window = NULL;
-+    int owned = 0;
-+    media_status_t status;
++    JNIEnv *env = NULL;
++    jclass build = NULL;
++    jfieldID id;
++    jstring value = NULL;
++    char *ret = NULL;
 +
-+    if (!codec->setOutputSurface)
-+        return AVERROR(ENOSYS);
-+    if (!window)
-+        return AVERROR(EINVAL);
++    JNI_GET_ENV_OR_RETURN(env, log_ctx, NULL);
 +
-+    if (window->surface) {
-+        JNIEnv *env = NULL;
-+        JNI_GET_ENV_OR_RETURN(env, ctx, AVERROR_EXTERNAL);
-+        native_window = ANativeWindow_fromSurface(env, window->surface);
-+        owned = 1;
-+    } else if (window->native_window) {
-+        native_window = window->native_window;
-+    }
-+    if (!native_window)
-+        return AVERROR(EINVAL);
-+
-+    status = codec->setOutputSurface(codec->impl, native_window);
-+    if (status != AMEDIA_OK) {
-+        if (owned)
-+            ANativeWindow_release(native_window);
-+        av_log(codec, AV_LOG_ERROR, "setOutputSurface failed, %d\n", status);
-+        return AVERROR_EXTERNAL;
-+    }
-+
-+    if (codec->window)
-+        ANativeWindow_release(codec->window);
-+    codec->window = owned ? native_window : NULL;
-+    return 0;
++    build = (*env)->FindClass(env, "android/os/Build");
++    if (ff_jni_exception_check(env, 1, log_ctx) < 0)
++        goto done;
++    id = (*env)->GetStaticFieldID(env, build, field, "Ljava/lang/String;");
++    if (ff_jni_exception_check(env, 1, log_ctx) < 0)
++        goto done;
++    value = (*env)->GetStaticObjectField(env, build, id);
++    if (value)
++        ret = ff_jni_jstring_to_utf_chars(env, value, log_ctx);
++done:
++    (*env)->DeleteLocalRef(env, value);
++    (*env)->DeleteLocalRef(env, build);
++    return ret;
 +}
 +
- static const FFAMediaFormat media_format_ndk = {
-     .class = &amediaformat_ndk_class,
- 
-@@ -2611,6 +2675,7 @@ static const FFAMediaCodec media_codec_ndk = {
-     .signalEndOfInputStream = mediacodec_ndk_signalEndOfInputStream,
-     .setAsyncNotifyCallback = mediacodec_ndk_setAsyncNotifyCallback,
-     .setOnFrameRenderedCallback = mediacodec_ndk_setOnFrameRenderedCallback,
-+    .setOutputSurface = mediacodec_ndk_setOutputSurface,
- };
- 
- FFAMediaFormat *ff_AMediaFormat_new(int ndk)
+ static struct {
+     enum FFAMediaFormatColorRange mf_range;
+     enum AVColorRange range;
 diff --git a/libavcodec/mediacodec_wrapper.h b/libavcodec/mediacodec_wrapper.h
-index 224b5a2..911069e 100644
+index 5532d09..67e4b4a 100644
 --- a/libavcodec/mediacodec_wrapper.h
 +++ b/libavcodec/mediacodec_wrapper.h
-@@ -251,6 +251,10 @@ struct FFAMediaCodec {
+@@ -252,6 +252,10 @@ struct FFAMediaCodec {
      int (*setOnFrameRenderedCallback)(FFAMediaCodec *codec,
                                        FFAMediaCodecOnFrameRendered callback,
                                        void *userdata);
 +
-+    // Java API 23 / NDK API 26: repoint a running surface-configured decoder
-+    // at another Surface. NULL when the platform lacks the entry point.
++    // Java API 23: repoint a running surface-configured decoder at another
++    // Surface. NULL on the NDK wrapper.
 +    int (*setOutputSurface)(FFAMediaCodec *codec, FFANativeWindow *window);
  };
  
  static inline char *ff_AMediaCodec_getName(FFAMediaCodec *codec)
-@@ -393,6 +397,16 @@ static inline int ff_AMediaCodec_setOnFrameRenderedCallback(FFAMediaCodec *codec
+@@ -393,8 +397,24 @@ static inline int ff_AMediaCodec_setOnFrameRenderedCallback(FFAMediaCodec *codec
      return codec->setOnFrameRenderedCallback(codec, callback, userdata);
  }
  
-+// ENOSYS where the platform cannot repoint a running decoder: Java below
-+// API 23, NDK below API 26.
++// ENOSYS where a running decoder cannot be repointed: below API 23, and on
++// the NDK wrapper.
 +static inline int ff_AMediaCodec_setOutputSurface(FFAMediaCodec *codec,
 +                                                  FFANativeWindow *window)
 +{
@@ -266,12 +356,20 @@ index 224b5a2..911069e 100644
 +
  int ff_Build_SDK_INT(AVCodecContext *avctx);
  
++/**
++ * android.os.Build's static String field of this name, NULL when it cannot be
++ * read (no JVM). Free with av_free().
++ */
++char *ff_Build_get_string(const char *field, void *log_ctx);
++
  enum FFAMediaFormatColorRange {
+     COLOR_RANGE_UNSPECIFIED = 0x0,
+     COLOR_RANGE_FULL        = 0x1,
 diff --git a/libavcodec/mediacodecdec_common.c b/libavcodec/mediacodecdec_common.c
-index 5dfe7c7..25fc2b8 100644
+index 2295613..a88759a 100644
 --- a/libavcodec/mediacodecdec_common.c
 +++ b/libavcodec/mediacodecdec_common.c
-@@ -269,11 +269,40 @@ static void ff_mediacodec_dec_unref(MediaCodecDecContext *s)
+@@ -274,11 +274,39 @@ static void ff_mediacodec_dec_unref(MediaCodecDecContext *s)
              s->surface = NULL;
          }
  
@@ -286,15 +384,14 @@ index 5dfe7c7..25fc2b8 100644
 +// dropped by its owner the moment this returns. Called with the registry
 +// locked, from whichever thread owns the surface — MediaCodec serializes it
 +// against the decoding thread's own calls.
-+int ff_mediacodec_dec_set_surface(MediaCodecDecContext *s, void *surface,
-+                                  void *native_window)
++int ff_mediacodec_dec_set_surface(MediaCodecDecContext *s, void *surface)
 +{
 +    FFANativeWindow *next, *prev;
 +    int ret;
 +
 +    if (!s->codec || !s->surface)
 +        return AVERROR(EINVAL);
-+    next = ff_mediacodec_surface_ref(surface, native_window, s->codec);
++    next = ff_mediacodec_surface_ref(surface, NULL, s->codec);
 +    if (!next)
 +        return AVERROR(ENOMEM);
 +    ret = ff_AMediaCodec_setOutputSurface(s->codec, next);
@@ -312,7 +409,7 @@ index 5dfe7c7..25fc2b8 100644
  static void mediacodec_buffer_release(void *opaque, uint8_t *data)
  {
      AVMediaCodecBuffer *buffer = opaque;
-@@ -781,6 +810,11 @@ static int mediacodec_dec_get_video_codec(AVCodecContext *avctx, MediaCodecDecCo
+@@ -783,6 +811,11 @@ static int mediacodec_dec_get_video_codec(AVCodecContext *avctx, MediaCodecDecCo
                      AVMediaCodecDeviceContext *mediacodec_ctx = (AVMediaCodecDeviceContext *)device_ctx->hwctx;
                      s->surface = ff_mediacodec_surface_ref(mediacodec_ctx->surface, mediacodec_ctx->native_window, avctx);
                      av_log(avctx, AV_LOG_INFO, "Using surface %p\n", s->surface);
@@ -324,7 +421,7 @@ index 5dfe7c7..25fc2b8 100644
                  }
              }
          }
-@@ -964,6 +998,7 @@ int ff_mediacodec_dec_init(AVCodecContext *avctx, MediaCodecDecContext *s,
+@@ -962,6 +995,7 @@ int ff_mediacodec_dec_init(AVCodecContext *avctx, MediaCodecDecContext *s,
  
      av_log(avctx, AV_LOG_DEBUG, "MediaCodec %p started successfully\n", s->codec);
  
@@ -332,7 +429,7 @@ index 5dfe7c7..25fc2b8 100644
      return 0;
  
  fail:
-@@ -1235,6 +1270,7 @@ int ff_mediacodec_dec_close(AVCodecContext *avctx, MediaCodecDecContext *s)
+@@ -1250,6 +1284,7 @@ int ff_mediacodec_dec_close(AVCodecContext *avctx, MediaCodecDecContext *s)
      if (!s)
          return 0;
  
@@ -341,10 +438,10 @@ index 5dfe7c7..25fc2b8 100644
          if (atomic_load(&s->hw_buffer_count) == 0) {
              ff_AMediaCodec_stop(s->codec);
 diff --git a/libavcodec/mediacodecdec_common.h b/libavcodec/mediacodecdec_common.h
-index 69c7905..fec4fe9 100644
+index aa47d31..a4bbfa2 100644
 --- a/libavcodec/mediacodecdec_common.h
 +++ b/libavcodec/mediacodecdec_common.h
-@@ -83,6 +83,10 @@ typedef struct MediaCodecDecContext {
+@@ -86,6 +86,10 @@ typedef struct MediaCodecDecContext {
      // busy codec answers EAGAIN on both ports instead of blocking it.
      bool host_polls;
  
@@ -353,17 +450,16 @@ index 69c7905..fec4fe9 100644
 +    AVBufferRef *device_ref;
 +
      // Frame-rendered feedback; see av_mediacodec_drain_rendered.
-     const char *rendered_source;      // "ndk" or an "off:" reason, never NULL
+     const char *rendered_source;      // "jni" or an "off:" reason, never NULL
      AVMediaCodecRendered rendered[FF_MEDIACODEC_RENDERED_RING];
-@@ -132,6 +136,12 @@ typedef struct MediaCodecBuffer {
+@@ -135,6 +139,11 @@ typedef struct MediaCodecBuffer {
  
  } MediaCodecBuffer;
  
 +// Surface-swap registry, see av_mediacodec_hwdevice_set_surface.
 +void ff_mediacodec_dec_register(MediaCodecDecContext *s);
 +void ff_mediacodec_dec_unregister(MediaCodecDecContext *s);
-+int ff_mediacodec_dec_set_surface(MediaCodecDecContext *s, void *surface,
-+                                  void *native_window);
++int ff_mediacodec_dec_set_surface(MediaCodecDecContext *s, void *surface);
 +
  // The decoder context of an opened MediaCodec video/audio decoder, NULL for
  // anything else. Implemented beside the decoder wrappers that own priv_data.

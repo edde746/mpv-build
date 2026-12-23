@@ -1,5 +1,12 @@
 # Android patch series for mpv, applied after series.common. One pool filename
 # per line; order is authoritative and nothing is sorted.
+# The shared ahead-of-time subtitle render pipeline this group's video output
+# presents through: the prefetch renderer beside the one on screen, and the
+# pipeline itself.
+0011-sub-render-horizon-for-vo-prefetch.patch
+0013-sd-ass-isolate-event-prefetch-renderer.patch
+0031-vo-osd-ahead-shared-subtitle-render-pipeline.patch
+0214-osd-ahead-repeat-an-unchanged-frame-on-request.patch
 0100-vo-mediacodec-timed-surface-with-osd-plane.patch
 0134-egl-android-bt2020-pq-surface.patch
 0101-ao-audiotrack-passthrough-and-clock.patch
@@ -18,7 +25,6 @@
 0130-vo-mediacodec-split-late-frame-wait-between-core-and-vo.patch
 0131-player-hand-vo-mediacodec-a-frame-without-waiting-for-the-next.patch
 0132-player-hold-the-video-chain-for-the-embedders-vo-switch.patch
-0133-ao-audiotrack-normalize-loudness-with-the-platform-effect.patch
 0136-vo-mediacodec-hold-back-a-vsync-sample-off-the-grid.patch
 0139-player-release-vo-mediacodec-frame-with-the-video-chain.patch
 0140-ao-audiotrack-stream-silence-on-passthrough.patch
@@ -30,9 +36,15 @@
 0146-vo-mediacodec-draw-a-reused-ass-atlas-from-its-texture.patch
 0150-ao-audiotrack-wait-instead-of-writing-nothing.patch
 0151-ao-audiotrack-read-a-raw-passthrough-carrier-a-burst-at-a-time.patch
-0152-builtin-conf-libmpv-leaves-the-builtin-scripts-unloaded.patch
 0153-vo-mediacodec-leave-the-osd-pipeline-asleep-while-nothing-can-change.patch
 0154-ao-audiotrack-read-a-passthrough-head-once-per-clock-sample.patch
 0155-ao-audiotrack-run-a-passthrough-track-at-audio-priority.patch
 0156-ao-audiotrack-extrapolate-a-pcm-timestamp-on-its-own-clock.patch
 0157-ao-audiotrack-drop-a-stale-or-pre-flush-pcm-timestamp.patch
+# The flush at the end of the file took back the codec buffers of the frames
+# still queued for display.
+0158-vd-lavc-keep-the-last-mediacodec-frames-across-eof.patch
+0159-ao-audiotrack-give-a-stereo-track-the-volume.patch
+# White subtitles far too bright over HDR video on some TVs: an option, off by
+# default.
+0160-vo-mediacodec-osd-brightness-over-hdr-video.patch

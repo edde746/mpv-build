@@ -24,5 +24,17 @@ func engineApi() {
 
     let redacted: String = MpvRedactor.companion.DEFAULT.redact(text: "Authorization: Bearer x")
 
-    _ = (intro, credits, maxIntroMs, devices, fonts, shaders, redacted)
+    let lifecycle = MpvLifecycle(log: EngineLog(logger: EngineLoggerCompanion.shared.PLATFORM, redact: { $0 }))
+    lifecycle.load(id: 1, live: true)
+    let fileProperties: [String: String] = lifecycle.fileProperties
+    var delayMs: Int64 = 0
+    if let reload = lifecycle.takeLiveEnd() as? LiveEndReload {
+        delayMs = reload.delayMs
+        let again: Bool = lifecycle.reload(reload: reload)
+        _ = again
+    } else if lifecycle.takeLiveEnd() is LiveEndPause {
+        lifecycle.stop()
+    }
+
+    _ = (delayMs, fileProperties, intro, credits, maxIntroMs, devices, fonts, shaders, redacted)
 }

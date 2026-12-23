@@ -1,15 +1,17 @@
 diff --git a/audio/out/ao_avfoundation.m b/audio/out/ao_avfoundation.m
-index a7a6bba..497e99d 100644
+index 692b5dc..091b575 100644
 --- a/audio/out/ao_avfoundation.m
 +++ b/audio/out/ao_avfoundation.m
-@@ -94,4 +94,6 @@ - (void)invalidate;
+@@ -94,6 +94,8 @@ struct priv {
      int es_len;
      int64_t es_head;             // stream offset of es_buf[0]
      int64_t es_pts;              // ns of audio appended since the item epoch
 +    int64_t pulled_samples;      // IEC samples handed over by ao_read_data
 +    int64_t es_dropped_ns;       // AU periods pulled but never appended
      bool avp_playing;            // desired transport state
-@@ -271,6 +273,8 @@ static void avp_append_es(struct ao *ao, const uint8_t *payload, int payload_len
+     int64_t avp_dry_pts;         // es_pts when the player ran out; 0 = it did not
+     bool avp_rate_applied;       // rate 1 has been handed to AVPlayer
+@@ -266,6 +268,8 @@ static void avp_append_es(struct ao *ao, const uint8_t *payload, int payload_len
      if (payload_len & 1) {
          // (E-)AC-3 frame sizes are counted in 16-bit words
          MP_WARN(ao, "discarding burst with odd payload length\n");
@@ -18,7 +20,7 @@ index a7a6bba..497e99d 100644
          return;
      }
      if (p->es_len + payload_len > p->es_size) {
-@@ -287,6 +291,8 @@ static void avp_append_es(struct ao *ao, const uint8_t *payload, int payload_len
+@@ -282,6 +286,8 @@ static void avp_append_es(struct ao *ao, const uint8_t *payload, int payload_len
      }
      if (dst[0] != 0x0b || dst[1] != 0x77) {
          MP_WARN(ao, "discarding burst without syncframe\n");
@@ -27,7 +29,7 @@ index a7a6bba..497e99d 100644
          return;
      }
      p->es_len += payload_len;
-@@ -315,9 +321,18 @@ static bool avp_pull(struct ao *ao)
+@@ -308,9 +314,18 @@ static bool avp_pull(struct ao *ao)
      int64_t cur_time_av = avp_current_time_ns(ao);
      int64_t cur_time_mp = mp_time_ns();
      int64_t time_delta = CMTimeGetNanoseconds(CMTimeMake(request_sample_count, samplerate));
@@ -45,31 +47,31 @@ index a7a6bba..497e99d 100644
 -        p->es_pts - cur_time_av + cur_time_mp + time_delta, &eof, false, true);
 +        written_ns - cur_time_av + cur_time_mp + time_delta, &eof, false, true);
      if (eof) {
+         // Streaming goes on: the core pauses only an AO that is streaming.
          p->avp_eof = true;
-         ao_stop_streaming(ao);
-@@ -325,6 +340,7 @@ static bool avp_pull(struct ao *ao)
-     if (real_sample_count == 0)
+@@ -319,6 +334,7 @@ static bool avp_pull(struct ao *ao)
          return false;
+     p->avp_eof = eof;
      p->stash_len += real_sample_count * sstride;
 +    p->pulled_samples += real_sample_count;
  
      // extract every complete IEC 61937 burst
      int pos = 0;
-@@ -563,6 +579,8 @@ static void avp_create_item(struct ao *ao)
+@@ -576,6 +592,8 @@ static void avp_create_item(struct ao *ao)
      p->es_len = 0;
      p->es_head = 0;
      p->es_pts = 0;
 +    p->pulled_samples = 0;
 +    p->es_dropped_ns = 0;
      p->avp_eof = false;
+     p->avp_dry_pts = 0;
      p->avp_rate_applied = false;
-     p->avp_start_seeked = false;
-@@ -596,6 +614,8 @@ static void avp_teardown_item(struct ao *ao)
+@@ -609,6 +627,8 @@ static void avp_teardown_item(struct ao *ao)
      p->es_len = 0;
      p->es_head = 0;
      p->es_pts = 0;
 +    p->pulled_samples = 0;
 +    p->es_dropped_ns = 0;
      p->avp_eof = false;
+     p->avp_dry_pts = 0;
      p->avp_rate_applied = false;
-     p->avp_start_seeked = false;

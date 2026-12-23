@@ -47,79 +47,46 @@ read at rate 0 and the clock then runs, and an automatic flush of a
 playing sink changes no rate (it made two) and feeds again from now.
 
 diff --git a/audio/out/ao_avfoundation.m b/audio/out/ao_avfoundation.m
-index f583a8b..911ebec 100644
+index af76f2aab8..80fcb3e22d 100644
 --- a/audio/out/ao_avfoundation.m
 +++ b/audio/out/ao_avfoundation.m
-@@ -880,6 +880,23 @@ finish:
-     if (sample_buffer) CFRelease(sample_buffer);
+@@ -942,9 +942,17 @@ static void start_queue(struct ao *ao)
+     }
+ 
+     p->pcm_started = true;
+-    p->end_time_av = -1;
+-    [p->synchronizer setRate:1];
+-    pcm_arm_feeding(ao);
++    // The clock never runs over an empty renderer: the first audio goes in
++    // while it stands, and it starts at that audio's timestamp. The
++    // synchronizer applies a rate asynchronously, so the time goes with the
++    // rate in one request.
++    CMTime start_time = [p->synchronizer currentTime];
++    p->end_time_av = CMTimeGetNanoseconds(start_time);
++    feed(ao);
++    [p->synchronizer setRate:1 time:start_time];
++    // feed() ends the sink at EOF; the clock still plays what it holds.
++    if (p->pcm_started)
++        pcm_arm_feeding(ao);
  }
  
-+// Ask the renderer for audio again. On p->queue.
-+static void pcm_arm_feeding(struct ao *ao)
-+{
-+    struct priv *p = ao->priv;
-+
-+#if TARGET_OS_OSX
-+    // With no bound there is nothing to gate, so arm exactly as before.
-+    if (p->pcm_lookahead_ns) {
-+        pcm_set_feeding(ao, true);
-+        return;
-+    }
-+#endif
-+    [p->renderer requestMediaDataWhenReadyOnQueue:p->queue usingBlock:^{
-+        feed(ao);
-+    }];
-+}
-+
- static void start(struct ao *ao)
- {
-     struct priv *p = ao->priv;
-@@ -906,18 +923,17 @@ static void start(struct ao *ao)
-     void (^pcm_start_block)(void) = ^{
-         p->pcm_started = true;
-         p->pcm_paused = false;
--        p->end_time_av = -1;
--        [p->synchronizer setRate:1];
--#if TARGET_OS_OSX
--        // With no bound there is nothing to gate, so arm exactly as before.
--        if (p->pcm_lookahead_ns) {
--            pcm_set_feeding(ao, true);
--            return;
--        }
--#endif
--        [p->renderer requestMediaDataWhenReadyOnQueue:p->queue usingBlock:^{
--            feed(ao);
--        }];
-+        // The clock never runs over an empty renderer: the first audio goes
-+        // in while it stands, and it starts at that audio's timestamp. The
-+        // synchronizer applies a rate asynchronously, so the time goes with
-+        // the rate in one request.
-+        CMTime start_time = [p->synchronizer currentTime];
-+        p->end_time_av = CMTimeGetNanoseconds(start_time);
-+        feed(ao);
-+        [p->synchronizer setRate:1 time:start_time];
-+        // feed() ends the sink at EOF; the clock still plays what it holds.
-+        if (p->pcm_started)
-+            pcm_arm_feeding(ao);
-     };
-     if (dispatch_get_specific(&avfoundation_queue_key) == p)
-         pcm_start_block();
-@@ -937,8 +953,10 @@ static void stop(struct ao *ao)
-             return;
-         }
-         [p->renderer stopRequestingMediaData];
--        [p->renderer flush];
-+        // The clock stops before the renderer empties, as start() fills it
-+        // before the clock runs.
-         [p->synchronizer setRate:0];
-+        [p->renderer flush];
-         p->pcm_started = false;
+ static void stop_queue(struct ao *ao)
+@@ -959,8 +967,10 @@ static void stop_queue(struct ao *ao)
+     }
+ 
+     [p->renderer stopRequestingMediaData];
+-    [p->renderer flush];
++    // The clock stops before the renderer empties, as start_queue() fills it
++    // before the clock runs.
+     [p->synchronizer setRate:0];
++    [p->renderer flush];
+     p->pcm_started = false;
  #if TARGET_OS_OSX
-         // A frozen clock never drains the queue, so leave nothing scheduled;
-@@ -1076,16 +1094,22 @@ static int control(struct ao *ao, enum aocontrol cmd, void *arg)
-     MP_WARN(ao, "restarting due to system notification; this will cause desync\n");
+     // A frozen clock never drains the queue, so leave nothing scheduled;
+@@ -1107,16 +1117,22 @@ static int control(struct ao *ao, enum aocontrol cmd, void *arg)
      MP_VERBOSE(ao, "notification name: %s\n", name);
      talloc_free(name);
+ 
 -    // Start again only a sink the core has running. One it paused, or that
 -    // reached EOF, has nothing to read: feed() would enqueue nothing, so the
 -    // renderer would stay ready and call it again at once, spinning a core
@@ -133,18 +100,18 @@ index f583a8b..911ebec 100644
 +    // the renderer would stay ready and call feed() again at once, spinning a
 +    // core until playback resumed. It stops; a paused sink starts again on
 +    // resume (set_pause()), a stopped one when the core starts it.
-     void (^restart_block)(void) = ^{
--        bool running = p->pcm_started && !p->pcm_paused;
--        stop(ao);
+     dispatch_sync(p->queue, ^{
+-        bool running = p->pcm_started && !p->paused;
+-        stop_queue(ao);
 -        if (running)
--            start(ao);
-+        if (p->pcm_started && !p->pcm_paused) {
+-            start_queue(ao);
++        if (p->pcm_started && !p->paused) {
 +            [p->renderer flush];
 +            p->end_time_av = -1;
 +            pcm_arm_feeding(ao);
 +        } else {
-+            stop(ao);
++            stop_queue(ao);
 +        }
-     };
-     if (dispatch_get_specific(&avfoundation_queue_key) == p)
-         restart_block();
+     });
+ }
+ @end

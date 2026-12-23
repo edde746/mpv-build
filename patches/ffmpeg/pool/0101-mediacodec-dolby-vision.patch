@@ -1,3 +1,18 @@
+Subject: [PATCH] avcodec/mediacodec: Dolby Vision decoders
+
+FFmpeg opens an HEVC decoder for a Dolby Vision stream. Give profiles 5 and 8
+to a video/dolby-vision decoder that lists the profile. Profile 7 goes there
+natively when a decoder lists it; otherwise its RPU is converted to 8.1 and
+the enhancement layer dropped (0021), and without any Dolby Vision decoder
+the base layer plays as HEVC. The dolby_vision option turns it off.
+
+Dolby Vision decoders on MediaTek chips stall when they also receive HDR10+
+SEI (xbmc#24584, androidx/media#3085, plezy#3062), so those messages are
+taken out of the access units they get.
+
+scripts/test_mediacodec_dv_filter.c covers the filter. Drop when FFmpeg
+selects Dolby Vision decoders itself and filters HDR10+ for them.
+
 diff --git a/libavcodec/mediacodec_wrapper.c b/libavcodec/mediacodec_wrapper.c
 index 283bbe7..d662a26 100644
 --- a/libavcodec/mediacodec_wrapper.c

@@ -548,6 +548,7 @@ struct vo_frame {
     double duration;
     uint64_t frame_id;
     int64_t slot_free_ns, queued_ns, woke_ns;
+    int num_vsyncs;
     struct mp_image *current;
 };
 
@@ -624,8 +625,9 @@ struct vo_driver {
 };
 
 struct vo_internal {
-    struct vo_frame *frame_queued;
-    bool paused, send_reset;
+    struct vo_frame *frame_queued, *current_frame;
+    bool paused, send_reset, hasframe, rendering, wakeup_on_done;
+    int64_t base_vsync, vsync_interval;
     int lock;
     int64_t wakeup_pts;
 };
@@ -656,15 +658,32 @@ static int64_t mp_time_ns(void) { return clock_ns; }
 static int64_t mp_time_to_monotonic_ns(int64_t pts) { return pts + clock_offset_ns; }
 static int64_t monotonic_to_mp_time_ns(int64_t mono) { return mono - clock_offset_ns; }
 static void mp_mutex_lock(int *lock) { (*lock)++; }
-static void mp_mutex_unlock(int *lock) { (*lock)--; }
+// Armed by the resize regression: the present thread's repaint starts a new
+// epoch as soon as preparation lets go of the OSD lock after filing.
+static uint64_t *repaint_epoch;
+static bool repaint_due;
+static void mp_mutex_unlock(int *lock)
+{
+    (*lock)--;
+    if (repaint_due) {
+        repaint_due = false;
+        (*repaint_epoch)++;
+    }
+}
 static unsigned core_wakeups;
 static void wakeup_core(struct vo *vo) { (void)vo; core_wakeups++; }
+static unsigned vo_wakeups;
+static void wakeup_locked(struct vo *vo) { (void)vo; vo_wakeups++; }
 #define MPMIN(a, b) ((a) < (b) ? (a) : (b))
+#define MPMAX(a, b) ((a) > (b) ? (a) : (b))
+#define mp_assert(cond) CHECK_EQ(!(cond), 0, #cond)
 static double vo_get_vsync_interval(struct vo *vo) { return vo->period; }
 static void vo_increment_drop_count(struct vo *vo, int64_t n) { (void)vo; drops += n; }
-static void vo_set_queue_params(struct vo *vo, int64_t offset, int count)
+static void vo_set_queue_params(struct vo *vo, int64_t offset, int count,
+                                int refs)
 {
     (void)count;
+    (void)refs;
     vo->admission_offset = offset;
 }
 
@@ -750,9 +769,10 @@ static struct vo_internal *seek_victim;
 
 static void osd_ahead_file_request(struct osd_ahead *s, struct osd_request request)
 {
-    (void)s;
     requested = request;
     requests++;
+    if (repaint_epoch == &s->epoch)
+        repaint_due = true;
     if (seek_victim) {
         seek_victim->frame_queued = NULL;
         seek_victim = NULL;
@@ -1101,6 +1121,16 @@ static void test_refresh_transition_and_late_frame(void)
     p.osd.epoch++;
     CHECK_EQ(present_queued(&vo), false, "OSD invalidation does not submit video");
     CHECK_EQ(requests, old_requests + 1, "invalidated preparation is replaced");
+    // So must one the present thread's resize repaint voided right after it
+    // was filed: it was filed in the epoch before the repaint's.
+    p.osd.epoch++;
+    repaint_epoch = &p.osd.epoch;
+    CHECK_EQ(present_queued(&vo), false, "a repaint does not submit video");
+    repaint_epoch = NULL;
+    CHECK_EQ(p.prepared_epoch, requested.epoch, "the pose keeps the epoch it was filed in");
+    CHECK_EQ(present_queued(&vo), false, "nor does the next wake");
+    CHECK_EQ(requests, old_requests + 3, "a voided preparation is replaced");
+    CHECK_EQ(requested.epoch, p.osd.epoch, "in the repaint's epoch");
     clock_ns = in.wakeup_pts;
     p.vsync_sample = clock_ns;
     CHECK_EQ(present_queued(&vo), true, "transition submits at new lead");
@@ -1660,6 +1690,32 @@ static void test_expired_deadline_does_not_idle_the_vo(void)
     CHECK_EQ(image.refs, 1, "balanced image ownership");
 }
 
+// A frame of a new size waits until the VO is done with the one before it. By
+// then the VO thread sleeps with no deadline left, as preparation replaced the
+// frame end vo_queue_frame() had armed: asking for the wakeup must rouse it,
+// or a file without audio stands still at a resolution change.
+static void test_wakeup_on_done_reaches_a_sleeping_vo(void)
+{
+    struct priv p = {0};
+    struct vo_frame frame = {.pts = EPOCH, .duration = 40 * MS};
+    struct vo_internal in = {.current_frame = &frame, .hasframe = true};
+    struct vo vo = {&p, &in, &driver, 40 * MS, 0};
+    unsigned core = core_wakeups, thread = vo_wakeups;
+
+    clock_ns = frame.pts + 10 * MS;
+    vo_request_wakeup_on_done(&vo);
+    CHECK_EQ(in.wakeup_on_done, true, "the frame is still up, the core waits");
+    CHECK_EQ(vo_wakeups, thread + 1, "and the VO thread wakes to time its end");
+    CHECK_EQ(core_wakeups, core, "the core is not woken early");
+
+    in.wakeup_on_done = false;
+    clock_ns = frame.pts + frame.duration;
+    vo_request_wakeup_on_done(&vo);
+    CHECK_EQ(in.wakeup_on_done, false, "the frame is over, nothing to wait for");
+    CHECK_EQ(core_wakeups, core + 1, "and the core goes on at once");
+    CHECK_EQ(in.lock, 0, "balanced locking");
+}
+
 int main(void)
 {
     test_raw_deadline_jitter();
@@ -1690,6 +1746,7 @@ int main(void)
     test_speed_change_admission();
     test_seek_during_preparation();
     test_expired_deadline_does_not_idle_the_vo();
+    test_wakeup_on_done_reaches_a_sleeping_vo();
     test_stats_log_on_failure_or_heartbeat();
     test_present_reports_match_intents();
     test_flip_records_intents_and_drains_reports();

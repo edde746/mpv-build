@@ -31,10 +31,10 @@ interleaved n=3) CPU drops from 20.9 to 15.6 % of a core and CPU energy by
 full clears and the tracked buffers.
 
 diff --git a/video/out/vo_avfoundation.m b/video/out/vo_avfoundation.m
-index 50bf220..ed31b8d 100644
+index d1f74de7ac..be4625b396 100644
 --- a/video/out/vo_avfoundation.m
 +++ b/video/out/vo_avfoundation.m
-@@ -68,6 +68,81 @@ struct avf_osd_canvas {
+@@ -67,6 +67,81 @@ struct avf_osd_canvas {
      struct mp_osd_res res;
  };
  
@@ -116,7 +116,7 @@ index 50bf220..ed31b8d 100644
  // --- avf osd ahead policy
  
  // How long flip_page may wait for its frame's subtitles before it enqueues
-@@ -466,11 +541,15 @@ struct priv {
+@@ -464,11 +539,15 @@ struct priv {
      // backing surface lets the clear touch just those rows instead of the
      // whole display-sized buffer. The CFRetain on the surface pins its
      // pointer so an entry can never alias a different (recycled) surface.
@@ -135,7 +135,7 @@ index 50bf220..ed31b8d 100644
      int osd_buf_state_count;
  
      // OSD performance counters; accumulation is unconditional (cheap),
-@@ -479,6 +558,10 @@ struct priv {
+@@ -477,6 +556,10 @@ struct priv {
          int renders, skipped, empty, frames;
          int64_t total_ns, max_ns;
          int64_t clear_ns, blend_ns, cg_ns, bounds_ns;
@@ -146,7 +146,7 @@ index 50bf220..ed31b8d 100644
          int64_t enqueue_ns, video_sample_ns;
          // Scheduling margin of enqueued OSD samples: sample PTS minus the
          // timebase position at enqueue. Negative/small lead means the
-@@ -2245,7 +2328,8 @@ static int clip_u10(double value)
+@@ -2328,7 +2411,8 @@ static int clip_u10(double value)
  
  // Union of the part destination rects, clamped to the OSD buffer. Both draw
  // paths only write inside these rects, so this bounds everything non-blank
@@ -156,7 +156,7 @@ index 50bf220..ed31b8d 100644
  static void reset_subtitle_bounds(struct priv *p)
  {
      p->subtitle_x0 = p->osd_w;
-@@ -2254,7 +2338,8 @@ static void reset_subtitle_bounds(struct priv *p)
+@@ -2337,7 +2421,8 @@ static void reset_subtitle_bounds(struct priv *p)
      p->subtitle_y1 = 0;
  }
  
@@ -166,7 +166,7 @@ index 50bf220..ed31b8d 100644
  {
      if (!imgs || p->osd_w <= 0 || p->osd_h <= 0)
          return;
-@@ -2265,18 +2350,25 @@ static void extend_subtitle_bounds(struct priv *p, struct sub_bitmaps *imgs)
+@@ -2348,10 +2433,16 @@ static void extend_subtitle_bounds(struct priv *p, struct sub_bitmaps *imgs)
              continue;
          int dw = sb->dw > 0 ? sb->dw : sb->w;
          int dh = sb->dh > 0 ? sb->dh : sb->h;
@@ -187,18 +187,7 @@ index 50bf220..ed31b8d 100644
      }
  }
  
- static void update_subtitle_bounds_from_parts(struct priv *p,
--                                              struct sub_bitmaps *imgs)
-+                                              struct sub_bitmaps *imgs,
-+                                              struct avf_dirty_set *drawn)
- {
-     reset_subtitle_bounds(p);
--    extend_subtitle_bounds(p, imgs);
-+    extend_subtitle_bounds(p, imgs, drawn);
- }
- 
- // Map mpv image format to the CVPixelBuffer format the frame is uploaded as.
-@@ -2312,12 +2404,20 @@ static void reset_osd_buf_states(struct priv *p)
+@@ -2391,12 +2482,20 @@ static void reset_osd_buf_states(struct priv *p)
      p->osd_buf_state_count = 0;
  }
  
@@ -222,7 +211,7 @@ index 50bf220..ed31b8d 100644
              CFRelease(p->osd_buf_states[i].surf);
              p->osd_buf_states[i] = p->osd_buf_states[--p->osd_buf_state_count];
          } else {
-@@ -2334,42 +2434,45 @@ static struct osd_buf_state *osd_buf_state_acquire(struct priv *p,
+@@ -2413,42 +2512,45 @@ static struct osd_buf_state *osd_buf_state_acquire(struct priv *p,
          return NULL;
  
      int64_t now = mp_time_ns();
@@ -275,7 +264,7 @@ index 50bf220..ed31b8d 100644
              return;
          }
      }
-@@ -2764,9 +2867,9 @@ static void blend_bgra_over_bgra_scalar(uint8_t *dst, size_t dst_stride,
+@@ -2844,9 +2946,9 @@ static void blend_bgra_over_bgra_scalar(uint8_t *dst, size_t dst_stride,
  
  #if defined(__aarch64__)
  
@@ -288,7 +277,7 @@ index 50bf220..ed31b8d 100644
  
  // Exact floor(x/255) for u16 lanes.
  static inline uint16x8_t div255_u16_neon(uint16x8_t x)
-@@ -2775,37 +2878,46 @@ static inline uint16x8_t div255_u16_neon(uint16x8_t x)
+@@ -2855,37 +2957,46 @@ static inline uint16x8_t div255_u16_neon(uint16x8_t x)
          vaddq_u16(vaddq_u16(x, vdupq_n_u16(1)), vshrq_n_u16(x, 8)), 8);
  }
  
@@ -354,7 +343,7 @@ index 50bf220..ed31b8d 100644
  static void blend_libass_bgra_neon(uint8_t *dst, size_t dst_stride,
                                     uint8_t *src, int src_stride,
                                     int w, int h, uint32_t color)
-@@ -2814,23 +2926,52 @@ static void blend_libass_bgra_neon(uint8_t *dst, size_t dst_stride,
+@@ -2894,23 +3005,52 @@ static void blend_libass_bgra_neon(uint8_t *dst, size_t dst_stride,
      const uint8_t g = (color >> 16) & 0xff;
      const uint8_t b = (color >>  8) & 0xff;
      const uint8_t a = 0xff - (color & 0xff);
@@ -418,7 +407,7 @@ index 50bf220..ed31b8d 100644
          }
          dst += dst_stride;
          src += src_stride;
-@@ -3034,22 +3175,28 @@ static CVPixelBufferRef create_empty_osd_pixel_buffer(struct vo *vo)
+@@ -3078,22 +3218,28 @@ static CVPixelBufferRef create_empty_osd_pixel_buffer(struct vo *vo)
  
      int64_t t = mp_time_ns();
      struct osd_buf_state *st = osd_buf_state_acquire(p, pixbuf);
@@ -458,21 +447,7 @@ index 50bf220..ed31b8d 100644
      p->perf.clear_ns += mp_time_ns() - t;
  
      CVPixelBufferUnlockBaseAddress(pixbuf, 0);
-@@ -3365,10 +3512,9 @@ static void draw_osd_cb(void *ctx, struct sub_bitmaps *imgs)
-                 CVPixelBufferRelease(p->cachedSubtitleBuffer);
-             p->cachedSubtitleBuffer = subtitleBuffer;
-             int64_t t_bounds = mp_time_ns();
--            update_subtitle_bounds_from_parts(p, imgs);
--            osd_buf_record_dirty(p, subtitleBuffer, (struct mp_rect){
--                p->subtitle_x0, p->subtitle_y0,
--                p->subtitle_x1, p->subtitle_y1});
-+            struct avf_dirty_set drawn = {0};
-+            update_subtitle_bounds_from_parts(p, imgs, &drawn);
-+            osd_buf_record_dirty(p, subtitleBuffer, &drawn);
-             p->perf.bounds_ns += mp_time_ns() - t_bounds;
-             rendered = true;
-         }
-@@ -3514,11 +3660,10 @@ static void present_inline_osd_list(struct vo *vo, struct sub_bitmap_list *list)
+@@ -3404,11 +3550,10 @@ static void present_osd_list(struct vo *vo, struct sub_bitmap_list *list)
  
      int64_t t_bounds = mp_time_ns();
      reset_subtitle_bounds(p);
@@ -487,7 +462,7 @@ index 50bf220..ed31b8d 100644
      p->perf.bounds_ns += mp_time_ns() - t_bounds;
  
      int64_t render_ns = mp_time_ns() - t_render;
-@@ -4672,14 +4817,16 @@ static void report_osd_perf(struct vo *vo)
+@@ -4320,14 +4465,16 @@ static void report_osd_perf(struct vo *vo)
          double ne = MPMAX(p->perf.enq_count, 1);
          MP_VERBOSE(vo,
              "osd-perf: n=%d avg=%.2fms max=%.2fms "
@@ -506,7 +481,7 @@ index 50bf220..ed31b8d 100644
              p->perf.blend_ns / n / 1e6,
              p->perf.cg_ns / n / 1e6,
              p->perf.bounds_ns / n / 1e6,
-@@ -4688,7 +4835,8 @@ static void report_osd_perf(struct vo *vo)
+@@ -4336,7 +4483,8 @@ static void report_osd_perf(struct vo *vo)
              p->perf.lead_sum_ns / ne / 1e6,
              p->perf.enq_count ? p->perf.lead_min_ns / 1e6 : 0.0,
              p->perf.enq_drops,

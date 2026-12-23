@@ -23,6 +23,15 @@ run_playloop() comes back for it as soon as write_video() has queued the
 frame (or the video chain ended, failed or turned out sparse). The
 restart itself is where it was: the same work, in another order.
 
+That order costs time when the frame is far off because its packets are
+(a resume over a slow network): the core thread then waits idle, and the
+open would only start after the frame. So once the wait has taken 50 ms
+and the demuxer has run dry, the output opens meanwhile, as it did before.
+
+macOS, a resume 1.5 s past a keyframe over HTTP that stalls for 400 ms,
+ao=avfoundation, ms after loadfile, median of 5: PLAYBACK_RESTART 577 ->
+524 with that exception, the first frame 500 -> 503.
+
 In series.apple only. Where the video decoder runs on its own thread
 (--vd-queue-enable, as Plezy sets on Android) the output used to open
 while the decoder worked, and waiting for the frame would add the open
@@ -43,10 +52,10 @@ PLAYBACK_RESTART for the same rows: 92.8 -> 92.9 / 90.2 -> 91.2,
 124.1 -> 127.0 / 124.1 -> 125.3, 93.6 -> 97.7 / 89.0 -> 90.7.
 
 diff --git a/player/audio.c b/player/audio.c
-index e581066..565ada4 100644
+index 85e13cbb6f..b6ff671cc4 100644
 --- a/player/audio.c
 +++ b/player/audio.c
-@@ -912,6 +912,22 @@ static void handle_ao_events(struct MPContext *mpctx)
+@@ -963,6 +963,39 @@ static void handle_ao_events(struct MPContext *mpctx)
      issue_refresh_seek(mpctx, MPSEEK_EXACT);
  }
  
@@ -55,7 +64,23 @@ index e581066..565ada4 100644
 +// session, a Bluetooth route). While a file starts, a decoded first video
 +// frame would sit behind that, although audio cannot start before the frame
 +// has given it a timestamp to sync to (get_sync_pts). So the output opens
-+// once that frame went to the VO; run_playloop() comes back for it.
++// once that frame went to the VO; run_playloop() comes back for it. When the
++// frame still waits for its packets (a slow network) after VIDEO_WAIT_SECS,
++// the output opens meanwhile: this thread has nothing else to do.
++#define VIDEO_WAIT_SECS 0.05
++
++static bool first_frame_starved(struct MPContext *mpctx)
++{
++    struct ao_chain *ao_c = mpctx->ao_chain;
++    struct track *track = mpctx->vo_chain->track;
++    if (!track || !track->demuxer || !ao_c->video_wait_start ||
++        mp_time_sec() - ao_c->video_wait_start < VIDEO_WAIT_SECS)
++        return false;
++    struct demux_reader_state s;
++    demux_get_reader_state(track->demuxer, &s);
++    return s.underrun;
++}
++
 +bool audio_output_waits_for_video(struct MPContext *mpctx)
 +{
 +    struct ao_chain *ao_c = mpctx->ao_chain;
@@ -63,26 +88,42 @@ index e581066..565ada4 100644
 +           mpctx->opts->initial_audio_sync &&
 +           mpctx->audio_status == STATUS_SYNCING &&
 +           mpctx->vo_chain && !mpctx->vo_chain->is_sparse &&
-+           mpctx->video_status == STATUS_SYNCING;
++           mpctx->video_status == STATUS_SYNCING &&
++           !first_frame_starved(mpctx);
 +}
 +
  void fill_audio_out_buffers(struct MPContext *mpctx)
  {
      struct MPOpts *opts = mpctx->opts;
-@@ -930,6 +946,8 @@ void fill_audio_out_buffers(struct MPContext *mpctx)
+@@ -981,6 +1014,14 @@ void fill_audio_out_buffers(struct MPContext *mpctx)
      }
  
      if (ao_c->filter->ao_needs_update) {
-+        if (audio_output_waits_for_video(mpctx))
++        if (audio_output_waits_for_video(mpctx)) {
++            if (!ao_c->video_wait_start)
++                ao_c->video_wait_start = mp_time_sec();
++            // Nothing wakes this thread when the packets run out.
++            mp_set_timeout(mpctx, VIDEO_WAIT_SECS);
 +            return;
++        }
++        ao_c->video_wait_start = 0;
          if (reinit_audio_filters_and_output(mpctx) < 0)
              return;
      }
 diff --git a/player/core.h b/player/core.h
-index c3e0816..ac01925 100644
+index 4a06637c66..609e497581 100644
 --- a/player/core.h
 +++ b/player/core.h
-@@ -511,6 +511,7 @@ float audio_get_gain(struct MPContext *mpctx);
+@@ -199,6 +199,8 @@ struct ao_chain {
+     struct mp_filter *queue_filter;
+     struct mp_filter *ao_filter;
+     double ao_resume_time;
++    // When opening the AO started to wait for the first video frame, or 0.
++    double video_wait_start;
+ 
+     bool out_eof;
+     double last_out_pts;
+@@ -532,6 +534,7 @@ float audio_get_gain(struct MPContext *mpctx);
  void audio_update_volume(struct MPContext *mpctx);
  void reload_audio_output(struct MPContext *mpctx);
  void audio_start_ao(struct MPContext *mpctx);
@@ -91,10 +132,10 @@ index c3e0816..ac01925 100644
  // configfiles.c
  void mp_parse_cfgfiles(struct MPContext *mpctx);
 diff --git a/player/playloop.c b/player/playloop.c
-index fa4bf44..50baad5 100644
+index ad30127d18..8719af5588 100644
 --- a/player/playloop.c
 +++ b/player/playloop.c
-@@ -1279,8 +1279,12 @@ void run_playloop(struct MPContext *mpctx)
+@@ -1354,8 +1354,12 @@ void run_playloop(struct MPContext *mpctx)
      if (mpctx->lavfi && mp_filter_has_failed(mpctx->lavfi))
          mpctx->stop_play = AT_END_OF_FILE;
  
@@ -105,5 +146,5 @@ index fa4bf44..50baad5 100644
 +    if (ao_waited && !audio_output_waits_for_video(mpctx))
 +        mp_wakeup_core(mpctx);
  
-     handle_playback_restart(mpctx);
+     handle_lazy_streams(mpctx);
  

@@ -1,4 +1,4 @@
-// Behavioral regressions for the ids mp_ass_packer gives libass bitmaps
+// Behavioral regressions for the ids mp_sub_packer gives libass bitmaps
 // (assign_pixels_ids), compiled verbatim from the final Apple series by
 // test_ass_pixel_ids.sh. A consumer keeps what it drew of a part while the
 // part's id repeats, so two parts with one id must be the same bitmap of a

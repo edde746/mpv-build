@@ -13,8 +13,11 @@ and gave up on the open at 30 s (edde746/plezy discussion #2566).
 Resolve AAAA and A on two detached threads (RFC 8305 section 3). The
 connection race starts once both have answered, or 50 ms after one
 answered with addresses; IPv6 is listed first, and
-ff_connect_parallel() alternates the families from there. A family
-that answers after the race started still joins it: the race runs
+ff_connect_parallel() alternates the families from there. An AF_UNSPEC
+lookup would list IPv4 first for a host whose only IPv6 address is a
+unique local or Teredo one (RFC 6724); such a host now tries IPv6 first,
+which costs it 200 ms per connection if that route leads nowhere, and
+nothing if it has no route. A family that answers after the race started still joins it: the race runs
 under an interrupt callback that fires when that family has addresses,
 and is then restarted with both. When every address in the race has
 failed first, the late family is awaited and raced alone, which is
@@ -41,6 +44,7 @@ late family, the fallback after a failed race, interrupts and the
 cleanup of abandoned lookups. Not upstream yet.
 
 diff --git a/libavformat/tcp.c b/libavformat/tcp.c
+index 755e3af..c13085b 100644
 --- a/libavformat/tcp.c
 +++ b/libavformat/tcp.c
 @@ -20,6 +20,7 @@
@@ -62,7 +66,7 @@ diff --git a/libavformat/tcp.c b/libavformat/tcp.c
  
  typedef struct TCPContext {
      const AVClass *class;
-@@ -136,6 +141,357 @@ static int customize_fd(void *ctx, int fd, int family)
+@@ -136,6 +141,359 @@ static int customize_fd(void *ctx, int fd, int family)
      return 0;
  }
  
@@ -85,7 +89,9 @@ diff --git a/libavformat/tcp.c b/libavformat/tcp.c
 +#define LOOKUP_POLL_US 100000
 +
 +/* IPv6 first: ff_connect_parallel() alternates families starting with the
-+ * family of the first address, the order RFC 8305 section 4 asks for. */
++ * family of the first address. Unlike one AF_UNSPEC lookup, which sorts both
++ * families by RFC 6724, this never puts IPv4 first: where IPv6 has a route
++ * that leads nowhere, IPv4 starts one attempt delay (200 ms) later. */
 +enum { LOOKUP_IPV6, LOOKUP_IPV4, LOOKUP_FAMILIES };
 +
 +typedef struct HostLookup HostLookup;
@@ -420,7 +426,7 @@ diff --git a/libavformat/tcp.c b/libavformat/tcp.c
  /* return non zero if error */
  static int tcp_open(URLContext *h, const char *uri, int flags)
  {
-@@ -199,6 +555,11 @@ static int tcp_open(URLContext *h, const char *uri, int flags)
+@@ -199,6 +557,11 @@ static int tcp_open(URLContext *h, const char *uri, int flags)
          hints.ai_flags |= AI_PASSIVE;
      if (!hostname[0])
          ret = getaddrinfo(NULL, portstr, &hints, &ai);

@@ -720,6 +720,21 @@ public final class dev/edde746/mpv/engine/ImportedSubtitleFonts {
 	public final fun remove (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
+public abstract interface class dev/edde746/mpv/engine/LiveEnd {
+}
+
+public final class dev/edde746/mpv/engine/LiveEnd$Pause : dev/edde746/mpv/engine/LiveEnd {
+	public static final field INSTANCE Ldev/edde746/mpv/engine/LiveEnd$Pause;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class dev/edde746/mpv/engine/LiveEnd$Reload : dev/edde746/mpv/engine/LiveEnd {
+	public final fun getAttempt ()I
+	public final fun getDelayMs ()J
+}
+
 public final class dev/edde746/mpv/engine/LoadRequest {
 	public fun <init> (Ljava/lang/String;Ldev/edde746/mpv/engine/PlaybackOptions;Ljava/lang/String;Ljava/util/Map;DLjava/lang/String;Ljava/lang/Integer;ZLdev/edde746/mpv/engine/ServerStream;)V
 	public synthetic fun <init> (Ljava/lang/String;Ldev/edde746/mpv/engine/PlaybackOptions;Ljava/lang/String;Ljava/util/Map;DLjava/lang/String;Ljava/lang/Integer;ZLdev/edde746/mpv/engine/ServerStream;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
@@ -812,6 +827,7 @@ public final class dev/edde746/mpv/engine/MpvLifecycle {
 	public final fun fileLoaded ()Z
 	public final fun fileLoadedOf (Ljava/lang/Long;)Z
 	public final fun flag (Ljava/lang/String;Z)V
+	public final fun getFileProperties ()Ljava/util/Map;
 	public final fun getHeld ()Z
 	public final fun getState ()Ldev/edde746/mpv/engine/EngineState;
 	public final fun getTransfer ()Ljava/lang/String;
@@ -820,6 +836,7 @@ public final class dev/edde746/mpv/engine/MpvLifecycle {
 	public final fun isFileLoaded ()Z
 	public final fun keepOutgoing ()Ldev/edde746/mpv/engine/MpvLifecycle$KeptEvents;
 	public final fun load (J)V
+	public final fun load (JZ)V
 	public final fun logLine (Ljava/lang/String;ZLjava/lang/String;Z)V
 	public static synthetic fun logLine$default (Ldev/edde746/mpv/engine/MpvLifecycle;Ljava/lang/String;ZLjava/lang/String;ZILjava/lang/Object;)V
 	public final fun nextLoadId ()J
@@ -827,11 +844,14 @@ public final class dev/edde746/mpv/engine/MpvLifecycle {
 	public final fun playbackRestart ()Z
 	public final fun playbackRestartOf (Ljava/lang/Long;)Z
 	public final fun publishable ()Ldev/edde746/mpv/engine/EngineState;
+	public final fun reload (Ldev/edde746/mpv/engine/LiveEnd$Reload;)Z
 	public final fun republish ()V
 	public final fun seekInPlace ()V
 	public final fun startFile ()V
 	public final fun startFileOf (Ljava/lang/Long;)Z
 	public final fun stats (Ldev/edde746/mpv/engine/PlaybackStats;)V
+	public final fun stop ()V
+	public final fun takeLiveEnd ()Ldev/edde746/mpv/engine/LiveEnd;
 	public final fun text (Ljava/lang/String;Ljava/lang/String;)V
 	public final fun unavailable (Ljava/lang/String;)V
 }
@@ -1009,7 +1029,9 @@ public final class dev/edde746/mpv/engine/MpvState$VideoTrack {
 	public final fun getFps ()Ljava/lang/Double;
 	public final fun getHeight ()Ljava/lang/Integer;
 	public final fun getId ()J
+	public final fun getRotation ()Ljava/lang/Integer;
 	public final fun getSelected ()Z
+	public final fun getTurned ()Z
 	public final fun getWidth ()Ljava/lang/Integer;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;

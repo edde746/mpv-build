@@ -56,10 +56,13 @@ def run(repo, *args, expect=0, env=None):
 
 
 LIBRARIES = {
+    "libfreetype": ["libfreetype"],
     "libass": ["libass"], "openssl": ["libcrypto", "libssl"], "FFmpeg": ["libavcodec", "libavutil"],
     "libmpv": ["libmpv"],
 }
-COMPONENTS = {"libass": "libass", "openssl": "openssl", "FFmpeg": "ffmpeg", "libmpv": "mpv"}
+COMPONENTS = {
+    "libfreetype": "freetype", "libass": "libass", "openssl": "openssl", "FFmpeg": "ffmpeg", "libmpv": "mpv",
+}
 PLATFORMS = ("ios", "isimulator", "maccatalyst", "macos", "tvos", "tvsimulator")
 ASSET_BASE = "https://github.com/edde746/mpv-build/releases/download/binaries-apple"
 # The publish run the record verbs stamp in these scenarios, and a later one.
@@ -97,6 +100,14 @@ VERSIONS = {
             "platforms": ["apple", "android", "linux", "windows"],
             # An override for another group must not touch apple's key.
             "overrides": {"android": {"version": "0.18.3-ndk"}},
+        },
+        "freetype": {
+            "kind": "git",
+            "version": "2.15.0",
+            "url": "https://github.com/freetype/freetype",
+            "ref": "VER-2-15-0",
+            "provenance": "test fixture",
+            "platforms": ["apple", "android"],
         },
         "openssl": {
             "kind": "git",
@@ -175,6 +186,8 @@ def make_repo(directory):
     (build_scripts / "Package.swift").write_text("// build scripts package\n", encoding="utf-8")
     (build_scripts / "XCFrameworkBuild" / "base.swift").write_text("// base\n", encoding="utf-8")
     (build_scripts / "XCFrameworkBuild" / "main.swift").write_text("// main\n", encoding="utf-8")
+    (repo / "platforms").mkdir()
+    (repo / "platforms" / "ffmpeg-deny.txt").write_text("decoder=a\n", encoding="utf-8")
     (repo / "scripts" / "merge_xcframeworks.py").write_text("# merge\n", encoding="utf-8")
 
     # mpv and ffmpeg carry patches; libass deliberately has no patches/ dir at
@@ -244,7 +257,7 @@ def apple_libraries(repo):
 #    unified layout has landed.
 if (root / "versions.json").is_file() and (root / "toolchain" / "apple.txt").is_file():
     real = keys(root)
-    check(sorted(real) == ["FFmpeg", "libass", "libmpv", "openssl"], f"real repo keys: {sorted(real)}")
+    check(sorted(real) == ["FFmpeg", "libass", "libfreetype", "libmpv", "openssl"], f"real repo keys: {sorted(real)}")
     check(
         all(
             len(value) == 12 and all(c in "0123456789abcdef" for c in value)
@@ -452,7 +465,7 @@ with tempfile.TemporaryDirectory() as tmp:
 with tempfile.TemporaryDirectory() as tmp:
     repo = make_repo(tmp)
     stale = run(repo, "stale", "--platform-group", "apple").stdout.split()
-    check(sorted(stale) == ["FFmpeg", "libass", "libmpv", "openssl"], f"a fresh repo is all stale: {stale}")
+    check(sorted(stale) == ["FFmpeg", "libass", "libfreetype", "libmpv", "openssl"], f"a fresh repo is all stale: {stale}")
     run(repo, "verify", expect=1)
 
     publish(repo)

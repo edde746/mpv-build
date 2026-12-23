@@ -39,17 +39,17 @@ key hashes, which is the set the artifact links, but NOT_SHIPPED), plus any
 named. Packaging runs it on the staged artifact.
 
 `apple` collects the Apple package's texts into Sources/_MPVKit/licenses/, the
-resources of its _MPVKit target, which SwiftPM copies into every app that
-links MPVKit (MPVKit__MPVKit.bundle/licenses/<component>/). The Apple build
-compiles only mpv, FFmpeg, libass, OpenSSL and SpatialAudioBridge; the rest
+resources of its _MPVKit target, which SwiftPM copies into every app that links
+MPVKit (MPVKit__MPVKit.bundle/licenses/<component>/). The Apple build compiles
+only mpv, FFmpeg, libass, FreeType, OpenSSL and SpatialAudioBridge; the rest
 are prebuilt XCFrameworks that carry no licence text. So `apple` fetches each
 versions.json component whose platforms include apple at the commit it was
 built from: a git pin's own, a prebuilt's `upstream` one with its `vendored`
-subtrees at their paths (from `mirror` when `url` fails). It adds rust-std
-from the Rust toolchain toolchain/apple.txt pins, collects them all and checks
-that exactly those folders are there. `apple --check` collects into a
-temporary directory instead and fails, naming each file, unless
-Sources/_MPVKit/licenses/ holds exactly those bytes.
+subtrees at their paths (from `mirror` when `url` fails). It adds rust-std from
+the Rust toolchain toolchain/apple.txt pins, collects them all and checks that
+exactly those folders are there. `apple --check` collects into a temporary
+directory instead and fails, naming each file, unless Sources/_MPVKit/licenses/
+holds exactly those bytes.
 
 This file decides bytes of every group.json group's artifact, so each of
 their drivers lists it and their keys move with it. The Apple texts are not an
@@ -127,15 +127,7 @@ RULES = {
     # from. The source is the pinned toolchain's share/doc/rust.
     "rust-std": Rule(root=False, files=("COPYRIGHT-library.html",)),
     # Apple components (`apple`). Their prebuilts are read from the upstream source trees versions.json names.
-    # FreeType 2.12.1: freetype's texts, from before the autofitter took in HarfBuzz code.
-    "libfreetype": Rule(
-        files=("docs/FTL.TXT", "docs/GPLv2.TXT", "src/bdf/README", "src/pcf/README"),
-        excerpts=(
-            ("src/base/fthash.c", "Copyright 2000", MIT_END),
-            ("src/gzip/zlib.h", "Copyright (C) 1995-", "madler@alumni.caltech.edu"),
-        ),
-    ),
-    # HarfBuzz 8.1.1, as harfbuzz.
+    # As harfbuzz.
     "libharfbuzz": Rule(files=("src/ms-use/COPYING",)),
     # The libudfread it embeds (-Dembed_udfread=true).
     "libbluray": Rule(trees=("contrib/libudfread",)),

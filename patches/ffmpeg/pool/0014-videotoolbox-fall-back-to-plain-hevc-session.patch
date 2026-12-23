@@ -15,16 +15,31 @@ renders it correctly.
 Key the per-frame Dolby Vision handling (RPU forwarding, attachment
 preservation and tagging) off the live session codec type instead of
 the stream side data, so a downgraded session is treated exactly like
-a plain HEVC one.
+a plain HEVC one. The decoded frame carries that state to its
+post-processing, which with frame threads runs on a context without a
+session.
+
+A session can also open and then decode nothing, as for a stream whose
+RPUs are missing altogether. When the first keyframe it is given fails,
+retry that picture with a plain HEVC session and stay with it if it
+decodes.
 ---
  libavcodec/videotoolbox.c | 115 ++++++++++++++++++++++++++++++++++------------
  1 file changed, 85 insertions(+), 30 deletions(-)
 
 diff --git a/libavcodec/videotoolbox.c b/libavcodec/videotoolbox.c
-index 933ac15..82c01b5 100644
+index defcc38..ff95db9 100644
 --- a/libavcodec/videotoolbox.c
 +++ b/libavcodec/videotoolbox.c
-@@ -122,7 +122,7 @@ int ff_videotoolbox_buffer_append(VTContext *vtctx,
+@@ -71,6 +71,7 @@ enum { kCMVideoCodecType_DolbyVisionHEVC_FF = 'dvh1' };
+ typedef struct VTHWFrame {
+     CVPixelBufferRef pixbuf;
+     AVBufferRef *hw_frames_ctx;
++    int dovi; ///< decoded by a Dolby Vision session
+ } VTHWFrame;
+ 
+ static void videotoolbox_buffer_release(void *opaque, uint8_t *data)
+@@ -122,7 +123,7 @@ int ff_videotoolbox_buffer_append(VTContext *vtctx,
      return 0;
  }
  
@@ -33,16 +48,32 @@ index 933ac15..82c01b5 100644
  static void videotoolbox_dovi_tag_output_attachments(AVCodecContext *avctx,
                                                       CVPixelBufferRef pixbuf);
  
-@@ -142,7 +142,7 @@ static int videotoolbox_postproc_frame(void *avctx, AVFrame *frame)
+@@ -142,10 +143,9 @@ static int videotoolbox_postproc_frame(void *avctx, AVFrame *frame)
      frame->crop_top = 0;
      frame->crop_bottom = 0;
  
 -    if (!videotoolbox_dovi_should_preserve_attachments(avctx) &&
-+    if (!videotoolbox_session_is_dovi(avctx) &&
++    if (!ref->dovi &&
          (ret = av_vt_pixbuf_set_attachments(avctx, ref->pixbuf, frame)) < 0)
          return ret;
-     videotoolbox_dovi_tag_output_attachments(avctx, ref->pixbuf);
-@@ -876,9 +876,17 @@ static int videotoolbox_dovi_is_apple_hevc(const AVDOVIDecoderConfigurationRecor
+-    videotoolbox_dovi_tag_output_attachments(avctx, ref->pixbuf);
+ 
+     frame->data[3] = (uint8_t*)ref->pixbuf;
+ 
+@@ -577,6 +577,12 @@ static int videotoolbox_buffer_create(AVCodecContext *avctx, AVFrame *frame)
+     ref->pixbuf = vtctx->frame;
+     vtctx->frame = NULL;
+ 
++    // Not left to videotoolbox_postproc_frame(): the context that runs on has
++    // no session to ask with frame threads, and this one may have been
++    // replaced by then.
++    ref->dovi = videotoolbox_session_is_dovi(avctx);
++    videotoolbox_dovi_tag_output_attachments(avctx, ref->pixbuf);
++
+     // Old API code path.
+     if (!vtctx->cached_hw_frames_ctx)
+         return 0;
+@@ -875,9 +881,17 @@ static int videotoolbox_dovi_is_apple_hevc(const AVDOVIDecoderConfigurationRecor
      }
  }
  
@@ -62,7 +93,7 @@ index 933ac15..82c01b5 100644
  }
  
  static int videotoolbox_dovi_is_hlg(const AVDOVIDecoderConfigurationRecord *dovi)
-@@ -902,6 +910,9 @@ static void videotoolbox_dovi_tag_output_attachments(AVCodecContext *avctx,
+@@ -901,6 +915,9 @@ static void videotoolbox_dovi_tag_output_attachments(AVCodecContext *avctx,
      CGColorSpaceRef colorspace;
      CFStringRef transfer_function;
  
@@ -72,7 +103,16 @@ index 933ac15..82c01b5 100644
      if (!videotoolbox_dovi_is_apple_hevc(dovi) ||
          !videotoolbox_dovi_has_hdr_compatible_base(dovi))
          return;
-@@ -1118,13 +1129,41 @@ static CFDictionaryRef videotoolbox_decoder_config_create(CMVideoCodecType codec
+@@ -979,6 +996,8 @@ static void videotoolbox_dovi_latch_conf(AVCodecContext *avctx)
+     if (vtctx->dovi.dv_profile == 7 &&
+         (mode == PLEZY_DOVI_DISABLED || mode == PLEZY_DOVI_HEVC_STRIP))
+         vtctx->dovi.rpu_present_flag = 0;
++    if (vtctx->dovi_rejected)
++        vtctx->dovi.rpu_present_flag = 0;
+ }
+ 
+ static int videotoolbox_dovi_needs_p81_conversion(const AVDOVIDecoderConfigurationRecord *dovi)
+@@ -1127,13 +1146,41 @@ static CFDictionaryRef videotoolbox_decoder_config_create(CMVideoCodecType codec
      return config_info;
  }
  
@@ -115,7 +155,7 @@ index 933ac15..82c01b5 100644
  
      if (!videotoolbox) {
          av_log(avctx, AV_LOG_ERROR, "hwaccel context is not set\n");
-@@ -1193,6 +1232,8 @@ static int videotoolbox_start(AVCodecContext *avctx)
+@@ -1204,6 +1251,8 @@ static int videotoolbox_start(AVCodecContext *avctx)
          break;
      }
  
@@ -124,7 +164,7 @@ index 933ac15..82c01b5 100644
  #if defined(MAC_OS_X_VERSION_10_9) && !TARGET_OS_IPHONE && (MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_X_VERSION_10_9) && AV_HAS_BUILTIN(__builtin_available)
      if (avctx->codec_id == AV_CODEC_ID_PRORES) {
          if (__builtin_available(macOS 10.9, *)) {
-@@ -1207,25 +1248,6 @@ static int videotoolbox_start(AVCodecContext *avctx)
+@@ -1218,25 +1267,6 @@ static int videotoolbox_start(AVCodecContext *avctx)
      }
  #endif
  
@@ -150,7 +190,7 @@ index 933ac15..82c01b5 100644
      buf_attr = videotoolbox_buffer_attributes_create(avctx->width,
                                                       avctx->height,
                                                       videotoolbox->cv_pix_fmt_type);
-@@ -1233,12 +1255,42 @@ static int videotoolbox_start(AVCodecContext *avctx)
+@@ -1244,12 +1274,42 @@ static int videotoolbox_start(AVCodecContext *avctx)
      decoder_cb.decompressionOutputCallback = videotoolbox_decoder_callback;
      decoder_cb.decompressionOutputRefCon   = avctx->internal->hwaccel_priv_data;
  
@@ -199,9 +239,45 @@ index 933ac15..82c01b5 100644
  
      if (!status && videotoolbox->cm_codec_type == kCMVideoCodecType_DolbyVisionHEVC_FF) {
          OSStatus property_status;
-@@ -1420,6 +1472,9 @@ static int videotoolbox_hevc_append_dovi_rpus(AVCodecContext *avctx)
-     const AVDOVIDecoderConfigurationRecord *dovi = videotoolbox_dovi_get_conf(avctx);
-     int convert_p7 = videotoolbox_dovi_needs_p81_conversion(dovi);
+@@ -1323,20 +1383,27 @@ static const char *videotoolbox_error_string(OSStatus status)
+     return "unknown";
+ }
+ 
++static int videotoolbox_reconfig(AVCodecContext *avctx)
++{
++    VTContext *vtctx = avctx->internal->hwaccel_priv_data;
++
++    if (!vtctx->reconfig_needed)
++        return 0;
++
++    vtctx->reconfig_needed = false;
++    av_log(avctx, AV_LOG_VERBOSE, "VideoToolbox decoder needs reconfig, restarting..\n");
++    videotoolbox_stop(avctx);
++    return videotoolbox_start(avctx) ? AVERROR_EXTERNAL : 0;
++}
++
+ int ff_videotoolbox_common_end_frame(AVCodecContext *avctx, AVFrame *frame)
+ {
+     OSStatus status;
+     AVVideotoolboxContext *videotoolbox = videotoolbox_get_context(avctx);
+     VTContext *vtctx = avctx->internal->hwaccel_priv_data;
+ 
+-    if (vtctx->reconfig_needed == true) {
+-        vtctx->reconfig_needed = false;
+-        av_log(avctx, AV_LOG_VERBOSE, "VideoToolbox decoder needs reconfig, restarting..\n");
+-        videotoolbox_stop(avctx);
+-        if (videotoolbox_start(avctx) != 0) {
+-            return AVERROR_EXTERNAL;
+-        }
+-    }
++    if (videotoolbox_reconfig(avctx) < 0)
++        return AVERROR_EXTERNAL;
+ 
+     if (!videotoolbox->session || !vtctx->bitstream || !vtctx->bitstream_size)
+         return AVERROR_INVALIDDATA;
+@@ -1430,6 +1497,9 @@ static int videotoolbox_hevc_append_dovi_rpus(AVCodecContext *avctx)
+     VTContext *vtctx = avctx->internal->hwaccel_priv_data;
+     int appended = 0;
  
 +    if (!videotoolbox_session_is_dovi(avctx))
 +        return 0;
@@ -209,3 +285,76 @@ index 933ac15..82c01b5 100644
      if (!videotoolbox_dovi_is_apple_hevc(dovi))
          return 0;
  
+@@ -1470,16 +1540,55 @@ static int videotoolbox_hevc_decode_params(AVCodecContext *avctx,
+     return videotoolbox_common_decode_slice(avctx, buffer, size);
+ }
+ 
++/* VideoToolbox can open a Dolby Vision session and then decode nothing with
++ * it, for one because the stream has a configuration record but no RPUs. Give
++ * the first keyframe such a session fails to a plain HEVC session, and stay
++ * with that if it decodes the picture. `size` is that of the access unit
++ * without its RPUs. */
++static int videotoolbox_hevc_retry_without_dovi(AVCodecContext *avctx,
++                                                AVFrame *frame, int size)
++{
++    VTContext *vtctx = avctx->internal->hwaccel_priv_data;
++    int ret;
++
++    av_log(avctx, AV_LOG_WARNING,
++           "Dolby Vision VideoToolbox session decoded nothing; "
++           "retrying as plain HEVC.\n");
++    vtctx->bitstream_size  = size;
++    vtctx->dovi_rejected   = true;
++    vtctx->reconfig_needed = true;
++    ret = ff_videotoolbox_common_end_frame(avctx, frame);
++    if (ret < 0) {
++        // Dolby Vision was not what failed.
++        vtctx->dovi_rejected   = false;
++        vtctx->reconfig_needed = true;
++    }
++    return ret;
++}
++
+ static int videotoolbox_hevc_end_frame(AVCodecContext *avctx)
+ {
+     HEVCContext *h = avctx->priv_data;
+     AVFrame *frame = h->cur_frame->f;
+     VTContext *vtctx = avctx->internal->hwaccel_priv_data;
++    int size = vtctx->bitstream_size;
+     int ret;
+ 
+-    ret = videotoolbox_hevc_append_dovi_rpus(avctx);
++    // The session that decodes this picture decides whether it gets its RPUs.
++    ret = videotoolbox_reconfig(avctx);
++    if (ret >= 0)
++        ret = videotoolbox_hevc_append_dovi_rpus(avctx);
+     if (ret >= 0)
+         ret = ff_videotoolbox_common_end_frame(avctx, frame);
++    if (videotoolbox_session_is_dovi(avctx)) {
++        if (ret >= 0)
++            vtctx->dovi_works = true;
++        else if (ret == AVERROR_UNKNOWN && !vtctx->dovi_works &&
++                 h->first_nal_type >= HEVC_NAL_BLA_W_LP &&
++                 h->first_nal_type <= HEVC_NAL_RSV_IRAP_VCL23 &&
++                 videotoolbox_dovi_has_hdr_compatible_base(&vtctx->dovi))
++            ret = videotoolbox_hevc_retry_without_dovi(avctx, frame, size);
++    }
+     vtctx->bitstream_size = 0;
+     return ret;
+ }
+diff --git a/libavcodec/vt_internal.h b/libavcodec/vt_internal.h
+index 81bd2c5..edaea12 100644
+--- a/libavcodec/vt_internal.h
++++ b/libavcodec/vt_internal.h
+@@ -58,6 +58,11 @@ typedef struct VTContext {
+     uint8_t                    *dovi_rpu;
+     unsigned                    dovi_rpu_size;
+     unsigned                    dovi_rpu_allocated;
++
++    // A Dolby Vision session has decoded a picture.
++    bool                        dovi_works;
++    // Open plain HEVC sessions for this Dolby Vision stream.
++    bool                        dovi_rejected;
+ } VTContext;
+ 
+ int ff_videotoolbox_alloc_frame(AVCodecContext *avctx, AVFrame *frame);

@@ -32,10 +32,10 @@ Its vo_mediacodec.c side is folded into
 whole file.
 
 diff --git a/player/video.c b/player/video.c
-index 0e1ac29..6f9aec7 100644
+index be4d80391f..e33846cda1 100644
 --- a/player/video.c
 +++ b/player/video.c
-@@ -453,11 +453,34 @@ static void add_new_frame(struct MPContext *mpctx, struct mp_image *frame)
+@@ -506,11 +506,34 @@ static void add_new_frame(struct MPContext *mpctx, struct mp_image *frame)
          handle_new_frame(mpctx);
  }
  
@@ -71,9 +71,9 @@ index 0e1ac29..6f9aec7 100644
  }
  
  // Fill mpctx->next_frames[] with a newly filtered or decoded image.
-@@ -487,7 +510,9 @@ static int video_output_image(struct MPContext *mpctx, bool *logical_eof)
+@@ -545,7 +568,9 @@ static int video_output_image(struct MPContext *mpctx, bool *logical_eof)
+     if (vo_c->is_sparse)
          hrseek = false;
-     }
  
 -    if (have_new_frame(mpctx, false))
 +    // A frame may already be queueable while decoding runs a frame further
@@ -82,9 +82,9 @@ index 0e1ac29..6f9aec7 100644
          return VD_NEW_FRAME;
  
      // Get a new frame if we need one.
-@@ -990,6 +1015,37 @@ static void calculate_frame_duration(struct MPContext *mpctx)
-     // rounding error into the opposite direction.
-     double tolerance = 0.001 * 3 + 0.0001;
+@@ -1048,6 +1073,37 @@ static void calculate_frame_duration(struct MPContext *mpctx)
+     // by "unrounding" frame durations, or if not possible, approximating them.
+     double tolerance = MP_PTS_ROUNDING_TOLERANCE;
  
 +    // A VO_CAP_OWN_TIMING VO gets a frame before the next one is decoded
 +    // (get_queue_frames), so the previous frame's duration may have been a
@@ -121,10 +121,10 @@ index 0e1ac29..6f9aec7 100644
      int num_dur = 0;
      for (int n = 1; n < mpctx->num_past_frames; n++) {
 diff --git a/video/out/vo.h b/video/out/vo.h
-index 9d340f7..ad48547 100644
+index e0136f3a3c..d3689461fc 100644
 --- a/video/out/vo.h
 +++ b/video/out/vo.h
-@@ -210,6 +210,10 @@ enum {
+@@ -213,6 +213,10 @@ enum {
      VO_CAP_FRAMEOWNER   = 1 << 5,
      // VO does handle mp_image_params.vflip
      VO_CAP_VFLIP        = 1 << 6,

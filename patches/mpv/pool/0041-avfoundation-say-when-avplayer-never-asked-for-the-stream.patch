@@ -12,10 +12,10 @@ The output now records whether the current item's resource loader was called
 and, when it was not, says so with both messages. Behavior is unchanged.
 
 diff --git a/audio/out/ao_avfoundation.m b/audio/out/ao_avfoundation.m
-index efb820e..f95525d 100644
+index fe84b36..903b582 100644
 --- a/audio/out/ao_avfoundation.m
 +++ b/audio/out/ao_avfoundation.m
-@@ -105,6 +105,7 @@ - (void)invalidate;
+@@ -106,6 +106,7 @@ struct priv {
      bool avp_rate_applied;       // rate 1 has been handed to AVPlayer
      bool avp_start_seeked;       // seek-to-start workaround already tried
      bool avp_eof;
@@ -23,7 +23,7 @@ index efb820e..f95525d 100644
      int64_t avp_start_deadline;  // mp_time_ns() deadline; -1 = healthy
      int64_t avp_primed_pts;      // es_pts at the last observed priming progress
      int avp_last_item_status;    // last logged AVPlayerItemStatus
-@@ -482,6 +483,18 @@ static void avp_serve_requests(struct ao *ao)
+@@ -485,6 +486,18 @@ static void avp_serve_requests(struct ao *ao)
      }
  }
  
@@ -42,7 +42,7 @@ index efb820e..f95525d 100644
  // Apply the desired transport state, with the startup workaround: prime the
  // player, and when the playhead refuses to move, first seek to the stream
  // start, then give up and fall back to PCM.
-@@ -531,6 +544,7 @@ static void avp_update_transport(struct ao *ao)
+@@ -544,6 +557,7 @@ static void avp_update_transport(struct ao *ao)
          return;
      if (!p->avp_start_seeked) {
          MP_WARN(ao, "playback did not engage; seeking to the stream start\n");
@@ -50,7 +50,7 @@ index efb820e..f95525d 100644
          p->avp_start_seeked = true;
          p->avp_start_deadline = now + AVP_START_GRACE_NS;
          [p->item seekToTime:kCMTimeZero completionHandler:nil];
-@@ -538,6 +552,7 @@ static void avp_update_transport(struct ao *ao)
+@@ -551,6 +565,7 @@ static void avp_update_transport(struct ao *ao)
          return;
      }
      MP_ERR(ao, "native compressed playback did not start; falling back to PCM\n");
@@ -58,7 +58,7 @@ index efb820e..f95525d 100644
      spdif_reload(ao);
  }
  
-@@ -638,6 +653,7 @@ static void avp_create_item(struct ao *ao)
+@@ -677,6 +692,7 @@ static void avp_create_item(struct ao *ao)
      p->avp_rate_applied = false;
      p->avp_start_seeked = false;
      p->avp_primed_pts = 0;
@@ -66,14 +66,16 @@ index efb820e..f95525d 100644
      p->avp_start_deadline = 0; // armed by avp_update_transport
      p->avp_last_item_status = -1;
      p->avp_last_tcs = -1;
-@@ -1069,6 +1085,10 @@ - (BOOL)resourceLoader:(AVAssetResourceLoader *)resourceLoader
+@@ -1111,6 +1127,12 @@ static int control(struct ao *ao, enum aocontrol cmd, void *arg)
          if (!ao)
              return NO;
          struct priv *p = ao->priv;
 +        // Only the current item's loader counts: a call queued by a loader
-+        // torn down since must not vouch for its replacement.
-+        if (p->asset && resourceLoader == p->asset.resourceLoader)
-+            p->avp_loader_asked = true;
++        // torn down since must not vouch for its replacement, nor read its
++        // stream.
++        if (!p->asset || resourceLoader != p->asset.resourceLoader)
++            return NO;
++        p->avp_loader_asked = true;
          AVAssetResourceLoadingContentInformationRequest *info =
              request.contentInformationRequest;
          if (info) {

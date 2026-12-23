@@ -1,0 +1,262 @@
+Subject: [PATCH] avcodec/mediacodec: end a drain whose codec reports no end of stream
+
+Some codecs output their last frame and never the end of stream; Media3 names
+OMX.rk.video_decoder.avc up to API 25. The drain then never ends, and neither
+does the file. Since androidx/media 4481b3567e Media3 ends it itself, on every
+codec and API level, 100 ms after the last frame
+(MediaCodecRenderer.drainOutputBuffer). Do the same.
+
+The deadline runs only once no frame can be missing, so that a decoder that is
+merely slow is waited for as long as it takes. Media3 takes the frame with the
+largest timestamp for the last one. That holds for presentation times, which
+frames come out in the order of. Where timestamps are in decode order (0026,
+0113) a B-frame carries the largest and its anchor is still to come, so there
+every queued frame has to be out, or written off by 0026. The deadline runs
+from the last frame or from the end of stream going in, whichever is later,
+and only a dequeue that finds nothing after it ends the drain.
+
+Nothing wakes a host that waits for an asynchronous codec's report (0012)
+here, so for those 100 ms it is woken to ask again after each 8 ms wait, as
+with a synchronous codec.
+
+Private to this repository's players. scripts/test_mediacodec_{eos,paused}.c
+cover it.
+
+diff --git a/libavcodec/mediacodec_reorder.c b/libavcodec/mediacodec_reorder.c
+index 922329e..112b502 100644
+--- a/libavcodec/mediacodec_reorder.c
++++ b/libavcodec/mediacodec_reorder.c
+@@ -206,3 +206,12 @@ int64_t ff_mediacodec_reorder_output(MediaCodecReorder *r, int64_t pts)
+     trim(r);
+     return out;
+ }
++
++int ff_mediacodec_reorder_pending(const MediaCodecReorder *r)
++{
++    int pending = 0;
++
++    for (int i = 0; i < r->count; i++)
++        pending += r->slot[(r->head + i) % FF_MEDIACODEC_REORDER_SLOTS].state == SLOT_PENDING;
++    return pending;
++}
+diff --git a/libavcodec/mediacodec_reorder.h b/libavcodec/mediacodec_reorder.h
+index 260ed71..867c7a4 100644
+--- a/libavcodec/mediacodec_reorder.h
++++ b/libavcodec/mediacodec_reorder.h
+@@ -115,4 +115,7 @@ void ff_mediacodec_reorder_input(MediaCodecReorder *r, int64_t pts);
+  */
+ int64_t ff_mediacodec_reorder_output(MediaCodecReorder *r, int64_t pts);
+ 
++/** How many queued frames are still expected to be output; 0 when OFF. */
++int ff_mediacodec_reorder_pending(const MediaCodecReorder *r);
++
+ #endif /* AVCODEC_MEDIACODEC_REORDER_H */
+diff --git a/libavcodec/mediacodecdec_common.c b/libavcodec/mediacodecdec_common.c
+index e4c5063..18733d3 100644
+--- a/libavcodec/mediacodecdec_common.c
++++ b/libavcodec/mediacodecdec_common.c
+@@ -104,6 +104,11 @@
+ // frames, far past the time any stream it plays decodes a frame in.
+ #define MEDIACODEC_PARK_US 1000000
+ 
++// How long a codec that has output every frame may stay silent before the
++// drain ends without its end of stream: some codecs never report one. Media3's
++// limit, on every API level (MediaCodecRenderer.drainOutputBuffer, b/359634542).
++#define MEDIACODEC_EOS_TIMEOUT_US 100000
++
+ // Flush-generation timestamp tagging for asynchronous mode; see the
+ // asynchronous MediaCodec section below for why. Generations run from 1 to
+ // MEDIACODEC_GENERATIONS and start over: MediaCodec converts a tagged
+@@ -485,6 +490,33 @@ static MediaCodecInputTime *mediacodec_dec_input_find(MediaCodecDecContext *s, i
+     return best;
+ }
+ 
++// Whether no access unit queued since the flush can still come out as a frame.
++// Media3 asks for the frame with the largest timestamp, which is the last one
++// out as long as the timestamps are presentation times. Where they are in
++// decode order the frame with the largest one comes out before its anchor, so
++// there each frame counts: a decoder that is only slow is still waited for.
++static bool mediacodec_dec_all_output(const MediaCodecDecContext *s)
++{
++    unsigned count = FFMIN(s->input_times_next, FF_MEDIACODEC_INPUT_TIMES);
++
++    if (s->reorder.mode != FF_MEDIACODEC_REORDER_OFF)
++        return !ff_mediacodec_reorder_pending(&s->reorder);
++    for (unsigned i = 0; i < count; i++) {
++        const MediaCodecInputTime *in = &s->input_times[i];
++        if (!in->output && (in->no_pts || in->pts > s->last_output_pts))
++            return false;
++    }
++    return true;
++}
++
++// Start the wait for the end of stream over: it was just queued, or a frame
++// came out after it was.
++static void mediacodec_dec_await_eos(MediaCodecDecContext *s)
++{
++    s->eos_due = mediacodec_dec_all_output(s);
++    s->eos_deadline = av_gettime_relative() + MEDIACODEC_EOS_TIMEOUT_US;
++}
++
+ // The timestamp (in microseconds, untagged) to queue an access unit with.
+ // MediaCodec has no value for a missing one, and what it is given it echoes:
+ // a packet without a PTS goes in with its DTS or, without that either, just
+@@ -1291,11 +1323,12 @@ static void mediacodec_dec_uninit_async(MediaCodecDecContext *s)
+ // source of its own. A host that has one is woken by the codec's next output,
+ // the end of a drain included. Holding it here meanwhile holds whatever waits
+ // on its decoding thread, and while it keeps the codec's output buffers (a
+-// paused player) a drain does not end.
++// paused player) a drain does not end. Only an end of stream that may never be
++// reported is polled for, which ff_mediacodec_dec_busy keeps going.
+ static int mediacodec_dec_may_block(MediaCodecDecContext *s)
+ {
+     // async_lock held.
+-    return !s->wakeup;
++    return !s->wakeup || s->eos_due;
+ }
+ 
+ // Wait for a queued notification for at most timeout_us. Returns 0 when
+@@ -1334,7 +1367,8 @@ int ff_mediacodec_dec_host_polls(MediaCodecDecContext *s)
+ }
+ 
+ // The codec answered busy on both ports to a host that registered a wakeup.
+-// In asynchronous mode its next report wakes the host. A synchronous codec
++// In asynchronous mode its next report wakes the host, except for an end of
++// stream that is due, which has a deadline to be ended at. A synchronous codec
+ // reports nothing, so the host is woken here to ask again at once -- the
+ // dequeue that just found nothing is what paces those calls -- for as long
+ // as the codec may still be working. One that has handed out nothing for
+@@ -1347,8 +1381,14 @@ void ff_mediacodec_dec_busy(MediaCodecDecContext *s)
+     int64_t now;
+     uint64_t mark;
+ 
+-    if (s->async_mode)
++    if (s->async_mode) {
++        if (s->eos_due) {
++            ff_mutex_lock(&s->async_lock);
++            mediacodec_dec_wake_host(s);
++            ff_mutex_unlock(&s->async_lock);
++        }
+         return;
++    }
+     now = av_gettime_relative();
+     ff_mutex_lock(&s->async_lock);
+     mark = s->progress + s->released;
+@@ -1357,7 +1397,7 @@ void ff_mediacodec_dec_busy(MediaCodecDecContext *s)
+         s->stall_mark = mark;
+         s->stall_start = now;
+     }
+-    s->parked = atomic_load(&s->hw_buffer_count) > 0 &&
++    s->parked = !s->eos_due && atomic_load(&s->hw_buffer_count) > 0 &&
+                 now - s->stall_start >= MEDIACODEC_PARK_US;
+     if (!s->parked)
+         mediacodec_dec_wake_host(s);
+@@ -1506,6 +1546,7 @@ static int mediacodec_dec_flush_codec(AVCodecContext *avctx, MediaCodecDecContex
+     s->draining = 0;
+     s->flushing = 0;
+     s->eos = 0;
++    s->eos_due = false;
+     atomic_fetch_add(&s->serial, 1);
+     atomic_init(&s->hw_buffer_count, 0);
+     s->current_input_buffer = -1;
+@@ -1514,6 +1555,7 @@ static int mediacodec_dec_flush_codec(AVCodecContext *avctx, MediaCodecDecContex
+     s->pending_drops = 0;
+     ff_mediacodec_reorder_flush(&s->reorder);
+     s->input_times_next = 0;
++    s->last_output_pts = INT64_MIN;
+ 
+     status = ff_AMediaCodec_flush(codec);
+     if (status < 0) {
+@@ -1718,6 +1760,7 @@ int ff_mediacodec_dec_init(AVCodecContext *avctx, MediaCodecDecContext *s,
+     atomic_init(&s->rendered_tail, 0);
+     s->rendered_source = "off:surface";
+     s->current_input_buffer = -1;
++    s->last_output_pts = INT64_MIN;
+     ff_mutex_init(&s->async_lock, NULL);
+     ff_cond_init(&s->async_cond, NULL);
+ 
+@@ -1880,6 +1923,7 @@ int ff_mediacodec_dec_send(AVCodecContext *avctx, MediaCodecDecContext *s,
+                    "Queued empty EOS input buffer %zd with flags=%d\n", index, flags);
+ 
+             s->draining = 1;
++            mediacodec_dec_await_eos(s);
+             return 0;
+         }
+ 
+@@ -1950,6 +1994,10 @@ again:
+         output_dequeue_timeout_us = OUTPUT_DEQUEUE_FIRST_TIMEOUT_US;
+     }
+ 
++    if (s->eos_due)
++        output_dequeue_timeout_us = av_clip64(s->eos_deadline - av_gettime_relative(),
++                                              0, output_dequeue_timeout_us);
++
+     ret = mediacodec_dec_dequeue_output(s, &index, &info, &timing, output_dequeue_timeout_us);
+     if (ret < 0)
+         return ret;
+@@ -1978,9 +2026,12 @@ again:
+         }
+ 
+         if (info.size) {
++            MediaCodecInputTime *in = mediacodec_dec_input_find(s, info.presentationTimeUs);
++
++            if (in)
++                in->output = true;
++            s->last_output_pts = info.presentationTimeUs;
+             if (s->surface) {
+-                const MediaCodecInputTime *in =
+-                    mediacodec_dec_input_find(s, info.presentationTimeUs);
+                 timing.input_ns = in ? in->ns : 0;
+                 timing.dequeue_ns = mediacodec_monotonic_ns();
+                 timing.held_buffers = atomic_load(&s->hw_buffer_count);
+@@ -2002,6 +2053,8 @@ again:
+             }
+ 
+             s->output_buffer_count++;
++            if (s->draining)
++                mediacodec_dec_await_eos(s);
+             return 0;
+         } else {
+             status = ff_AMediaCodec_releaseOutputBuffer(codec, index, 0);
+@@ -2041,6 +2094,10 @@ again:
+         ff_AMediaCodec_cleanOutputBuffers(codec);
+     } else if (ret == MEDIACODEC_OUTPUT_END_OF_STREAM) {
+         s->eos = 1;
++    } else if (s->eos_due && av_gettime_relative() >= s->eos_deadline) {
++        av_log(avctx, AV_LOG_WARNING, "No end of stream %d ms after the last frame; "
++               "ending the drain\n", MEDIACODEC_EOS_TIMEOUT_US / 1000);
++        s->eos = 1;
+     } else {
+         if (s->draining && output_dequeue_timeout_us == OUTPUT_DEQUEUE_BLOCK_TIMEOUT_US) {
+             av_log(avctx, AV_LOG_ERROR, "Failed to dequeue output buffer within %" PRIi64 "ms "
+diff --git a/libavcodec/mediacodecdec_common.h b/libavcodec/mediacodecdec_common.h
+index e3740b7..9558f5d 100644
+--- a/libavcodec/mediacodecdec_common.h
++++ b/libavcodec/mediacodecdec_common.h
+@@ -66,6 +66,7 @@ typedef struct MediaCodecInputTime {
+     int64_t pts;   // the tagged timestamp the codec echoes on output
+     int64_t ns;    // when the access unit was queued
+     bool no_pts;   // the packet had no PTS: `pts` is made up
++    bool output;   // the codec has output its frame
+ } MediaCodecInputTime;
+ 
+ typedef struct MediaCodecDecContext {
+@@ -85,6 +86,10 @@ typedef struct MediaCodecDecContext {
+     int draining;
+     int flushing;
+     int eos;
++    // Draining with every frame out: the codec has until eos_deadline
++    // (av_gettime_relative) to report the end of stream. Decoding thread only.
++    bool eos_due;
++    int64_t eos_deadline;
+     // Packets still to be dropped while waiting for a key frame, after an
+     // oversized access unit was dropped and the codec flushed; 0 when not.
+     int key_wait;
+@@ -191,6 +196,7 @@ typedef struct MediaCodecDecContext {
+     // Decoding thread only.
+     MediaCodecInputTime input_times[FF_MEDIACODEC_INPUT_TIMES];
+     unsigned input_times_next;
++    int64_t last_output_pts;  // tagged; the last frame's, INT64_MIN after a flush
+ } MediaCodecDecContext;
+ 
+ /**

@@ -8,7 +8,8 @@
 # frame-space osd core" region, which is deliberately freestanding C) and
 # compiled into a harness that models the letterboxed window-space geometry they
 # replace, libass line placement, and the composite path vo_avfoundation then
-# takes. See test_avf_pip_frame_space_osd.c for the scenarios and invariants.
+# takes. The values that composite writes over HDR (the "avf hdr osd core"
+# region) are checked with it. See test_avf_pip_frame_space_osd.c for the scenarios and invariants.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -21,7 +22,10 @@ trap 'rm -rf "$workdir"' EXIT
 python3 "$root/scripts/extract.py" region "$patch_file" "$workdir/frame_space_core.inc" \
     --start "avf frame-space osd core" --patch --added-only \
     --require "avf_frame_space_geometry" --require "avf_map_subtitle_rect"
+python3 "$root/scripts/extract.py" region "$patch_file" "$workdir/hdr_osd_core.inc" \
+    --start "avf hdr osd core" --patch --added-only \
+    --require "avf_hdr_osd_convert"
 cc -O2 -std=c11 -Wall -Wextra -Werror -I"$workdir" \
-    -o "$workdir/test" "$root/scripts/test_avf_pip_frame_space_osd.c"
+    -o "$workdir/test" "$root/scripts/test_avf_pip_frame_space_osd.c" -lm
 
 "$workdir/test"

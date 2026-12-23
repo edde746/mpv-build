@@ -1,0 +1,62 @@
+From: edde746 <86283021+edde746@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 17:00:00 +0100
+Subject: [PATCH] avformat/http: do not repeat a body that starts over
+
+With reconnect_streamed, a reply without ranges that is cut off is asked for
+again from its start, and the new body was appended to the part already
+read: an HLS segment came out as its first half followed by the whole of it
+("Packet corrupt", decoding errors), a file played from its beginning in the
+middle of itself.
+
+Read and drop the bytes that were already returned when the new body has
+the same known size as the one that was cut off. A body of unknown size is
+appended as before: a live stream goes on with new data there. Replies with
+ranges resume where they stopped and never get here.
+
+test_http_persistent.sh covers it (test_http_reconnect.c). Not upstream
+(master of 2026-12-23), which instead does not pass reconnect_streamed on to
+the segments of a playlist (7ead35445b).
+
+diff --git a/libavformat/http.c b/libavformat/http.c
+index 0502048e7d..28a94fb8d2 100644
+--- a/libavformat/http.c
++++ b/libavformat/http.c
+@@ -2223,6 +2223,7 @@ static int http_read_stream(URLContext *h, uint8_t *buf, int size)
+     int reconnect_delay_total = 0;
+     int conn_attempts = 1;
+     int64_t outage_start = 0;
++    uint64_t delivered = 0, delivered_size = 0;
+ 
+     if (s->end_of_resource)
+         return AVERROR_EOF;
+@@ -2312,6 +2313,10 @@ retry:
+         reconnect_delay = next_reconnect_delay(s, reconnect_delay);
+         conn_attempts++;
+         s->failed = 1;
++        if (h->is_streamed && s->filesize != UINT64_MAX && s->off > delivered) {
++            delivered      = s->off;
++            delivered_size = s->filesize;
++        }
+         seek_ret = http_seek_internal(h, target, SEEK_SET, 1, outage_start);
+         /* A failed reopen restored the old connection. Keep the reopen error
+          * instead of reading old_hd (which would turn e.g. HTTP 503 into EOF),
+@@ -2333,6 +2338,19 @@ retry:
+             break;
+         }
+ 
++        /* Without ranges the body starts over: drop what the caller has. A body
++         * of another size, or of none stated, is taken for another one. */
++        while (s->off < delivered && s->filesize == delivered_size) {
++            read_ret = http_buf_read(h, buf, FFMIN(size, delivered - s->off));
++            if (read_ret <= 0)
++                break;
++        }
++        if (s->off < delivered && s->filesize == delivered_size) {
++            if (read_ret >= 0)
++                read_ret = AVERROR(EIO);
++            continue;
++        }
++
+         read_ret = http_buf_read(h, buf, size);
+     }
+ 

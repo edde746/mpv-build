@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "mediacodec_osd_core.inc"
 
@@ -26,6 +27,7 @@ struct osd_ahead {
     uint64_t served_seq, served_epoch;
     bool served_waiter;
     uint64_t settled_id, settled_epoch;
+    bool posted_content;
     struct osd_ahead_stats stats;
     struct osd_slot slots[OSD_SLOTS];
     int lock, wakeup;
@@ -34,12 +36,20 @@ struct osd_ahead {
         void (*result_posted)(void *ctx);
     } cb;
 };
-struct sub_bitmap_list { int change_id; };
+#define MAX_OSD_PARTS 5
+struct sub_bitmaps { int render_index, change_id; };
+struct sub_bitmap_list {
+    int64_t change_id;
+    struct sub_bitmaps **items;
+    int num_items;
+};
 struct osd_render_state {
     bool force_full, rendered;
     int64_t posted_change_id;
     int posted_slot;
     struct osd_request last;
+    int posted_ids[MAX_OSD_PARTS];
+    int64_t last_change_id;
 };
 struct priv {
     struct osd_ahead osd; // first: the render seam recovers priv from it
@@ -58,10 +68,15 @@ static int64_t mp_time_ns(void) { return 0; }
 
 // Observable snapshots for an ended sign, a blank gap, and a later dialogue.
 // The render seam is a cue timeline, not an echo of the request timestamp.
+#define ITEMS(...) .items = (struct sub_bitmaps *[]){__VA_ARGS__}
+static struct sub_bitmaps sign_item = {.render_index = 0, .change_id = 2};
+static struct sub_bitmaps dialogue_item = {.render_index = 1, .change_id = 3};
 static struct sub_bitmap_list blank = {.change_id = 1};
-static struct sub_bitmap_list sign = {.change_id = 2};
-static struct sub_bitmap_list dialogue = {.change_id = 3};
-static struct sub_bitmap_list sign_and_dialogue = {.change_id = 4};
+static struct sub_bitmap_list sign = {.change_id = 2, .num_items = 1, ITEMS(&sign_item)};
+static struct sub_bitmap_list dialogue =
+    {.change_id = 3, .num_items = 1, ITEMS(&dialogue_item)};
+static struct sub_bitmap_list sign_and_dialogue =
+    {.change_id = 4, .num_items = 2, ITEMS(&sign_item, &dialogue_item)};
 static bool osd_render_pass(struct osd_ahead *s, struct osd_render_state *rs,
                             double pts, int slot)
 {
@@ -441,10 +456,6 @@ static void test_a_static_osd_settles_on_a_render_made_for_it(void)
     check(!osd_result_head(&p.osd.results) && osd_ahead_is_settled(&p.osd, 5),
           "an unchanged render keeps it settled and posts nothing");
 
-    p.osd.repeat_unchanged = true;
-    check(!osd_ahead_is_settled(&p.osd, 5), "a plane presented on every frame is never settled");
-    p.osd.repeat_unchanged = false;
-
     osd_ahead_file_request(&p.osd, (struct osd_request){
         .pts = 9.08, .seq = 103, .epoch = p.osd.epoch, .static_id = 5,
     });
@@ -499,8 +510,68 @@ static void test_a_static_osd_settles_on_a_render_made_for_it(void)
     check(!osd_ahead_is_settled(&p.osd, 9), "a render cancelled in flight settles nothing");
 }
 
+// A delayed plane is presented on every frame because its isolated updates
+// make the video judder: it settles only as long as it never showed anything.
+static void test_a_delayed_plane_settles_only_while_it_was_always_empty(void)
+{
+    struct priv p = warmed();
+    p.osd.repeat_unchanged = true;
+    static_request(&p, 9.0, 101, 5);
+    take(&p, &blank, publish(&p, 101));
+    check(osd_ahead_is_settled(&p.osd, 5), "an empty delayed plane settles");
+
+    static_request(&p, 10.02, 102, 6); // the sign
+    take(&p, &sign, publish(&p, 102));
+    check(!osd_ahead_is_settled(&p.osd, 6), "one that shows something does not");
+    static_request(&p, 10.03, 103, 6);
+    take(&p, &sign, publish(&p, 103));
+    static_request(&p, 10.06, 104, 7); // cleared
+    take(&p, &blank, publish(&p, 104));
+    check(!osd_ahead_is_settled(&p.osd, 7), "nor does it once cleared");
+    static_request(&p, 10.07, 105, 7);
+    take(&p, &blank, publish(&p, 105)); // it stays presented on every frame
+
+    p.osd.repeat_unchanged = false;
+    static_request(&p, 10.075, 106, 7);
+    check(osd_ahead_is_settled(&p.osd, 7), "without the delay it settles as any other");
+}
+
+// Two subtitle tracks whose ids move in opposite directions: the dedup gives
+// one a kept image's older id while the other has a new image. Their sum is
+// what it was, the frame is not.
+static void test_a_list_repeats_the_last_result_only_item_by_item(void)
+{
+    struct priv p = {.osd = {.epoch = 7, .present_slot = -1}};
+    struct osd_render_state *rs = &p.renderer;
+    struct sub_bitmaps a = {.render_index = 0, .change_id = 9};
+    struct sub_bitmaps b = {.render_index = 1, .change_id = 4};
+    struct sub_bitmap_list shown = {.num_items = 2, ITEMS(&a, &b)};
+    osd_number_list(rs, &shown);
+    check(shown.change_id != 0, "a list always has an id");
+    p.osd.slots[0].sbs = &shown;
+    check(osd_post_result(&p.osd, rs, 0, &(struct osd_request){.epoch = 7}),
+          "the result is queued");
+
+    struct sub_bitmap_list again = {.num_items = 2, ITEMS(&a, &b)};
+    osd_number_list(rs, &again);
+    check(again.change_id == shown.change_id, "the same items repeat the result's id");
+
+    struct sub_bitmaps a_back = {.render_index = 0, .change_id = 7};
+    struct sub_bitmaps b_new = {.render_index = 1, .change_id = 6};
+    struct sub_bitmap_list crossed = {.num_items = 2, ITEMS(&a_back, &b_new)};
+    osd_number_list(rs, &crossed);
+    check(crossed.change_id != shown.change_id,
+          "ids that cross with the same sum are a changed frame");
+
+    struct sub_bitmap_list one = {.num_items = 1, ITEMS(&a)};
+    osd_number_list(rs, &one);
+    check(one.change_id != shown.change_id && one.change_id != crossed.change_id,
+          "an object that went away is a changed frame, with an id of its own");
+}
+
 int main(void)
 {
+    test_a_list_repeats_the_last_result_only_item_by_item();
     test_flip_thread_presenter_takes_the_newest_flipped_result();
     test_warmed_images_require_timestamp_validation();
     test_three_pixel_states_survive_a_busy_presenter();
@@ -510,6 +581,7 @@ int main(void)
     test_queued_results_notify_the_presenter();
     test_delayed_plane_repeats_the_slot_on_screen();
     test_a_static_osd_settles_on_a_render_made_for_it();
+    test_a_delayed_plane_settles_only_while_it_was_always_empty();
     printf("mediacodec osd requests: all content scenarios passed\n");
     return 0;
 }

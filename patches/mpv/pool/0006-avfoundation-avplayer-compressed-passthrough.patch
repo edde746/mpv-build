@@ -1,5 +1,5 @@
 diff --git a/audio/out/ao_avfoundation.m b/audio/out/ao_avfoundation.m
-index 2a83027..fd174fd 100644
+index 567b73f09c..3382fda126 100644
 --- a/audio/out/ao_avfoundation.m
 +++ b/audio/out/ao_avfoundation.m
 @@ -25,6 +25,9 @@
@@ -12,7 +12,7 @@ index 2a83027..fd174fd 100644
  #import <AVFoundation/AVFoundation.h>
  #import <Foundation/Foundation.h>
  #import <CoreAudioTypes/CoreAudioTypes.h>
-@@ -38,15 +41,106 @@ @interface AVObserver : NSObject {
+@@ -38,7 +41,17 @@
  - (void)handleRestartNotification:(NSNotification*)notification;
  @end
  
@@ -30,9 +30,10 @@ index 2a83027..fd174fd 100644
      AVSampleBufferAudioRenderer *renderer;
      AVSampleBufferRenderSynchronizer *synchronizer;
      dispatch_queue_t queue;
-     CMAudioFormatDescriptionRef format_description;
-     AVObserver *observer;
+@@ -48,8 +61,92 @@ struct priv {
+     // only access on queue
      int64_t end_time_av;
+     bool paused;
 +
 +    // Compressed AC3/EAC3 sink. The raw elementary stream is served to an
 +    // AVPlayer through an AVAssetResourceLoader; the system's own Dolby
@@ -69,6 +70,7 @@ index 2a83027..fd174fd 100644
 +    int64_t es_head;             // stream offset of es_buf[0]
 +    int64_t es_pts;              // ns of audio appended since the item epoch
 +    bool avp_playing;            // desired transport state
++    int64_t avp_dry_pts;         // es_pts when the player ran out; 0 = it did not
 +    bool avp_rate_applied;       // rate 1 has been handed to AVPlayer
 +    bool avp_start_seeked;       // seek-to-start workaround already tried
 +    bool avp_eof;
@@ -97,6 +99,9 @@ index 2a83027..fd174fd 100644
 +#define AVP_START_MIN_NS    MP_TIME_S_TO_NS(1)
 +// Deadline for the playhead to move once the rate is applied.
 +#define AVP_START_GRACE_NS  MP_TIME_S_TO_NS(2)
++// What a player that ran dry needs to start again at the end of the stream,
++// where AVP_START_MIN_NS may never come. It leaves about 100 ms unplayed.
++#define AVP_EOF_MIN_NS      MP_TIME_MS_TO_NS(250)
 +// History kept behind the loader's read position for offset-0 restarts.
 +#define AVP_ES_HISTORY_BYTES (2 * 1024 * 1024)
 +// Total window: history + the time-bounded lead (~1.5 MB at the highest
@@ -107,7 +112,6 @@ index 2a83027..fd174fd 100644
 +// to PCM. A later successful PCM initialization clears this process-local
 +// handoff, allowing another track or playback session to try native audio.
 +static _Atomic bool spdif_format_latch[2];
-+static char avfoundation_queue_key;
 +
 +static int spdif_latch_index(int format)
 +{
@@ -119,7 +123,7 @@ index 2a83027..fd174fd 100644
  static int64_t CMTimeGetNanoseconds(CMTime time)
  {
      time = CMTimeConvertScale(time, 1000000000, kCMTimeRoundingMethod_Default);
-@@ -58,6 +161,398 @@ static CMTime CMTimeFromNanoseconds(int64_t time)
+@@ -61,6 +158,436 @@ static CMTime CMTimeFromNanoseconds(int64_t time)
      return CMTimeMake(time, 1000000000);
  }
  
@@ -250,11 +254,12 @@ index 2a83027..fd174fd 100644
 +    int real_sample_count = ao_read_data(ao, data, request_sample_count,
 +        p->es_pts - cur_time_av + cur_time_mp + time_delta, &eof, false, true);
 +    if (eof) {
++        // Streaming goes on: the core pauses only an AO that is streaming.
 +        p->avp_eof = true;
-+        ao_stop_streaming(ao);
 +    }
 +    if (real_sample_count == 0)
 +        return false;
++    p->avp_eof = eof;
 +    p->stash_len += real_sample_count * sstride;
 +
 +    // extract every complete IEC 61937 burst
@@ -381,8 +386,18 @@ index 2a83027..fd174fd 100644
 +        p->avp_start_deadline = now + AVP_START_GRACE_NS;
 +        return;
 +    }
-+    if (p->avp_start_deadline < 0)
++    if (p->avp_start_deadline < 0) {
++        // Play on after running dry, with enough of what came since. At the
++        // end of the stream no more may come than there is.
++        if (p->avp_dry_pts &&
++            (p->es_pts >= p->avp_dry_pts + MPMIN(AVP_START_MIN_NS, AVP_LEAD_NS / 2) ||
++             (p->avp_eof && p->es_pts - avp_current_time_ns(ao) >= AVP_EOF_MIN_NS)))
++        {
++            [p->player setRate:1];
++            p->avp_dry_pts = 0;
++        }
 +        return;
++    }
 +    if (avp_current_time_ns(ao) > 0) {
 +        p->avp_start_deadline = -1; // playing; nothing left to supervise
 +        return;
@@ -399,6 +414,22 @@ index 2a83027..fd174fd 100644
 +    }
 +    MP_ERR(ao, "native compressed playback did not start; falling back to PCM\n");
 +    spdif_reload(ao);
++}
++
++// A player that runs out of audio sets its own rate to 0 and does not play on
++// when more arrives; avp_update_transport() starts it again. Check before
++// feeding: a rate of 0 with the lead filled is the system's doing (an
++// interruption) and not to be undone here. That it is not filled is all there
++// is to go by: a player that stalls in its preroll goes back to 0.
++static void avp_check_dry(struct ao *ao)
++{
++    struct priv *p = ao->priv;
++
++    if (p->item && p->avp_playing && p->avp_start_deadline < 0 &&
++        !p->avp_dry_pts && [p->player rate] == 0 &&
++        p->es_pts - avp_current_time_ns(ao) <
++            (p->avp_eof ? AVP_START_MIN_NS : AVP_LEAD_NS / 2))
++        p->avp_dry_pts = p->es_pts;
 +}
 +
 +// Main driver for the compressed sink; runs on p->queue (timer tick or a
@@ -441,7 +472,16 @@ index 2a83027..fd174fd 100644
 +        return;
 +    }
 +
-+    for (int guard = 0; guard < 64 && !p->avp_eof; guard++) {
++    avp_check_dry(ao);
++    // Everything has played. Unless more has arrived meanwhile, the core calls
++    // start() for the next audio.
++    if (p->avp_dry_pts && p->avp_eof && ao_stop_streaming(ao)) {
++        avp_timer_idle(p);
++        return;
++    }
++
++    // The core may add audio after an EOF (gapless), so go on asking for it.
++    for (int guard = 0; guard < 64; guard++) {
 +        int64_t cur = avp_feed_position_ns(ao);
 +        if (p->es_pts - cur >= (cur > 0 ? AVP_LEAD_NS : AVP_START_LEAD_NS))
 +            break;
@@ -479,6 +519,7 @@ index 2a83027..fd174fd 100644
 +    p->es_head = 0;
 +    p->es_pts = 0;
 +    p->avp_eof = false;
++    p->avp_dry_pts = 0;
 +    p->avp_rate_applied = false;
 +    p->avp_start_seeked = false;
 +    p->avp_start_deadline = 0; // armed by avp_update_transport
@@ -511,6 +552,7 @@ index 2a83027..fd174fd 100644
 +    p->es_head = 0;
 +    p->es_pts = 0;
 +    p->avp_eof = false;
++    p->avp_dry_pts = 0;
 +    p->avp_rate_applied = false;
 +    p->avp_start_seeked = false;
 +}
@@ -518,84 +560,76 @@ index 2a83027..fd174fd 100644
  static void feed(struct ao *ao)
  {
      struct priv *p = ao->priv;
-@@ -144,6 +659,23 @@ static void start(struct ao *ao)
+@@ -156,6 +683,17 @@ static void start_queue(struct ao *ao)
  {
      struct priv *p = ao->priv;
  
 +    if (p->spdif) {
-+        void (^start_block)(void) = ^{
-+            p->avp_playing = true;
-+            if (!p->item)
-+                avp_create_item(ao);
-+            else if (p->avp_rate_applied)
-+                [p->player setRate:1];
-+            avp_timer_arm(p);
-+            feed_avp(ao);
-+        };
-+        if (dispatch_get_specific(&avfoundation_queue_key) == p)
-+            start_block();
-+        else
-+            dispatch_sync(p->queue, start_block);
++        p->avp_playing = true;
++        if (!p->item)
++            avp_create_item(ao);
++        else if (p->avp_rate_applied && !p->avp_dry_pts)
++            [p->player setRate:1];
++        avp_timer_arm(p);
++        feed_avp(ao);
 +        return;
 +    }
 +
      p->end_time_av = -1;
      [p->synchronizer setRate:1];
-     [p->renderer requestMediaDataWhenReadyOnQueue:p->queue usingBlock:^{
-@@ -155,17 +687,50 @@ static void stop(struct ao *ao)
- {
-     struct priv *p = ao->priv;
- 
--    dispatch_sync(p->queue, ^{
-+    void (^stop_block)(void) = ^{
-+        if (p->spdif) {
-+            p->avp_playing = false;
-+            avp_timer_idle(p);
-+            avp_teardown_item(ao);
-+            return;
-+        }
-         [p->renderer stopRequestingMediaData];
-         [p->renderer flush];
-         [p->synchronizer setRate:0];
--    });
-+    };
-+    if (dispatch_get_specific(&avfoundation_queue_key) == p)
-+        stop_block();
-+    else
-+        dispatch_sync(p->queue, stop_block);
- }
- 
- static bool set_pause(struct ao *ao, bool paused)
+     request_media_data(ao);
+@@ -165,11 +703,39 @@ static void stop_queue(struct ao *ao)
  {
      struct priv *p = ao->priv;
  
 +    if (p->spdif) {
-+        void (^pause_block)(void) = ^{
-+            p->avp_playing = !paused;
-+            if (paused) {
-+                avp_timer_idle(p);
-+                [p->player setRate:0];
-+            } else {
-+                if (p->avp_rate_applied) {
-+                    [p->player setRate:1];
-+                    if (p->avp_start_deadline >= 0)
-+                        p->avp_start_deadline = mp_time_ns() + AVP_START_GRACE_NS;
-+                }
-+                avp_timer_arm(p);
-+                feed_avp(ao);
-+            }
-+        };
-+        if (dispatch_get_specific(&avfoundation_queue_key) == p)
-+            pause_block();
-+        else
-+            dispatch_sync(p->queue, pause_block);
-+        return true;
++        p->avp_playing = false;
++        avp_timer_idle(p);
++        avp_teardown_item(ao);
++        return;
 +    }
 +
-     if (paused) {
-         [p->synchronizer setRate:0];
-     } else {
-@@ -179,6 +747,25 @@ static int control(struct ao *ao, enum aocontrol cmd, void *arg)
+     [p->renderer stopRequestingMediaData];
+     [p->renderer flush];
+     [p->synchronizer setRate:0];
+ }
+ 
++static void avp_set_pause(struct ao *ao, bool paused)
++{
++    struct priv *p = ao->priv;
++
++    if (paused)
++        avp_check_dry(ao);
++    p->avp_playing = !paused;
++    if (paused) {
++        avp_timer_idle(p);
++        [p->player setRate:0];
++    } else {
++        if (p->avp_rate_applied && !p->avp_dry_pts) {
++            [p->player setRate:1];
++            if (p->avp_start_deadline >= 0)
++                p->avp_start_deadline = mp_time_ns() + AVP_START_GRACE_NS;
++        }
++        avp_timer_arm(p);
++        feed_avp(ao);
++    }
++}
++
+ static void start(struct ao *ao)
+ {
+     struct priv *p = ao->priv;
+@@ -195,7 +761,9 @@ static bool set_pause(struct ao *ao, bool paused)
+ 
+     dispatch_sync(p->queue, ^{
+         p->paused = paused;
+-        if (paused) {
++        if (p->spdif) {
++            avp_set_pause(ao, paused);
++        } else if (paused) {
+             [p->renderer stopRequestingMediaData];
+             [p->synchronizer setRate:0];
+         } else {
+@@ -211,6 +779,25 @@ static int control(struct ao *ao, enum aocontrol cmd, void *arg)
  {
      struct priv *p = ao->priv;
  
@@ -621,7 +655,7 @@ index 2a83027..fd174fd 100644
      switch (cmd) {
      case AOCONTROL_GET_MUTE:
          *(bool*)arg = [p->renderer isMuted];
-@@ -215,21 +802,181 @@ - (void)handleRestartNotification:(NSNotification*)notification {
+@@ -253,20 +840,181 @@ static int control(struct ao *ao, enum aocontrol cmd, void *arg)
  }
  @end
  
@@ -649,7 +683,9 @@ index 2a83027..fd174fd 100644
 +            // own (E-)AC-3 parser and Dolby decode path. The stream is
 +            // endless and strictly sequential.
 +            info.contentType = [NSString stringWithUTF8String:p->spdif_uti];
-+            info.contentLength = INT32_MAX;
++            // The item ends here, 6.2 hours in at the highest E-AC-3 rate
++            // (6.144 Mb/s); the system allocates 8 bytes for each 64 KiB.
++            info.contentLength = INT64_C(1) << 34;
 +            info.byteRangeAccessSupported = NO;
 +        }
 +        AVAssetResourceLoadingDataRequest *dr = request.dataRequest;
@@ -721,8 +757,8 @@ index 2a83027..fd174fd 100644
 +        NSInteger prefChannels = MIN(maxChannels, ao->channels.num);
 +        [instance setPreferredOutputNumberOfChannels:prefChannels error:nil];
 +    }
- #endif
- 
++#endif
++
 +    if ((p->queue = dispatch_queue_create(
 +        "avfoundation event",
 +        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0)
@@ -731,7 +767,6 @@ index 2a83027..fd174fd 100644
 +        MP_VERBOSE(ao, "dispatch_queue_create failed\n");
 +        goto error;
 +    }
-+    dispatch_queue_set_specific(p->queue, &avfoundation_queue_key, p, NULL);
 +
 +    if (spdif) {
 +        // Hand the raw elementary stream to AVPlayer, whose pipeline is the
@@ -759,7 +794,7 @@ index 2a83027..fd174fd 100644
 +            MP_FATAL(ao, "avfoundation only supports AC3 and EAC3 passthrough\n");
 +#if HAVE_COREAUDIO
 +            MP_FATAL(ao, "please use coreaudio_exclusive instead\n");
-+#endif
+ #endif
 +            goto error;
 +        }
 +        if (atomic_load(&spdif_format_latch[spdif_latch_index(ao->format)])) {
@@ -802,11 +837,10 @@ index 2a83027..fd174fd 100644
 +
 +        return CONTROL_OK;
 +    }
-+
+ 
      if ((p->renderer = [[AVSampleBufferAudioRenderer alloc] init]) == nil) {
          MP_FATAL(ao, "failed to create audio renderer\n");
-         MP_VERBOSE(ao, "AVSampleBufferAudioRenderer failed to initialize\n");
-@@ -240,14 +989,6 @@ static int init(struct ao *ao)
+@@ -278,14 +1026,6 @@ static int init(struct ao *ao)
          MP_VERBOSE(ao, "AVSampleBufferRenderSynchronizer failed to initialize\n");
          goto error;
      }
@@ -821,7 +855,7 @@ index 2a83027..fd174fd 100644
  
      if (ao->device && ao->device[0]) {
  #if TARGET_OS_OSX
-@@ -262,14 +1003,6 @@ static int init(struct ao *ao)
+@@ -300,14 +1040,6 @@ static int init(struct ao *ao)
      }
  #endif
  
@@ -836,7 +870,7 @@ index 2a83027..fd174fd 100644
      // AVSampleBufferAudioRenderer only supports interleaved formats
      ao->format = af_fmt_from_planar(ao->format);
      if (af_fmt_is_planar(ao->format)) {
-@@ -316,6 +1049,16 @@ static int init(struct ao *ao)
+@@ -354,6 +1086,16 @@ static int init(struct ao *ao)
  
  error:
      talloc_free(layout);
@@ -853,7 +887,7 @@ index 2a83027..fd174fd 100644
      if (p->renderer) [p->renderer release];
      if (p->synchronizer) [p->synchronizer release];
      if (p->queue) dispatch_release(p->queue);
-@@ -337,13 +1080,27 @@ static void uninit(struct ao *ao)
+@@ -375,13 +1117,27 @@ static void uninit(struct ao *ao)
  
      stop(ao);
  
@@ -887,7 +921,7 @@ index 2a83027..fd174fd 100644
  
  #if TARGET_OS_IPHONE
      [AVAudioSession.sharedInstance setActive:NO
-@@ -356,7 +1113,7 @@ static void uninit(struct ao *ao)
+@@ -394,7 +1150,7 @@ static void uninit(struct ao *ao)
  #define OPT_BASE_STRUCT struct priv
  
  const struct ao_driver audio_out_avfoundation = {

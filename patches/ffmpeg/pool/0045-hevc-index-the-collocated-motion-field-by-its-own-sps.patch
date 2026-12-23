@@ -1,0 +1,60 @@
+From 02ea66e56e21c72918f5cce9af5514985f9ed607 Mon Sep 17 00:00:00 2001
+From: Michael Niedermayer <michael@niedermayer.cc>
+Date: Sat, 21 Nov 2026 05:50:44 +0100
+Subject: [PATCH] avcodec/hevc/mvs: index the motion field of the collocated
+ picture with the layout of its own SPS
+
+Fixes: out of array read
+Fixes: ZEce6I5sHy6P
+Fixes: ANT-2026-G6NFGQWE
+Found-by: Anthropic's OSS Scanner
+
+Out of array read Replicated through UnModified FFmpeg with ASAN
+
+Signed-off-by: Michael Niedermayer <michael@niedermayer.cc>
+(cherry picked from commit 416425c6cabae80bd9705a9d9d88457513e07b92)
+
+diff --git a/libavcodec/hevc/mvs.c b/libavcodec/hevc/mvs.c
+index 55f115ad0c..1a838c61d1 100644
+--- a/libavcodec/hevc/mvs.c
++++ b/libavcodec/hevc/mvs.c
+@@ -224,7 +224,7 @@ static int temporal_luma_motion_vector(const HEVCContext *s, const HEVCSPS *sps,
+     const MvField *tab_mvf;
+     MvField temp_col;
+     int x, y, x_pu, y_pu;
+-    int min_pu_width = sps->min_pu_width;
++    int min_pu_width, log2_min_pu_size;
+     int availableFlagLXCol = 0;
+     int colPic;
+ 
+@@ -237,6 +237,8 @@ static int temporal_luma_motion_vector(const HEVCContext *s, const HEVCSPS *sps,
+ 
+     tab_mvf = ref->tab_mvf;
+     colPic  = ref->poc;
++    min_pu_width     = ref->pps->sps->min_pu_width;
++    log2_min_pu_size = ref->pps->sps->log2_min_pu_size;
+ 
+     //bottom right collocated motion vector
+     x = x0 + nPbW;
+@@ -250,8 +252,8 @@ static int temporal_luma_motion_vector(const HEVCContext *s, const HEVCSPS *sps,
+         y                 &= ~15;
+         if (s->avctx->active_thread_type == FF_THREAD_FRAME)
+             ff_progress_frame_await(&ref->tf, y);
+-        x_pu               = x >> sps->log2_min_pu_size;
+-        y_pu               = y >> sps->log2_min_pu_size;
++        x_pu               = x >> log2_min_pu_size;
++        y_pu               = y >> log2_min_pu_size;
+         temp_col           = TAB_MVF(x_pu, y_pu);
+         availableFlagLXCol = DERIVE_TEMPORAL_COLOCATED_MVS;
+     }
+@@ -264,8 +266,8 @@ static int temporal_luma_motion_vector(const HEVCContext *s, const HEVCSPS *sps,
+         y                 &= ~15;
+         if (s->avctx->active_thread_type == FF_THREAD_FRAME)
+             ff_progress_frame_await(&ref->tf, y);
+-        x_pu               = x >> sps->log2_min_pu_size;
+-        y_pu               = y >> sps->log2_min_pu_size;
++        x_pu               = x >> log2_min_pu_size;
++        y_pu               = y >> log2_min_pu_size;
+         temp_col           = TAB_MVF(x_pu, y_pu);
+         availableFlagLXCol = DERIVE_TEMPORAL_COLOCATED_MVS;
+     }

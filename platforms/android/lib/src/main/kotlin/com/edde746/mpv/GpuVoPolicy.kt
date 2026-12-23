@@ -92,11 +92,12 @@ object GpuVoPolicy {
     /**
      * Whether the hardware decoder dropped the file's HDR signalling: `video-params` reported an HDR transfer for this
      * file ([hdrSeen]) and now, still on MediaCodec, reports [gamma] as SDR. On the plane MediaCodec tags the buffers
-     * with the decoder's own colour aspects, and FFmpeg configures the decoder without the container's, so a decoder
-     * that reports the bitstream's aspects only on the frames that carry them shows PQ video as washed-out SDR.
-     * Measured on the Pixel 7: `c2.google.av1.decoder` with AV1 HDR10 reports BT.2020 PQ on the sequence-header frames
-     * and BT.709 on every other one (settling on BT.709 after the first second). The software decoder reads the aspects
-     * from the bitstream, so the file moves to software decode on the GL vo ([REASON_HDR_ASPECTS]).
+     * with the decoder's own colour aspects over the container's, which it is configured with. For a file whose
+     * container declares no colour, a decoder that reports the bitstream's aspects only on the frames that carry them
+     * shows PQ video as washed-out SDR. Measured on the Pixel 7: `c2.google.av1.decoder` with such an AV1 HDR10 file
+     * reports BT.2020 PQ on the sequence-header frames and BT.709 on every other one (settling on BT.709 after the first
+     * second). The software decoder reads the aspects from the bitstream, so the file moves to software decode on the
+     * GL vo ([REASON_HDR_ASPECTS]).
      */
     fun hardwareDroppedHdr(hdrSeen: Boolean, gamma: String?, hwdecCurrent: String?): Boolean =
         hdrSeen && hwdecCurrent == "mediacodec" && gamma != null && !isHdrTransfer(gamma)

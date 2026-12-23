@@ -447,6 +447,21 @@ for filter in acompressor aeval equalizer; do
     fail "ffmpeg's configure does not enable the $filter filter"
 done
 
+# What mpv builds deinterlace=ivtc from. Without one of them it deinterlaces
+# instead, with a warning in the log.
+for filter in bwdif decimate fieldmatch fps; do
+  tail -n +3 "$ffmpeg_configure" | sed -n 's/^--enable-filter=//p' | tr ',' '\n' |
+    grep -Fxq "$filter" ||
+    fail "ffmpeg's configure does not enable the $filter filter"
+done
+
+# The formats every platform leaves out come from one list; a driver that stops
+# reading it still builds and plays, with all of them back in.
+assert_argument "$ffmpeg_configure" "--disable-devices" "ffmpeg's configure"
+tail -n +3 "$ffmpeg_configure" | sed -n 's/^--disable-decoder=//p' | tr ',' '\n' |
+  grep -Fxq magicyuv ||
+  fail "ffmpeg's configure does not leave out platforms/ffmpeg-deny.txt's decoders"
+
 # FFmpeg's DWARF is what names its frames in libmpv crash reports, and losing
 # it fails as quietly as a lost hwdec: the build still plays, the symbols zip
 # just cannot place a crash inside FFmpeg. configure honours the last debug
@@ -483,7 +498,7 @@ assert_argument "$wayland_meson" "--prefix=$(realpath "$temporary/prefix")" "way
 
 # libass is the fork the whole platform set renders subtitles with, so the
 # build must configure OUR checkout - the directory pins that - and must pin
-# static, PIC and fontconfig rather than trust autodetection, for the same
+# static, PIC, fontconfig and threads rather than trust autodetection, for the same
 # silent-degradation reasons as mpv's feature flags.
 libass_configure="$(recorded_call configure "libass-$libass_version")" ||
   fail "the build plan never configured libass"
@@ -491,6 +506,7 @@ assert_argument "$libass_configure" "--enable-static" "libass's configure"
 assert_argument "$libass_configure" "--disable-shared" "libass's configure"
 assert_argument "$libass_configure" "--with-pic" "libass's configure"
 assert_argument "$libass_configure" "--enable-fontconfig" "libass's configure"
+assert_argument "$libass_configure" "--enable-pthreads" "libass's configure"
 
 # The tarball ships a licence text for every component its key lists, which
 # package.sh refuses to package without; the build collects them from the

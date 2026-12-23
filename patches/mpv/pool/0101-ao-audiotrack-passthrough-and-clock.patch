@@ -1,5 +1,5 @@
 diff --git a/audio/out/ao_audiotrack.c b/audio/out/ao_audiotrack.c
-index f483ccc..fff2f3d 100644
+index f483ccc8e8..bbc6e35513 100644
 --- a/audio/out/ao_audiotrack.c
 +++ b/audio/out/ao_audiotrack.c
 @@ -21,6 +21,9 @@
@@ -61,16 +61,7 @@ index f483ccc..fff2f3d 100644
      void *chunk;
      int chunksize;
      jbyteArray bytearray;
-@@ -58,6 +97,8 @@ struct priv {
-     jobject bbuf;
- 
-     bool cfg_pcm_float;
-+    bool cfg_raw_passthrough;
-+    bool cfg_route_reload;
-     int cfg_session_id;
- 
-     bool thread_terminate;
-@@ -99,6 +140,8 @@ static struct JNIAudioTrack {
+@@ -99,6 +138,8 @@ static struct JNIAudioTrack {
      jmethodID getTimestamp;
      jmethodID getLatency;
      jmethodID getMinBufferSize;
@@ -79,7 +70,7 @@ index f483ccc..fff2f3d 100644
      jmethodID getNativeOutputSampleRate;
      jint STATE_INITIALIZED;
      jint PLAYSTATE_STOPPED;
-@@ -132,7 +175,9 @@ static const struct MPJniField AudioTrack_mapping[] = {
+@@ -132,7 +173,9 @@ static const struct MPJniField AudioTrack_mapping[] = {
      {"getPlaybackHeadPosition", "()I", MP_JNI_METHOD, OFFSET(getPlaybackHeadPosition), 1},
      {"getLatency", "()I", MP_JNI_METHOD, OFFSET(getLatency), 1},
      {"getMinBufferSize", "(III)I", MP_JNI_STATIC_METHOD, OFFSET(getMinBufferSize), 1},
@@ -89,7 +80,7 @@ index f483ccc..fff2f3d 100644
      {"WRITE_BLOCKING", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(WRITE_BLOCKING), 0},
      {"WRITE_NON_BLOCKING", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(WRITE_NON_BLOCKING), 0},
      {"STATE_INITIALIZED", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(STATE_INITIALIZED), 1},
-@@ -187,6 +232,9 @@ static struct JNIAudioFormat {
+@@ -187,6 +230,9 @@ static struct JNIAudioFormat {
      jint ENCODING_PCM_16BIT;
      jint ENCODING_PCM_FLOAT;
      jint ENCODING_IEC61937;
@@ -99,7 +90,7 @@ index f483ccc..fff2f3d 100644
      jint CHANNEL_OUT_MONO;
      jint CHANNEL_OUT_STEREO;
      jint CHANNEL_OUT_FRONT_CENTER;
-@@ -202,6 +250,9 @@ static const struct MPJniField AudioFormat_mapping[] = {
+@@ -202,6 +248,9 @@ static const struct MPJniField AudioFormat_mapping[] = {
      {"ENCODING_PCM_16BIT", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(ENCODING_PCM_16BIT), 1},
      {"ENCODING_PCM_FLOAT", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(ENCODING_PCM_FLOAT), 1},
      {"ENCODING_IEC61937", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(ENCODING_IEC61937), 0},
@@ -109,7 +100,7 @@ index f483ccc..fff2f3d 100644
      {"CHANNEL_OUT_MONO", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(CHANNEL_OUT_MONO), 1},
      {"CHANNEL_OUT_STEREO", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(CHANNEL_OUT_STEREO), 1},
      {"CHANNEL_OUT_FRONT_CENTER", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(CHANNEL_OUT_FRONT_CENTER), 1},
-@@ -263,6 +314,18 @@ static const struct MPJniField AudioTimestamp_mapping[] = {
+@@ -263,6 +312,18 @@ static const struct MPJniField AudioTimestamp_mapping[] = {
  };
  #undef OFFSET
  
@@ -128,7 +119,7 @@ index f483ccc..fff2f3d 100644
  #define ENTRY(name) { &name, name ## _mapping }
  static const struct {
      void *fields;
-@@ -276,6 +339,7 @@ static const struct {
+@@ -276,6 +337,7 @@ static const struct {
      ENTRY(AudioFormatBuilder),
      ENTRY(AudioManager),
      ENTRY(AudioTimestamp),
@@ -136,7 +127,7 @@ index f483ccc..fff2f3d 100644
  };
  #undef ENTRY
  
-@@ -352,7 +416,8 @@ static int AudioTrack_New(struct ao *ao)
+@@ -352,7 +414,8 @@ static int AudioTrack_New(struct ao *ao)
          return -1;
      }
  
@@ -146,7 +137,7 @@ index f483ccc..fff2f3d 100644
          int bufferSize = MP_JNI_CALL_INT(audiotrack, AudioTrack.getBufferSizeInFramesV23);
          if (bufferSize > 0) {
              MP_VERBOSE(ao, "AudioTrack.getBufferSizeInFrames = %d\n", bufferSize);
-@@ -373,13 +438,86 @@ static int AudioTrack_Recreate(struct ao *ao)
+@@ -373,13 +436,86 @@ static int AudioTrack_Recreate(struct ao *ao)
      struct priv *p = ao->priv;
      JNIEnv *env = MP_JNI_GET_ENV(ao);
  
@@ -234,7 +225,7 @@ index f483ccc..fff2f3d 100644
  {
      struct priv *p = ao->priv;
      if (!p->audiotrack)
-@@ -387,27 +525,34 @@ static uint32_t AudioTrack_getPlaybackHeadPosition(struct ao *ao)
+@@ -387,27 +523,34 @@ static uint32_t AudioTrack_getPlaybackHeadPosition(struct ao *ao)
      JNIEnv *env = MP_JNI_GET_ENV(ao);
      uint32_t pos = 0;
      int64_t now = mp_raw_time_ns();
@@ -278,7 +269,7 @@ index f483ccc..fff2f3d 100644
              }
          }
      }
-@@ -424,15 +569,19 @@ static uint32_t AudioTrack_getPlaybackHeadPosition(struct ao *ao)
+@@ -424,15 +567,19 @@ static uint32_t AudioTrack_getPlaybackHeadPosition(struct ao *ao)
          if (fpos != 0 && time != 0 && state == AudioTrack.PLAYSTATE_PLAYING) {
              double diff = (double)(now - time) / 1e9;
              pos += diff * ao->samplerate;
@@ -299,7 +290,7 @@ index f483ccc..fff2f3d 100644
          if (p->reset_pending) {
              // after a flush(), playbackHeadPosition will not reset to 0 right away.
              // sometimes, it will never reset at all.
-@@ -449,6 +598,7 @@ static uint32_t AudioTrack_getPlaybackHeadPosition(struct ao *ao)
+@@ -449,6 +596,7 @@ static uint32_t AudioTrack_getPlaybackHeadPosition(struct ao *ao)
              MP_VERBOSE(ao, "IEC/playbackHeadPosition %d -> %d (flush)\n", p->playhead_pos, pos);
              p->playhead_offset = 0;
              p->playhead_pos = 0;
@@ -307,7 +298,7 @@ index f483ccc..fff2f3d 100644
          }
  
          // sometimes on a new AudioTrack instance, playbackHeadPosition will reset
-@@ -458,25 +608,31 @@ static uint32_t AudioTrack_getPlaybackHeadPosition(struct ao *ao)
+@@ -458,25 +606,31 @@ static uint32_t AudioTrack_getPlaybackHeadPosition(struct ao *ao)
              p->playhead_offset = 0;
              p->playhead_pos = 0;
              p->written_frames = 0;
@@ -344,7 +335,7 @@ index f483ccc..fff2f3d 100644
          delay += (double)MP_JNI_CALL_INT(p->audiotrack, AudioTrack.getLatency)/1000.0;
      if (delay > 2.0) {
          //MP_WARN(ao, "getLatency: written=%u playhead=%u diff=%u delay=%f\n", p->written_frames, playhead, diff, delay);
-@@ -486,6 +642,218 @@ static double AudioTrack_getLatency(struct ao *ao)
+@@ -486,6 +640,218 @@ static double AudioTrack_getLatency(struct ao *ao)
      return MPCLAMP(delay, 0.0, 2.0);
  }
  
@@ -563,7 +554,7 @@ index f483ccc..fff2f3d 100644
  static int AudioTrack_write(struct ao *ao, int len)
  {
      struct priv *p = ao->priv;
-@@ -493,38 +861,80 @@ static int AudioTrack_write(struct ao *ao, int len)
+@@ -493,38 +859,80 @@ static int AudioTrack_write(struct ao *ao, int len)
          return -1;
      JNIEnv *env = MP_JNI_GET_ENV(ao);
      void *buf = p->chunk;
@@ -612,12 +603,12 @@ index f483ccc..fff2f3d 100644
 +        method = AudioTrack.writeBufferV21;
      } else if (p->format == AudioFormat.ENCODING_PCM_FLOAT) {
 -        (*env)->SetFloatArrayRegion(env, p->floatarray, 0, len / sizeof(float), buf);
--        if (MP_JNI_EXCEPTION_LOG(ao) < 0) return -1;
--        ret = MP_JNI_CALL_INT(p->audiotrack, AudioTrack.writeFloat, p->floatarray, 0, len / sizeof(float), AudioTrack.WRITE_BLOCKING);
 +        sample_size = sizeof(float);
 +        count = len / sample_size;
 +        (*env)->SetFloatArrayRegion(env, p->floatarray, 0, count, buf);
          if (MP_JNI_EXCEPTION_LOG(ao) < 0) return -1;
+-        ret = MP_JNI_CALL_INT(p->audiotrack, AudioTrack.writeFloat, p->floatarray, 0, len / sizeof(float), AudioTrack.WRITE_BLOCKING);
+-        if (MP_JNI_EXCEPTION_LOG(ao) < 0) return -1;
 -        if (ret > 0) ret *= sizeof(float);
 -
 +        buffer = p->floatarray;
@@ -665,7 +656,7 @@ index f483ccc..fff2f3d 100644
  }
  
  static void uninit_jni(struct ao *ao)
-@@ -566,6 +976,55 @@ error:
+@@ -566,6 +974,55 @@ error:
      return -1;
  }
  
@@ -690,7 +681,7 @@ index f483ccc..fff2f3d 100644
 +static void AudioTrack_checkRouteChange(struct ao *ao)
 +{
 +    struct priv *p = ao->priv;
-+    if (!p->cfg_route_reload || p->routing_reload_requested)
++    if (p->routing_reload_requested)
 +        return;
 +    if (!p->raw_passthrough && p->format != AudioFormat.ENCODING_IEC61937)
 +        return;
@@ -721,7 +712,7 @@ index f483ccc..fff2f3d 100644
  static MP_THREAD_VOID ao_thread(void *arg)
  {
      struct ao *ao = arg;
-@@ -574,6 +1033,7 @@ static MP_THREAD_VOID ao_thread(void *arg)
+@@ -574,6 +1031,7 @@ static MP_THREAD_VOID ao_thread(void *arg)
      mp_thread_set_name("ao/audiotrack");
      mp_mutex_lock(&p->lock);
      while (!p->thread_terminate) {
@@ -729,7 +720,7 @@ index f483ccc..fff2f3d 100644
          int state = AudioTrack.PLAYSTATE_PAUSED;
          if (p->audiotrack) {
              state = MP_JNI_CALL_INT(p->audiotrack, AudioTrack.getPlayState);
-@@ -581,10 +1041,17 @@ static MP_THREAD_VOID ao_thread(void *arg)
+@@ -581,10 +1039,17 @@ static MP_THREAD_VOID ao_thread(void *arg)
          if (state == AudioTrack.PLAYSTATE_PLAYING) {
              int read_samples = p->chunksize / ao->sstride;
              int64_t ts = mp_time_ns();
@@ -749,7 +740,7 @@ index f483ccc..fff2f3d 100644
              if (ret >= 0) {
                  p->written_frames += ret / ao->sstride;
              } else if (ret == AudioManager.ERROR_DEAD_OBJECT) {
-@@ -657,9 +1124,32 @@ static int init(struct ao *ao)
+@@ -657,15 +1122,42 @@ static int init(struct ao *ao)
      if (init_jni(ao) < 0)
          return -1;
  
@@ -762,8 +753,7 @@ index f483ccc..fff2f3d 100644
 +
 +    if (spdif) {
 +        int rate_mult = 1;
-+        jint raw_format = p->cfg_raw_passthrough
-+                        ? raw_encoding_for_format(ao->format, &rate_mult) : 0;
++        jint raw_format = raw_encoding_for_format(ao->format, &rate_mult);
 +        if (raw_format &&
 +            !AudioTrack_rawRouteSupported(ao, raw_format,
 +                                          ao->samplerate / rate_mult,
@@ -785,7 +775,19 @@ index f483ccc..fff2f3d 100644
              MP_ERR(ao, "spdif passthrough not supported by API\n");
              return -1;
          }
-@@ -673,7 +1163,8 @@ static int init(struct ao *ao)
+     } else if (ao->format == AF_FORMAT_U8) {
+         p->format = AudioFormat.ENCODING_PCM_8BIT;
+-    } else if (p->cfg_pcm_float && af_fmt_is_float(ao->format)) {
++    } else if (p->cfg_pcm_float && af_fmt_is_float(ao->format) &&
++               ao->channels.num <= 2) {
++        // Mono and stereo only, as in Kodi. More channels can get a direct
++        // or offload output, and a HAL that offers float there may play it as
++        // silence (Plezy #3331, a Mi Box S); 16 bits play. The core converts,
++        // with its dither, to what the AO settles on here.
+         ao->format = AF_FORMAT_FLOAT;
+         p->format = AudioFormat.ENCODING_PCM_FLOAT;
+     } else {
+@@ -673,7 +1165,8 @@ static int init(struct ao *ao)
          p->format = AudioFormat.ENCODING_PCM_16BIT;
      }
  
@@ -795,7 +797,7 @@ index f483ccc..fff2f3d 100644
          jint samplerate = MP_JNI_CALL_STATIC_INT(
              AudioTrack.clazz,
              AudioTrack.getNativeOutputSampleRate,
-@@ -685,6 +1176,10 @@ static int init(struct ao *ao)
+@@ -685,6 +1178,10 @@ static int init(struct ao *ao)
          }
      }
      p->samplerate = ao->samplerate;
@@ -806,7 +808,7 @@ index f483ccc..fff2f3d 100644
  
      /* https://developer.android.com/reference/android/media/AudioFormat#channelPositionMask */
      static const struct mp_chmap layouts[] = {
-@@ -710,8 +1205,16 @@ static int init(struct ao *ao)
+@@ -710,8 +1207,16 @@ static int init(struct ao *ao)
          AudioFormat.CHANNEL_OUT_7POINT1_SURROUND,
      };
      static_assert(MP_ARRAY_SIZE(layout_map) == MP_ARRAY_SIZE(layouts), "");
@@ -825,7 +827,7 @@ index f483ccc..fff2f3d 100644
      } else {
          struct mp_chmap_sel sel = {0};
          for (int i = 0; i < MP_ARRAY_SIZE(layouts); i++) {
-@@ -731,25 +1234,57 @@ static int init(struct ao *ao)
+@@ -731,25 +1236,57 @@ static int init(struct ao *ao)
          p->channel_config,
          p->format
      );
@@ -893,7 +895,7 @@ index f483ccc..fff2f3d 100644
  
      jobject timestamp = MP_JNI_NEW(AudioTimestamp.clazz, AudioTimestamp.ctor);
      if (MP_JNI_EXCEPTION_LOG(ao) < 0 || !timestamp) {
-@@ -760,7 +1295,14 @@ static int init(struct ao *ao)
+@@ -760,7 +1297,14 @@ static int init(struct ao *ao)
      MP_JNI_LOCAL_FREEP(&timestamp);
  
      // decide and create buffer of right type
@@ -909,7 +911,7 @@ index f483ccc..fff2f3d 100644
          jshortArray shortarray = (*env)->NewShortArray(env, p->chunksize / 2);
          p->shortarray = (*env)->NewGlobalRef(env, shortarray);
          MP_JNI_LOCAL_FREEP(&shortarray);
-@@ -812,11 +1354,22 @@ static void stop(struct ao *ao)
+@@ -812,11 +1356,22 @@ static void stop(struct ao *ao)
      MP_JNI_CALL_VOID(p->audiotrack, AudioTrack.flush);
      MP_JNI_EXCEPTION_LOG(ao);
  
@@ -932,17 +934,3 @@ index f483ccc..fff2f3d 100644
  }
  
  static void start(struct ao *ao)
-@@ -846,9 +1399,13 @@ const struct ao_driver audio_out_audiotrack = {
-     .priv_size = sizeof(struct priv),
-     .priv_defaults = &(const OPT_BASE_STRUCT) {
-         .cfg_pcm_float = 1,
-+        .cfg_raw_passthrough = 1,
-+        .cfg_route_reload = 1,
-     },
-     .options   = (const struct m_option[]) {
-         {"pcm-float", OPT_BOOL(cfg_pcm_float)},
-+        {"raw-passthrough", OPT_BOOL(cfg_raw_passthrough)},
-+        {"route-reload", OPT_BOOL(cfg_route_reload)},
-         {"session-id", OPT_INT(cfg_session_id)},
-         {0}
-     },

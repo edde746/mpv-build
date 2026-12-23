@@ -2,9 +2,9 @@
 // test_demux_mkv_defer_tags.sh from demux/demux_mkv.c: read_trailing_headers()
 // (what demux_mkv_open() reads behind the clusters), read_deferred_cues()
 // (what the first seek reads), trailing_headers_can_wait(),
-// read_deferred_element() and process_tags(), with the real struct mkv_demuxer
-// and struct demux_mkv_opts. The stream, the EBML reader and the tag store are
-// stand-ins that record what was read and where the stream had to seek.
+// read_deferred_element() and process_tags(), with the real struct
+// mkv_demuxer. The stream, the EBML reader and the tag store are stand-ins
+// that record what was read and where the stream had to seek.
 //
 // mkvmerge writes the Cues and then the Tags after the clusters. mpv used to
 // defer the Cues only when they were the one element there, so every such
@@ -15,8 +15,8 @@
 //   - on a network stream, Cues and Tags behind the clusters are both left
 //     alone when the file is opened, and the first seek reads them in file
 //     order with a single seek;
-//   - on a local file, with --demuxer-mkv-defer-tags=no, or with replaygain
-//     enabled, opening reads exactly what it read before;
+//   - on a local file, or with replaygain enabled, opening reads exactly what
+//     it read before;
 //   - anything else behind the clusters (chapters here) is still read on
 //     opening, with everything that sits beside it;
 //   - Tags that waited are never fetched on their own: a file whose index is
@@ -26,7 +26,10 @@
 //     opening they go where they always went;
 //   - on a network stream a seek to a header element that fails is tried once
 //     more (a dropped connection must not cost the index, without which a seek
-//     reads the file from its start); a local file is asked once, as before.
+//     reads the file from its start); a local file is asked once, as before;
+//   - Cues whose read a newer seek interrupted (patch 0259) are no index,
+//     however many entries arrived, and that seek reads them, and the Tags that
+//     wait with them, again; Cues cut off by the end of the file are still used.
 #include <inttypes.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -55,6 +58,7 @@ static const char *scenario = "";
 
 static int warnings;
 static void log_sink(const char *fmt, ...) { (void)fmt; }
+#define MP_TRACE(ctx, ...) ((void)(ctx), log_sink(__VA_ARGS__))
 #define MP_VERBOSE(ctx, ...) ((void)(ctx), log_sink(__VA_ARGS__))
 #define MP_WARN(ctx, ...) ((void)(ctx), warnings++, log_sink(__VA_ARGS__))
 #define MP_ERR(ctx, ...) ((void)(ctx), log_sink(__VA_ARGS__))
@@ -99,6 +103,7 @@ static char *talloc_asprintf(void *parent, const char *fmt, ...)
 typedef struct stream {
     bool seekable;
     int64_t pos;
+    int eof;
 } stream_t;
 
 struct sh_stream { struct mp_tags *tags; };
@@ -132,8 +137,25 @@ struct demux_edition {
 };
 struct demux_opts { int index_mode; };
 
+struct ebml_cue_track_positions {
+    uint64_t cue_track, cue_cluster_position, cue_relative_position, cue_duration;
+    int n_cue_duration;
+};
+struct ebml_cue_point {
+    uint64_t cue_time;
+    int n_cue_time;
+    struct ebml_cue_track_positions *cue_track_positions;
+    int n_cue_track_positions;
+};
+struct ebml_cues {
+    struct ebml_cue_point *cue_point;
+    int n_cue_point;
+};
+struct ebml_parse_ctx { void *log, *talloc_ctx; };
+static const struct ebml_elem_desc { int unused; } ebml_cues_desc;
+
 typedef struct demuxer {
-    void *priv;
+    void *priv, *log;
     stream_t *stream;
     struct demux_opts *opts;
     bool is_network;
@@ -160,6 +182,10 @@ static uint32_t read_ids[8];
 static int num_reads, num_seeks, metadata_changes;
 // How many of the next seeks away from the current position fail.
 static int failing_seeks;
+// A newer seek is queued; how many of the Cues' entries arrive, of NUM_CUES.
+static bool interrupted;
+#define NUM_CUES 40
+static int cues_arrive = NUM_CUES;
 
 static int64_t stream_get_size(stream_t *s) { return FILE_SIZE; }
 
@@ -186,6 +212,36 @@ static uint32_t ebml_read_id(stream_t *s)
 
 static struct ebml_tags file_tags;
 
+static bool demux_read_interrupted(struct demuxer *demuxer) { return interrupted; }
+
+static int ebml_read_skip(void *log, int64_t end, stream_t *s) { return 0; }
+
+// The Cues: what a short read left of them is parsed as far as it goes.
+static int ebml_read_element(stream_t *s, struct ebml_parse_ctx *ctx, void *target,
+                             const struct ebml_elem_desc *desc)
+{
+    struct ebml_cues *cues = target;
+    ctx->talloc_ctx = calloc(NUM_CUES, sizeof(struct ebml_cue_point) +
+                                       sizeof(struct ebml_cue_track_positions));
+    cues->cue_point = ctx->talloc_ctx;
+    struct ebml_cue_track_positions *pos = (void *)(cues->cue_point + NUM_CUES);
+    for (int n = 0; n < cues_arrive; n++) {
+        pos[n] = (struct ebml_cue_track_positions){.cue_track = 1, .cue_cluster_position = n};
+        cues->cue_point[n] = (struct ebml_cue_point){n, 1, &pos[n], 1};
+    }
+    cues->n_cue_point = cues_arrive;
+    s->eof = cues_arrive < NUM_CUES;
+    return 0;
+}
+
+static void cue_index_add(demuxer_t *demuxer, int track_id, uint64_t filepos,
+                          int64_t timecode, int64_t duration)
+{
+    ((struct mkv_demuxer *)demuxer->priv)->num_indexes++;
+}
+
+#include "demux_mkv_read_cues.inc"
+
 // demux_mkv.c's read_header_element(): marks the element read and parses it.
 static int read_header_element(struct demuxer *demuxer, uint32_t id, int64_t start_filepos)
 {
@@ -200,7 +256,7 @@ static int read_header_element(struct demuxer *demuxer, uint32_t id, int64_t sta
     }
     read_ids[num_reads++] = id;
     if (id == MATROSKA_ID_CUES)
-        mkv_d->index_complete = true;
+        return demux_mkv_read_cues(demuxer);
     if (id == MATROSKA_ID_TAGS)
         mkv_d->tags = &file_tags;
     return 0;
@@ -218,7 +274,6 @@ static void demux_metadata_changed(demuxer_t *demuxer) { metadata_changes++; }
 
 struct file {
     struct mkv_demuxer mkv;
-    struct demux_mkv_opts mkv_opts;
     struct demux_opts opts;
     struct demuxer demuxer;
     struct stream stream;
@@ -244,11 +299,10 @@ static struct ebml_tag tag_list[] = {
 // Lay out `n` trailing elements in the given order, the first at 8.9 GB, each
 // starting where the previous one ends, and register them the way the seek
 // head does: known, not parsed.
-static struct file *open_file(const uint32_t *ids, int n, bool network, bool defer_option,
+static struct file *open_file(const uint32_t *ids, int n, bool network,
                               bool replaygain, bool index_in_front, bool seekable)
 {
     struct file *f = calloc(1, sizeof(*f));
-    f->mkv_opts.defer_tags = defer_option;
     f->opts.index_mode = 1;
     f->stream.seekable = seekable;
     f->stream.pos = 5601;       // the first cluster
@@ -257,7 +311,6 @@ static struct file *open_file(const uint32_t *ids, int n, bool network, bool def
     f->tracks[0] = &f->track;
     f->chapter = (struct demux_chapter){.demuxer_id = CHAPTER_UID, .metadata = &f->chapter_tags};
     f->edition = (struct demux_edition){.demuxer_id = EDITION_UID, .metadata = &f->edition_tags};
-    f->mkv.opts = &f->mkv_opts;
     f->mkv.tracks = f->tracks;
     f->mkv.num_tracks = 1;
     f->mkv.headers = f->headers;
@@ -341,7 +394,7 @@ int main(void)
     struct file *f;
 
     scenario = "mkvmerge layout over the network";
-    f = open_file(cues_tags, 2, true, true, false, false, true);
+    f = open_file(cues_tags, 2, true, false, false, true);
     expect_reads("opening", NULL, 0, 0);
     expect_tags(f, NULL);
     read_deferred_cues(&f->demuxer);
@@ -353,25 +406,20 @@ int main(void)
     CHECK(metadata_changes == 1, "the second seek changed the metadata again");
 
     scenario = "mkvmerge layout, local file";
-    f = open_file(cues_tags, 2, false, true, false, false, true);
+    f = open_file(cues_tags, 2, false, false, false, true);
     expect_reads("opening", cues_tags, 2, 2);       // to the end, and back to the cluster
     expect_tags_complete(f);
     read_deferred_cues(&f->demuxer);
     expect_reads("the first seek", NULL, 0, 0);
 
-    scenario = "mkvmerge layout over the network, --demuxer-mkv-defer-tags=no";
-    f = open_file(cues_tags, 2, true, false, false, false, true);
-    expect_reads("opening", cues_tags, 2, 2);
-    expect_tags_complete(f);
-
     scenario = "mkvmerge layout over the network, replaygain enabled";
-    f = open_file(cues_tags, 2, true, true, true, false, true);
+    f = open_file(cues_tags, 2, true, true, false, true);
     expect_reads("opening", cues_tags, 2, 2);
     expect_tags_complete(f);
 
     for (int network = 0; network < 2; network++) {
         scenario = network ? "only Cues behind the clusters, network" : "only Cues behind the clusters, local";
-        f = open_file(cues, 1, network, true, false, false, true);
+        f = open_file(cues, 1, network, false, false, true);
         expect_reads("opening", NULL, 0, 0);
         read_deferred_cues(&f->demuxer);
         expect_reads("the first seek", cues, 1, 1);
@@ -379,26 +427,26 @@ int main(void)
     }
 
     scenario = "Tags before the Cues, network";
-    f = open_file(tags_cues, 2, true, true, false, false, true);
+    f = open_file(tags_cues, 2, true, false, false, true);
     expect_reads("opening", NULL, 0, 0);
     read_deferred_cues(&f->demuxer);
     expect_reads("the first seek", tags_cues, 2, 1);
     expect_tags(f, "A film");
 
     scenario = "chapters behind the clusters too, network";
-    f = open_file(all, 3, true, true, false, false, true);
+    f = open_file(all, 3, true, false, false, true);
     expect_reads("opening", all, 3, 2);
     expect_tags_complete(f);
 
     scenario = "Tags behind the clusters, index in front, network";
-    f = open_file(tags, 1, true, true, false, true, true);
+    f = open_file(tags, 1, true, false, true, true);
     expect_reads("opening", NULL, 0, 0);
     read_deferred_cues(&f->demuxer);
     expect_reads("the first seek", NULL, 0, 0);
     expect_tags(f, NULL);
 
     scenario = "Tags behind the clusters, no Cues at all, network";
-    f = open_file(tags, 1, true, true, false, false, true);
+    f = open_file(tags, 1, true, false, false, true);
     expect_reads("opening", NULL, 0, 0);
     read_deferred_cues(&f->demuxer);
     expect_reads("the first seek", NULL, 0, 0);
@@ -407,19 +455,19 @@ int main(void)
     expect_tags(f, NULL);
 
     scenario = "Tags behind the clusters, index in front, local file";
-    f = open_file(tags, 1, false, true, false, true, true);
+    f = open_file(tags, 1, false, false, true, true);
     expect_reads("opening", tags, 1, 2);
     expect_tags_complete(f);
 
     scenario = "the connection for the Cues fails once, network";
-    f = open_file(cues_tags, 2, true, true, false, false, true);
+    f = open_file(cues_tags, 2, true, false, false, true);
     failing_seeks = 1;
     read_deferred_cues(&f->demuxer);
     expect_reads("the first seek", cues_tags, 2, 1);
     CHECK(f->mkv.index_complete, "no index after one failed seek");
 
     scenario = "the connection for the Cues fails twice, network";
-    f = open_file(cues_tags, 2, true, true, false, false, true);
+    f = open_file(cues_tags, 2, true, false, false, true);
     failing_seeks = 2;
     read_deferred_cues(&f->demuxer);
     expect_reads("the first seek", tags, 1, 1);
@@ -428,12 +476,48 @@ int main(void)
 
     scenario = "a seek fails once, local file";
     failing_seeks = 1;
-    f = open_file(cues_tags, 2, false, true, false, false, true);
+    f = open_file(cues_tags, 2, false, false, false, true);
     expect_reads("opening", tags, 1, 2);
     CHECK(failing_seeks == 0 && warnings == 1, "the failed seek was repeated");
 
+    scenario = "a newer seek interrupts the Cues, network";
+    f = open_file(cues_tags, 2, true, false, false, true);
+    interrupted = true;
+    cues_arrive = 10;
+    read_deferred_cues(&f->demuxer);
+    expect_reads("the interrupted seek", cues, 1, 1);
+    CHECK(!f->mkv.index_complete, "%d of %d entries were taken for the index",
+          (int)f->mkv.num_indexes, NUM_CUES);
+    expect_tags(f, NULL);
+    interrupted = false;
+    cues_arrive = NUM_CUES;
+    read_deferred_cues(&f->demuxer);
+    expect_reads("the seek after it", cues_tags, 2, 1);
+    CHECK(f->mkv.index_complete && f->mkv.num_indexes == NUM_CUES, "index of %d entries, want %d",
+          (int)f->mkv.num_indexes, NUM_CUES);
+    expect_tags(f, "A film");
+
+    scenario = "a newer seek interrupts the seek to the Cues, network";
+    f = open_file(cues, 1, true, false, false, true);
+    interrupted = true;
+    failing_seeks = 2;
+    read_deferred_cues(&f->demuxer);
+    expect_reads("the interrupted seek", NULL, 0, 0);
+    interrupted = false;
+    read_deferred_cues(&f->demuxer);
+    expect_reads("the seek after it", cues, 1, 1);
+    CHECK(f->mkv.index_complete, "no index");
+
+    scenario = "Cues cut off by the end of the file, network";
+    f = open_file(cues, 1, true, false, false, true);
+    cues_arrive = 10;
+    read_deferred_cues(&f->demuxer);
+    CHECK(f->mkv.index_complete && f->mkv.num_indexes == 10, "index of %d entries, want 10",
+          (int)f->mkv.num_indexes);
+    cues_arrive = NUM_CUES;
+
     scenario = "stream that cannot seek";
-    f = open_file(cues_tags, 2, true, true, false, false, false);
+    f = open_file(cues_tags, 2, true, false, false, false);
     expect_reads("opening", NULL, 0, 0);
     CHECK(warnings == 2, "%d warning(s), want one per element", warnings);
     read_deferred_cues(&f->demuxer);

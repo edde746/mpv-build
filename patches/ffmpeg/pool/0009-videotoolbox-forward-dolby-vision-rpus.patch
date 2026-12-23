@@ -12,29 +12,64 @@ Append the RPU NALs into the length-prefixed compressed sample before the
 frame is submitted to VideoToolbox. Profile 7 uses the same libdovi P8.1
 conversion path as the slice callback so raw P7 RPUs are never mixed into
 the synthetic P8.1 VideoToolbox session.
+
+A Dolby Vision session fails an access unit without an RPU
+(kCMBlockBufferBadLengthParameterErr) and, with the reference gone, every
+picture up to the next keyframe. An access unit whose RPU is missing or
+does not convert repeats the last good one.
 ---
  libavcodec/videotoolbox.c | 34 +++++++++++++++++++++++++++++++++-
  1 file changed, 33 insertions(+), 1 deletion(-)
 
 diff --git a/libavcodec/videotoolbox.c b/libavcodec/videotoolbox.c
-index 2fb0475..eda463d 100644
+index f3a01b3..e4e9166 100644
 --- a/libavcodec/videotoolbox.c
 +++ b/libavcodec/videotoolbox.c
-@@ -1412,6 +1412,36 @@ static int videotoolbox_hevc_decode_slice(AVCodecContext *avctx,
+@@ -539,6 +539,7 @@ int ff_videotoolbox_uninit(AVCodecContext *avctx)
+         return 0;
+ 
+     av_freep(&vtctx->bitstream);
++    av_freep(&vtctx->dovi_rpu);
+     if (vtctx->frame)
+         CVPixelBufferRelease(vtctx->frame);
+ 
+@@ -1400,6 +1401,64 @@ static int videotoolbox_hevc_decode_slice(AVCodecContext *avctx,
      return videotoolbox_common_decode_slice(avctx, buffer, size);
  }
  
++/* Keep the RPU NAL that ends the bitstream, whose length prefix is at `pos`. */
++static void videotoolbox_dovi_save_rpu(VTContext *vtctx, int pos)
++{
++    unsigned size = vtctx->bitstream_size - pos - 4;
++    void *tmp = av_fast_realloc(vtctx->dovi_rpu, &vtctx->dovi_rpu_allocated, size);
++
++    vtctx->dovi_rpu_size = 0;
++    if (!tmp)
++        return;
++    vtctx->dovi_rpu = tmp;
++    memcpy(vtctx->dovi_rpu, vtctx->bitstream + pos + 4, size);
++    vtctx->dovi_rpu_size = size;
++}
++
++/* A Dolby Vision session fails an access unit without an RPU, and with it
++ * every picture up to the next keyframe. One whose RPU is missing or does not
++ * convert therefore repeats the last good one. That one is kept across a seek:
++ * it is the same stream, and its trims being off for a few pictures is better
++ * than losing them. */
 +static int videotoolbox_hevc_append_dovi_rpus(AVCodecContext *avctx)
 +{
 +    HEVCContext *h = avctx->priv_data;
 +    const AVDOVIDecoderConfigurationRecord *dovi = videotoolbox_dovi_get_conf(avctx);
 +    int convert_p7 = videotoolbox_dovi_needs_p81_conversion(dovi);
++    VTContext *vtctx = avctx->internal->hwaccel_priv_data;
++    int appended = 0;
 +
 +    if (!videotoolbox_dovi_is_apple_hevc(dovi))
 +        return 0;
 +
 +    for (int i = 0; i < h->pkt.nb_nals; i++) {
 +        H2645NAL *nal = &h->pkt.nals[i];
++        int pos = vtctx->bitstream_size;
 +        int ret;
 +
 +        if (nal->type != HEVC_NAL_UNSPEC62 || nal->raw_size <= 2)
@@ -45,11 +80,17 @@ index 2fb0475..eda463d 100644
 +              videotoolbox_common_decode_slice(avctx, nal->raw_data, nal->raw_size);
 +        if (ret < 0) {
 +            av_log(avctx, AV_LOG_WARNING,
-+                   "Failed to %s Dolby Vision RPU; stripping this RPU.\n",
++                   "Failed to %s Dolby Vision RPU; dropping this RPU.\n",
 +                   convert_p7 ? "convert" : "append");
 +            continue;
 +        }
++        videotoolbox_dovi_save_rpu(vtctx, pos);
++        appended = 1;
 +    }
++
++    if (!appended && vtctx->dovi_rpu_size)
++        return videotoolbox_common_decode_slice(avctx, vtctx->dovi_rpu,
++                                                vtctx->dovi_rpu_size);
 +
 +    return 0;
 +}
@@ -57,7 +98,7 @@ index 2fb0475..eda463d 100644
  
  static int videotoolbox_hevc_decode_params(AVCodecContext *avctx,
                                             int type,
-@@ -1428,7 +1458,9 @@ static int videotoolbox_hevc_end_frame(AVCodecContext *avctx)
+@@ -1416,7 +1475,9 @@ static int videotoolbox_hevc_end_frame(AVCodecContext *avctx)
      VTContext *vtctx = avctx->internal->hwaccel_priv_data;
      int ret;
  
@@ -68,3 +109,19 @@ index 2fb0475..eda463d 100644
      vtctx->bitstream_size = 0;
      return ret;
  }
+diff --git a/libavcodec/vt_internal.h b/libavcodec/vt_internal.h
+index 18601da..81bd2c5 100644
+--- a/libavcodec/vt_internal.h
++++ b/libavcodec/vt_internal.h
+@@ -53,6 +53,11 @@ typedef struct VTContext {
+     // The stream's Dolby Vision record as the current session was opened with
+     // it; all zero without one.
+     AVDOVIDecoderConfigurationRecord dovi;
++
++    // The last RPU NAL appended to an access unit.
++    uint8_t                    *dovi_rpu;
++    unsigned                    dovi_rpu_size;
++    unsigned                    dovi_rpu_allocated;
+ } VTContext;
+ 
+ int ff_videotoolbox_alloc_frame(AVCodecContext *avctx, AVFrame *frame);

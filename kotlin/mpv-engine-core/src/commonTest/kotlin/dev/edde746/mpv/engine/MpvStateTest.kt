@@ -61,6 +61,16 @@ class MpvStateTest {
         assertEquals(listOf(true to false, false to true, false to false), tracks.map { it.selected to it.secondary })
     }
 
+    /** A turn the container doesn't give (mpv leaves the entry out for none too) isn't one: the picture shows as coded. */
+    @Test
+    fun aTrackIsTurnedOnlyWhereTheContainerSaysSo() {
+        fun turned(rotation: String) = MpvState.videoTracks("""[{"id":1,"type":"video","codec":"hevc"$rotation}]""").single().turned
+        assertTrue(turned(""","demux-rotation":90"""))
+        assertTrue(turned(""","demux-rotation":180"""))
+        assertFalse(turned(""","demux-rotation":0"""))
+        assertFalse(turned(""), "unknown")
+    }
+
     @Test
     fun videoTracksCarryTheDolbyVisionRecordAndTheContainersRateAndSizeSelectedOrNot() {
         assertEquals(listOf(MpvState.VideoTrack(1, true, "hevc", "Main 10", 8, 6, 23.976024, 3840, 2160)), MpvState.videoTracks(TRACK_LIST))

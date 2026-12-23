@@ -1,8 +1,8 @@
 diff --git a/audio/out/ao_audiotrack.c b/audio/out/ao_audiotrack.c
-index 97150a8..7a3ccf6 100644
+index ac171c621c..25b9e4fe1a 100644
 --- a/audio/out/ao_audiotrack.c
 +++ b/audio/out/ao_audiotrack.c
-@@ -122,6 +122,22 @@ struct priv {
+@@ -131,6 +131,22 @@ struct priv {
      bool raw_depth_logged;// first burst's Pd has sized the track in bursts
      bool raw_rate_verified;// DTS-HD: the core header confirmed the track rate
  
@@ -25,7 +25,7 @@ index 97150a8..7a3ccf6 100644
      // Route polling for passthrough tracks (see AudioTrack_checkRouteChange)
      jint routed_device;      // 0 = none observed yet
      bool routing_lost;
-@@ -328,6 +344,7 @@ static struct JNIAudioFormat {
+@@ -339,6 +355,7 @@ static struct JNIAudioFormat {
      jint ENCODING_E_AC3;
      jint ENCODING_DTS;
      jint ENCODING_DTS_HD;
@@ -33,7 +33,7 @@ index 97150a8..7a3ccf6 100644
      jint CHANNEL_OUT_MONO;
      jint CHANNEL_OUT_STEREO;
      jint CHANNEL_OUT_FRONT_CENTER;
-@@ -347,6 +364,7 @@ static const struct MPJniField AudioFormat_mapping[] = {
+@@ -358,6 +375,7 @@ static const struct MPJniField AudioFormat_mapping[] = {
      {"ENCODING_E_AC3", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(ENCODING_E_AC3), 0},
      {"ENCODING_DTS", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(ENCODING_DTS), 0},
      {"ENCODING_DTS_HD", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(ENCODING_DTS_HD), 0},
@@ -41,7 +41,7 @@ index 97150a8..7a3ccf6 100644
      {"CHANNEL_OUT_MONO", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(CHANNEL_OUT_MONO), 1},
      {"CHANNEL_OUT_STEREO", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(CHANNEL_OUT_STEREO), 1},
      {"CHANNEL_OUT_FRONT_CENTER", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(CHANNEL_OUT_FRONT_CENTER), 1},
-@@ -380,14 +398,18 @@ static const struct MPJniField AudioFormatBuilder_mapping[] = {
+@@ -391,14 +409,18 @@ static const struct MPJniField AudioFormatBuilder_mapping[] = {
  
  static struct JNIAudioManager {
      jclass clazz;
@@ -60,7 +60,7 @@ index 97150a8..7a3ccf6 100644
      {0}
  };
  #undef OFFSET
-@@ -571,6 +593,21 @@ static void AudioTrack_resetPlayheadSmoothing(struct priv *p)
+@@ -622,6 +644,21 @@ static void AudioTrack_resetPlayheadSmoothing(struct priv *p)
      p->step_resets++;
  }
  
@@ -82,7 +82,7 @@ index 97150a8..7a3ccf6 100644
  // Forget everything derived from the current track's buffer and clock: what
  // stop() needs after a flush, and what a replacement track needs from zero.
  static void AudioTrack_resetClock(struct priv *p)
-@@ -591,6 +628,7 @@ static void AudioTrack_resetClock(struct priv *p)
+@@ -642,6 +679,7 @@ static void AudioTrack_resetClock(struct priv *p)
      p->raw_have_byte = false;
      p->raw_pending = 0;
      p->raw_input_len = 0;
@@ -90,7 +90,7 @@ index 97150a8..7a3ccf6 100644
      AudioTrack_resetPlayheadSmoothing(p);
      p->step_anchored = false;
      // The worker sets write_outstanding before the JNI call a stop/reset can
-@@ -972,6 +1010,27 @@ static double AudioTrack_getLatency(struct ao *ao, int64_t *sample_time)
+@@ -1054,6 +1092,27 @@ static double AudioTrack_getLatency(struct ao *ao, int64_t *sample_time)
  #define IEC61937_DTS3  0x0d
  #define IEC61937_DTSHD 0x11
  #define IEC61937_EAC3  0x15
@@ -118,7 +118,7 @@ index 97150a8..7a3ccf6 100644
  
  // The DTS type IV burst payload: libavformat's 10-byte start code, the
  // packet size (big-endian), then the whole core+substream packet.
-@@ -1022,60 +1081,310 @@ static int raw_buffer_budget(int format)
+@@ -1104,60 +1163,289 @@ static int raw_buffer_budget(int format)
          // The 8-channel 192 kHz carrier bounds a 512-sample MA frame at 32 KiB
          // (spdifenc: pkt_offset - preamble); 1.4 s at HRA's 1.5 Mb/s floor.
          return 8 * 32768;
@@ -132,27 +132,51 @@ index 97150a8..7a3ccf6 100644
      }
  }
  
+-// isDirectPlaybackSupported (API 29+): getMinBufferSize alone can accept a
+-// format the route then renders as silence. Unknown counts as supported.
+-static bool AudioTrack_rawRouteSupported(struct ao *ao, jint format,
+-                                         jint samplerate, jint channel_config)
 +// The AudioFormat a route probe asks about, or NULL when the builder is
 +// missing or fails.
 +static jobject AudioTrack_probeFormat(struct ao *ao, jint format,
 +                                      jint samplerate, jint channel_config)
-+{
-+    JNIEnv *env = MP_JNI_GET_ENV(ao);
+ {
+     JNIEnv *env = MP_JNI_GET_ENV(ao);
+-    if (!AudioTrack.isDirectPlaybackSupported ||
+-        !AudioFormatBuilder.clazz || !AudioAttributesBuilder.clazz)
+-        return true;
+-
+-    jobject tmp = NULL;
+-
+-    jobject format_builder = MP_JNI_NEW(AudioFormatBuilder.clazz, AudioFormatBuilder.ctor);
+-    if (MP_JNI_EXCEPTION_LOG(ao) < 0 || !format_builder)
+-        return true;
+-    tmp = MP_JNI_CALL_OBJECT(format_builder, AudioFormatBuilder.setEncoding, format);
 +    if (!AudioFormatBuilder.clazz)
 +        return NULL;
 +    jobject builder = MP_JNI_NEW(AudioFormatBuilder.clazz, AudioFormatBuilder.ctor);
 +    if (MP_JNI_EXCEPTION_LOG(ao) < 0 || !builder)
 +        return NULL;
 +    jobject tmp = MP_JNI_CALL_OBJECT(builder, AudioFormatBuilder.setEncoding, format);
-+    MP_JNI_LOCAL_FREEP(&tmp);
+     MP_JNI_LOCAL_FREEP(&tmp);
+-    tmp = MP_JNI_CALL_OBJECT(format_builder, AudioFormatBuilder.setSampleRate, samplerate);
 +    tmp = MP_JNI_CALL_OBJECT(builder, AudioFormatBuilder.setSampleRate, samplerate);
-+    MP_JNI_LOCAL_FREEP(&tmp);
+     MP_JNI_LOCAL_FREEP(&tmp);
+-    tmp = MP_JNI_CALL_OBJECT(format_builder, AudioFormatBuilder.setChannelMask, channel_config);
 +    tmp = MP_JNI_CALL_OBJECT(builder, AudioFormatBuilder.setChannelMask, channel_config);
-+    MP_JNI_LOCAL_FREEP(&tmp);
+     MP_JNI_LOCAL_FREEP(&tmp);
+-    jobject afmt = MP_JNI_CALL_OBJECT(format_builder, AudioFormatBuilder.build);
+-    MP_JNI_LOCAL_FREEP(&format_builder);
+-
+-    jobject attr_builder = MP_JNI_NEW(AudioAttributesBuilder.clazz, AudioAttributesBuilder.ctor);
+-    if (MP_JNI_EXCEPTION_LOG(ao) < 0 || !attr_builder) {
 +    jobject afmt = MP_JNI_CALL_OBJECT(builder, AudioFormatBuilder.build);
 +    MP_JNI_LOCAL_FREEP(&builder);
 +    if (MP_JNI_EXCEPTION_LOG(ao) < 0)
-+        MP_JNI_LOCAL_FREEP(&afmt);
+         MP_JNI_LOCAL_FREEP(&afmt);
+-        return true;
+-    }
+-    tmp = MP_JNI_CALL_OBJECT(attr_builder, AudioAttributesBuilder.setUsage, AudioAttributes.USAGE_MEDIA);
 +    return afmt;
 +}
 +
@@ -166,53 +190,28 @@ index 97150a8..7a3ccf6 100644
 +    if (MP_JNI_EXCEPTION_LOG(ao) < 0 || !builder)
 +        return NULL;
 +    jobject tmp = MP_JNI_CALL_OBJECT(builder, AudioAttributesBuilder.setUsage, AudioAttributes.USAGE_MEDIA);
-+    MP_JNI_LOCAL_FREEP(&tmp);
+     MP_JNI_LOCAL_FREEP(&tmp);
+-    tmp = MP_JNI_CALL_OBJECT(attr_builder, AudioAttributesBuilder.setContentType, AudioAttributes.CONTENT_TYPE_MOVIE);
 +    tmp = MP_JNI_CALL_OBJECT(builder, AudioAttributesBuilder.setContentType, AudioAttributes.CONTENT_TYPE_MOVIE);
-+    MP_JNI_LOCAL_FREEP(&tmp);
+     MP_JNI_LOCAL_FREEP(&tmp);
+-    jobject attr = MP_JNI_CALL_OBJECT(attr_builder, AudioAttributesBuilder.build);
+-    MP_JNI_LOCAL_FREEP(&attr_builder);
+-
+-    bool supported = true;
+-    if (MP_JNI_EXCEPTION_LOG(ao) < 0 || !afmt || !attr)
+-        goto done; // a malfunctioning probe is not a "no"
+-
+-    supported = MP_JNI_DO(CallStaticBooleanMethod, AudioTrack.clazz,
+-                          AudioTrack.isDirectPlaybackSupported, afmt, attr);
 +    jobject attr = MP_JNI_CALL_OBJECT(builder, AudioAttributesBuilder.build);
 +    MP_JNI_LOCAL_FREEP(&builder);
-+    if (MP_JNI_EXCEPTION_LOG(ao) < 0)
+     if (MP_JNI_EXCEPTION_LOG(ao) < 0)
+-        supported = true;
 +        MP_JNI_LOCAL_FREEP(&attr);
 +    return attr;
 +}
-+
- // isDirectPlaybackSupported (API 29+): getMinBufferSize alone can accept a
- // format the route then renders as silence. Unknown counts as supported.
- static bool AudioTrack_rawRouteSupported(struct ao *ao, jint format,
-                                          jint samplerate, jint channel_config)
- {
-     JNIEnv *env = MP_JNI_GET_ENV(ao);
--    if (!AudioTrack.isDirectPlaybackSupported ||
--        !AudioFormatBuilder.clazz || !AudioAttributesBuilder.clazz)
-+    if (!AudioTrack.isDirectPlaybackSupported)
-         return true;
  
--    jobject tmp = NULL;
-+    jobject afmt = AudioTrack_probeFormat(ao, format, samplerate, channel_config);
-+    jobject attr = AudioTrack_probeAttributes(ao);
-+    bool supported = true; // a malfunctioning probe is not a "no"
-+    if (afmt && attr) {
-+        supported = MP_JNI_DO(CallStaticBooleanMethod, AudioTrack.clazz,
-+                              AudioTrack.isDirectPlaybackSupported, afmt, attr);
-+        if (MP_JNI_EXCEPTION_LOG(ao) < 0)
-+            supported = true;
-+    }
-+    MP_JNI_LOCAL_FREEP(&afmt);
-+    MP_JNI_LOCAL_FREEP(&attr);
-+    return supported;
-+}
- 
--    jobject format_builder = MP_JNI_NEW(AudioFormatBuilder.clazz, AudioFormatBuilder.ctor);
--    if (MP_JNI_EXCEPTION_LOG(ao) < 0 || !format_builder)
--        return true;
--    tmp = MP_JNI_CALL_OBJECT(format_builder, AudioFormatBuilder.setEncoding, format);
--    MP_JNI_LOCAL_FREEP(&tmp);
--    tmp = MP_JNI_CALL_OBJECT(format_builder, AudioFormatBuilder.setSampleRate, samplerate);
--    MP_JNI_LOCAL_FREEP(&tmp);
--    tmp = MP_JNI_CALL_OBJECT(format_builder, AudioFormatBuilder.setChannelMask, channel_config);
--    MP_JNI_LOCAL_FREEP(&tmp);
--    jobject afmt = MP_JNI_CALL_OBJECT(format_builder, AudioFormatBuilder.build);
--    MP_JNI_LOCAL_FREEP(&format_builder);
+-done:
 +enum { ROUTE_UNKNOWN = -1, ROUTE_NONE, ROUTE_OFFLOAD, ROUTE_BITSTREAM };
 +
 +// How the route takes one track shape, asked the way Plezy's
@@ -221,7 +220,10 @@ index 97150a8..7a3ccf6 100644
 +// where only the bitstream bit makes ROUTE_BITSTREAM - an offload-only
 +// profile says nothing about an IEC 61937 track, which is PCM-shaped. API
 +// 29-32: isDirectPlaybackSupported, which cannot tell the two apart. Below
-+// that, or when the probe itself fails, ROUTE_UNKNOWN.
++// that, or when the probe itself fails, ROUTE_UNKNOWN. A raw track takes any
++// answer but ROUTE_NONE, an offload-only profile included: a TCL C8K names no
++// other for the port it bitstreams through. getMinBufferSize alone can accept
++// a format the route then renders as silence.
 +static int AudioTrack_routeSupport(struct ao *ao, jint format,
 +                                   jint samplerate, jint channel_config)
 +{
@@ -250,15 +252,12 @@ index 97150a8..7a3ccf6 100644
 +                support = direct ? ROUTE_BITSTREAM : ROUTE_NONE;
 +        }
 +    }
-+    MP_JNI_LOCAL_FREEP(&afmt);
-+    MP_JNI_LOCAL_FREEP(&attr);
+     MP_JNI_LOCAL_FREEP(&afmt);
+     MP_JNI_LOCAL_FREEP(&attr);
+-    return supported;
 +    return support;
 +}
- 
--    jobject attr_builder = MP_JNI_NEW(AudioAttributesBuilder.clazz, AudioAttributesBuilder.ctor);
--    if (MP_JNI_EXCEPTION_LOG(ao) < 0 || !attr_builder) {
--        MP_JNI_LOCAL_FREEP(&afmt);
--        return true;
++
 +// Process-wide, like the route: once a raw TrueHD track has failed, every
 +// later TrueHD stream decodes rather than try it again.
 +static atomic_bool *thd_raw_failed(void)
@@ -286,20 +285,13 @@ index 97150a8..7a3ccf6 100644
 +    if (carrier == ROUTE_UNKNOWN || carrier == ROUTE_BITSTREAM) {
 +        MP_VERBOSE(ao, "TrueHD: keeping the MAT carrier\n");
 +        return AudioFormat.ENCODING_IEC61937;
-     }
--    tmp = MP_JNI_CALL_OBJECT(attr_builder, AudioAttributesBuilder.setUsage, AudioAttributes.USAGE_MEDIA);
--    MP_JNI_LOCAL_FREEP(&tmp);
--    tmp = MP_JNI_CALL_OBJECT(attr_builder, AudioAttributesBuilder.setContentType, AudioAttributes.CONTENT_TYPE_MOVIE);
--    MP_JNI_LOCAL_FREEP(&tmp);
--    jobject attr = MP_JNI_CALL_OBJECT(attr_builder, AudioAttributesBuilder.build);
--    MP_JNI_LOCAL_FREEP(&attr_builder);
++    }
 +    if (atomic_load(thd_raw_failed())) {
 +        MP_WARN(ao, "TrueHD: route refuses the MAT carrier and a raw TrueHD "
 +                "track failed earlier; decoding\n");
 +        return 0;
 +    }
-+    if (!p->cfg_raw_passthrough || !AudioFormat.ENCODING_DOLBY_TRUEHD ||
-+        !AudioTrack.writeBufferV21 ||
++    if (!AudioFormat.ENCODING_DOLBY_TRUEHD || !AudioTrack.writeBufferV21 ||
 +        AudioTrack_routeSupport(ao, AudioFormat.ENCODING_DOLBY_TRUEHD,
 +                                ao->samplerate, p->channel_config) <= ROUTE_NONE)
 +    {
@@ -311,10 +303,7 @@ index 97150a8..7a3ccf6 100644
 +               ao->samplerate);
 +    return AudioFormat.ENCODING_DOLBY_TRUEHD;
 +}
- 
--    bool supported = true;
--    if (MP_JNI_EXCEPTION_LOG(ao) < 0 || !afmt || !attr)
--        goto done; // a malfunctioning probe is not a "no"
++
 +// Give up on raw TrueHD for the rest of the process. The AO stands down and
 +// asks the core to reopen it; init() then refuses TrueHD and the core falls
 +// back to decoding it. Any thread.
@@ -327,11 +316,7 @@ index 97150a8..7a3ccf6 100644
 +    MP_WARN(ao, "%s; TrueHD decodes from now on\n", why);
 +    ao_request_reload(ao);
 +}
- 
--    supported = MP_JNI_DO(CallStaticBooleanMethod, AudioTrack.clazz,
--                          AudioTrack.isDirectPlaybackSupported, afmt, attr);
--    if (MP_JNI_EXCEPTION_LOG(ao) < 0)
--        supported = true;
++
 +// Drop the unit in progress and scan for the next major sync. After a reset,
 +// a resync or a corrupt header, unit boundaries are unknown until then: a
 +// burst picked up mid-stream opens on the tail of a unit the previous frame
@@ -343,11 +328,7 @@ index 97150a8..7a3ccf6 100644
 +    p->thd_synced = false;
 +    p->thd_window_len = 0;
 +}
- 
--done:
--    MP_JNI_LOCAL_FREEP(&afmt);
--    MP_JNI_LOCAL_FREEP(&attr);
--    return supported;
++
 +static void AudioTrack_thdPut(struct priv *p, uint16_t word)
 +{
 +    uint8_t *dst = (uint8_t *)p->rawbuf + p->thd_fill;
@@ -464,7 +445,7 @@ index 97150a8..7a3ccf6 100644
  }
  
  // Unwraps IEC 61937 (LE words from libavformat's spdif muxer) back into the
-@@ -1083,7 +1392,8 @@ done:
+@@ -1165,7 +1453,8 @@ done:
  // arrives without a preamble, so the frame header supplies its length. A
  // DTS-HD burst carries its own header (DTSHD_BURST_HEADER) inside Pd, and
  // Pd is padded past the packet, so the header's size field bounds the copy.
@@ -474,7 +455,7 @@ index 97150a8..7a3ccf6 100644
  static int AudioTrack_unwrapIEC61937(struct ao *ao, uint8_t *dst,
                                       const uint8_t *src, int len)
  {
-@@ -1100,6 +1410,16 @@ static int AudioTrack_unwrapIEC61937(struct ao *ao, uint8_t *dst,
+@@ -1182,6 +1471,16 @@ static int AudioTrack_unwrapIEC61937(struct ao *ao, uint8_t *dst,
          const uint8_t lo = p->raw_byte, hi = src[i++];
          p->raw_have_byte = false;
  
@@ -491,7 +472,7 @@ index 97150a8..7a3ccf6 100644
          if (p->raw_state == RAW_PAYLOAD) {
              // Payload words are byte-swapped; a lone final byte rides high.
              dst[out++] = hi;
-@@ -1179,6 +1499,12 @@ static int AudioTrack_unwrapIEC61937(struct ao *ao, uint8_t *dst,
+@@ -1261,6 +1560,12 @@ static int AudioTrack_unwrapIEC61937(struct ao *ao, uint8_t *dst,
              p->raw_state = RAW_PD;
              break;
          case RAW_PD:
@@ -504,7 +485,7 @@ index 97150a8..7a3ccf6 100644
              switch (p->raw_data_type) {
              case IEC61937_AC3:
              case IEC61937_DTS1:
-@@ -1190,6 +1516,14 @@ static int AudioTrack_unwrapIEC61937(struct ao *ao, uint8_t *dst,
+@@ -1272,6 +1577,14 @@ static int AudioTrack_unwrapIEC61937(struct ao *ao, uint8_t *dst,
              case IEC61937_DTSHD:
                  p->raw_payload_left = word; // Pd in bytes
                  break;
@@ -519,7 +500,7 @@ index 97150a8..7a3ccf6 100644
              default:
                  MP_WARN(ao, "unexpected IEC 61937 data type 0x%x\n",
                          p->raw_data_type);
-@@ -1289,7 +1623,32 @@ static int AudioTrack_write(struct ao *ao, int len)
+@@ -1371,7 +1684,32 @@ static int AudioTrack_write(struct ao *ao, int len)
      jmethodID method;
      int count = len, sample_size = 1;
  
@@ -553,7 +534,7 @@ index 97150a8..7a3ccf6 100644
          if (!p->raw_pending) {
              p->raw_pending = AudioTrack_unwrapIEC61937(ao, p->rawbuf, buf, len);
              if (!p->raw_pending)
-@@ -1362,7 +1721,11 @@ static int AudioTrack_write(struct ao *ao, int len)
+@@ -1444,7 +1782,11 @@ static int AudioTrack_write(struct ao *ao, int len)
          return ret;
      if (p->raw_passthrough) {
          p->raw_pending -= ret;
@@ -566,7 +547,7 @@ index 97150a8..7a3ccf6 100644
      }
      return ret * sample_size;
  }
-@@ -1669,6 +2032,20 @@ static MP_THREAD_VOID monitor_thread(void *arg)
+@@ -1796,6 +2138,20 @@ static MP_THREAD_VOID monitor_thread(void *arg)
          char why[96];
          snprintf(why, sizeof(why), "AudioTrack accepted no audio for %d ms",
                   (int)(stalled_ns / 1000000));
@@ -587,29 +568,43 @@ index 97150a8..7a3ccf6 100644
          if (!AudioTrack_beginRecovery(ao, why))
              continue;
          atomic_store(&p->write_progress_ns, now);
-@@ -1818,6 +2195,12 @@ static int init(struct ao *ao)
+@@ -1952,10 +2308,18 @@ static int init(struct ao *ao)
+     if (spdif) {
          int rate_mult = 1;
-         jint raw_format = p->cfg_raw_passthrough
-                         ? raw_encoding_for_format(ao->format, &rate_mult) : 0;
+         jint raw_format = raw_encoding_for_format(ao->format, &rate_mult);
 +        if (ao->format == AF_FORMAT_S_TRUEHD) {
 +            const jint encoding = AudioTrack_trueHdEncoding(ao);
 +            if (!encoding)
 +                goto error;
 +            raw_format = encoding == AudioFormat.ENCODING_IEC61937 ? 0 : encoding;
 +        }
++        int carrier = ROUTE_NONE;
          if (raw_format && ao->format == AF_FORMAT_S_DTSHD &&
-             AudioFormat.ENCODING_IEC61937 &&
-             AudioTrack_rawRouteSupported(ao, AudioFormat.ENCODING_IEC61937,
-@@ -1833,7 +2216,7 @@ static int init(struct ao *ao)
+-            AudioFormat.ENCODING_IEC61937 &&
+-            AudioTrack_rawRouteSupported(ao, AudioFormat.ENCODING_IEC61937,
+-                                         ao->samplerate, p->channel_config)) {
++            AudioFormat.ENCODING_IEC61937)
++            carrier = AudioTrack_routeSupport(ao, AudioFormat.ENCODING_IEC61937,
++                                              ao->samplerate, p->channel_config);
++        if (carrier == ROUTE_UNKNOWN || carrier == ROUTE_BITSTREAM) {
+             // The reverse of the lossy codecs' order. A route that takes the
+             // 192 kHz carrier keeps it: Fire OS advertises ENCODING_DTS_HD,
+             // opens the raw track, and renders it as silence (its DTS-HD is
+@@ -1967,10 +2331,9 @@ static int init(struct ao *ao)
                         af_fmt_to_str(ao->format));
              raw_format = 0;
          }
 -        if (raw_format &&
+-            !AudioTrack_rawRouteSupported(ao, raw_format,
+-                                          ao->samplerate / rate_mult,
+-                                          p->channel_config)) {
 +        if (raw_format && ao->format != AF_FORMAT_S_TRUEHD &&
-             !AudioTrack_rawRouteSupported(ao, raw_format,
-                                           ao->samplerate / rate_mult,
-                                           p->channel_config)) {
-@@ -1889,6 +2272,13 @@ static int init(struct ao *ao)
++            AudioTrack_routeSupport(ao, raw_format, ao->samplerate / rate_mult,
++                                    p->channel_config) == ROUTE_NONE) {
+             MP_VERBOSE(ao, "route rejects a raw %s track, using IEC 61937\n",
+                        af_fmt_to_str(ao->format));
+             raw_format = 0;
+@@ -2023,6 +2386,13 @@ static int init(struct ao *ao)
          p->channel_config,
          p->format
      );
@@ -623,7 +618,7 @@ index 97150a8..7a3ccf6 100644
      if (p->raw_passthrough && (MP_JNI_EXCEPTION_LOG(ao) < 0 || buffer_size <= 0)) {
          MP_WARN(ao, "raw passthrough rejected (buffer size %d), trying IEC 61937\n",
                  buffer_size);
-@@ -1920,6 +2310,11 @@ static int init(struct ao *ao)
+@@ -2054,6 +2424,11 @@ static int init(struct ao *ao)
          // driver minimum of carrier data, as before.
          const int budget = raw_buffer_budget(ao->format);
          p->chunksize = MP_ALIGN_UP(buffer_size * 2, bps);
@@ -635,7 +630,7 @@ index 97150a8..7a3ccf6 100644
          p->size = MP_ALIGN_UP(MPMAX(buffer_size * 2, budget), bps);
          MP_VERBOSE(ao, "Setting raw bufferSize = %d (driver=%d, budget=%d, chunk=%d)\n",
                     p->size, buffer_size, budget, p->chunksize);
-@@ -1973,6 +2368,12 @@ static int init(struct ao *ao)
+@@ -2107,6 +2482,12 @@ static int init(struct ao *ao)
      if (p->raw_passthrough) {
          MP_VERBOSE(ao, "Using NIO ByteBuffer for raw passthrough\n");
          int capacity = p->chunksize + sizeof(p->raw_dts_header);

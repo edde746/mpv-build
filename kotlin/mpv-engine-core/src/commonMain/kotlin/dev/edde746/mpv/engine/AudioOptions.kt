@@ -34,10 +34,9 @@ public const val LOUDNESS_NORMALIZATION_FILTER: String = "loudnorm=I=-14:TP=-3:L
  * so 5.1 keeps its balance without a fold to stereo, and the chain stays at the source sample rate.
  * [LOUDNESS_NORMALIZATION_FILTER] is too heavy there: it runs on mpv's core thread, which hands Android's video frames
  * on, and its 192 kHz pass made them late on 32-bit TV boxes. The platform's DynamicsProcessing on the AudioTrack's
- * session (mpv-build's `audiotrack-normalize`) is no substitute: on a Galaxy Z Fold6 it silenced 5.1 and stuttered the
- * video (its ring buffer overflowed and the audio HAL spun), and it left a Fold3's spatialized 5.1
- * untouched. Needs mpv-build `957086a` or later, whose Android FFmpeg has both filters. Normalized audio is decoded,
- * never passed through.
+ * session is no substitute: on a Galaxy Z Fold6 it silenced 5.1 and stuttered the video (its ring buffer overflowed
+ * and the audio HAL spun), and it left a Fold3's spatialized 5.1 untouched. Needs mpv-build `957086a` or later, whose
+ * Android FFmpeg has both filters. Normalized audio is decoded, never passed through.
  */
 public const val ANDROID_LOUDNESS_NORMALIZATION_FILTER: String =
     "acompressor=threshold=-34dB:ratio=4:knee=6dB:attack=30:release=300:makeup=15dB:link=maximum," +

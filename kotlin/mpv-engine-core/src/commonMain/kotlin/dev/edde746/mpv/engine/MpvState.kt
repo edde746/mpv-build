@@ -34,7 +34,17 @@ public object MpvState {
         val fps: Double? = null,
         val width: Int? = null,
         val height: Int? = null,
-    )
+    ) {
+        /**
+         * The container's turn of the picture in degrees clockwise (`demux-rotation`), null when it gives none. Outside
+         * the constructor, and so of [equals] and [copy], whose released signatures stay.
+         */
+        public var rotation: Int? = null
+            internal set
+
+        /** The container says the picture shows turned (a phone's upright video kept sideways). */
+        public val turned: Boolean get() = (rotation ?: 0) % 360 != 0
+    }
 
     /** The display's mode at a stats reading: its size in pixels and its refresh rate in Hz, each null when unknown. */
     public data class DisplayMode(val width: Int?, val height: Int?, val refreshRate: Double?)
@@ -120,7 +130,7 @@ public object MpvState {
                 fps = track.double("demux-fps")?.takeIf { it > 0 },
                 width = track.long("demux-w")?.toInt()?.takeIf { it > 0 },
                 height = track.long("demux-h")?.toInt()?.takeIf { it > 0 },
-            )
+            ).apply { rotation = track.long("demux-rotation")?.toInt() }
         }
 
     /**
@@ -372,15 +382,16 @@ public object MpvState {
     }
 
     /**
-     * The picture's shape as it shows from `video-params` (`dw`, `dh`: its display size, the pixel aspect counted),
-     * width over height; null before the output is configured. Ambient lighting's `sub-video-rect-aspect`
-     * ([MpvAmbientLighting.onVideoParams]).
+     * The picture's shape as it shows from `video-params` (`dw`, `dh`: its display size, the pixel aspect counted, and
+     * the `rotate` mpv has yet to turn it by), width over height; null before the output is configured. Ambient
+     * lighting's `sub-video-rect-aspect` ([MpvAmbientLighting.onVideoParams]).
      */
     public fun displayAspect(videoParams: String?): Double? {
         val params = obj(videoParams) ?: return null
         val width = params.long("dw")?.takeIf { it > 0 } ?: return null
         val height = params.long("dh")?.takeIf { it > 0 } ?: return null
-        return width.toDouble() / height
+        val sideways = (params.long("rotate") ?: 0) % 180 == 90L
+        return if (sideways) height.toDouble() / width else width.toDouble() / height
     }
 
     /** `osd-dimensions` (`w`, `h`, and the bands `ml`, `mr`, `mt`, `mb`, 0 when absent); null before an output. */

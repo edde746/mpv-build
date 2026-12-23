@@ -31,7 +31,7 @@ medians of 3 interleaved runs, Plezy's / Tortuga's option set, before
 and longer files gain proportionally more.
 
 diff --git a/common/av_log.c b/common/av_log.c
-index 61f56a5..b0ff14f 100644
+index 61f56a5..4269d01 100644
 --- a/common/av_log.c
 +++ b/common/av_log.c
 @@ -22,6 +22,7 @@
@@ -62,7 +62,7 @@ index 61f56a5..b0ff14f 100644
      int mp_level = av_log_level_to_mp_level(level);
  
 +    unsigned long generation = mp_msg_levels_generation();
-+    if (atomic_load_explicit(&log_wanted_generation, memory_order_relaxed) ==
++    if (atomic_load_explicit(&log_wanted_generation, memory_order_acquire) ==
 +            generation &&
 +        mp_level > atomic_load_explicit(&log_wanted_level, memory_order_relaxed))
 +        return;
@@ -109,10 +109,10 @@ index 61f56a5..b0ff14f 100644
          av_log_set_callback(av_log_default_callback);
          TA_FREEP(&log_instances);
 diff --git a/common/msg.c b/common/msg.c
-index 542f76d..22c9ecc 100644
+index 542f76d..7cbcd68 100644
 --- a/common/msg.c
 +++ b/common/msg.c
-@@ -127,6 +127,15 @@ struct mp_log_buffer {
+@@ -127,6 +127,16 @@ struct mp_log_buffer {
  static const struct mp_log null_log = {0};
  struct mp_log *const mp_null_log = (struct mp_log *)&null_log;
  
@@ -122,13 +122,14 @@ index 542f76d..22c9ecc 100644
 +
 +unsigned long mp_msg_levels_generation(void)
 +{
-+    return atomic_load_explicit(&levels_generation, memory_order_relaxed);
++    // Pairs with the increments: levels read after this are at least as new.
++    return atomic_load_explicit(&levels_generation, memory_order_acquire);
 +}
 +
  static bool match_mod(const char *name, const char *mod)
  {
      if (!strcmp(mod, "all"))
-@@ -802,6 +811,7 @@ void mp_msg_update_msglevels(struct mpv_global *global, struct MPOpts *opts)
+@@ -802,6 +812,7 @@ void mp_msg_update_msglevels(struct mpv_global *global, struct MPOpts *opts)
      m_option_type_msglevels.copy(NULL, &root->msg_levels, &opts->msg_levels);
  
      atomic_fetch_add(&root->reload_counter, 1);
@@ -136,7 +137,7 @@ index 542f76d..22c9ecc 100644
      mp_mutex_unlock(&root->lock);
  
      if (check_new_path(global, opts->log_file, &root->log_path)) {
-@@ -1009,6 +1019,7 @@ struct mp_log_buffer *mp_msg_log_buffer_new(struct mpv_global *global,
+@@ -1009,6 +1020,7 @@ struct mp_log_buffer *mp_msg_log_buffer_new(struct mpv_global *global,
      MP_TARRAY_APPEND(root, root->buffers, root->num_buffers, buffer);
  
      atomic_fetch_add(&root->reload_counter, 1);
@@ -144,7 +145,7 @@ index 542f76d..22c9ecc 100644
      mp_mutex_unlock(&root->lock);
  
      return buffer;
-@@ -1082,6 +1093,7 @@ found:
+@@ -1082,6 +1094,7 @@ found:
      talloc_free(buffer);
  
      atomic_fetch_add(&root->reload_counter, 1);

@@ -1,8 +1,37 @@
+ass: cache shaping results
+
+Animated and frame-by-frame typesetting goes through the whole layout on
+every frame, and HarfBuzz shaped every run again: half the CPU time of the
+Takagi-san opening (about 1150 lines per frame) on an Apple TV 4K.
+
+A run's glyphs, clusters, advances and offsets are now cached by all that
+HarfBuzz sees: font, face, size, direction, script, language, features,
+the text and a context wider than the one HarfBuzz keeps. A miss shapes as
+before; a run that can't be cached takes the uncached path. On that device
+the opening takes 5.7 ms per frame instead of 8.3, with the same images.
+
+scripts/test_libass_shape_cache.c fails when the key misses the size, the
+font or the kerning setting. Upstream: libass #971; drop it when merged.
+
+diff --git a/libass/ass.h b/libass/ass.h
+index 5d84f30..e993b2c 100644
+--- a/libass/ass.h
++++ b/libass/ass.h
+@@ -667,7 +667,8 @@ int ass_fonts_update(ASS_Renderer *priv);
+  *
+  * \param priv renderer handle
+  * \param glyph_max maximum number of cached glyphs
+- * \param bitmap_max_size maximum bitmap cache size (in MB)
++ * \param bitmap_max_size maximum bitmap cache size (in MB); shaping results
++ * are cached on top of it, up to a sixth of this size and never over 16 MB
+  */
+ void ass_set_cache_limits(ASS_Renderer *priv, int glyph_max,
+                           int bitmap_max_size);
 diff --git a/libass/ass_cache.c b/libass/ass_cache.c
-index 38dc2d2..282e59f 100644
+index de3142c..792fe65 100644
 --- a/libass/ass_cache.c
 +++ b/libass/ass_cache.c
-@@ -353,6 +353,48 @@ const CacheDesc glyph_metrics_cache_desc = {
+@@ -351,6 +351,48 @@ const CacheDesc glyph_metrics_cache_desc = {
  };
  
  
@@ -51,7 +80,7 @@ index 38dc2d2..282e59f 100644
  
  // Cache data
  typedef struct cache_item {
-@@ -812,6 +854,11 @@ Cache *ass_glyph_metrics_cache_create(void)
+@@ -821,6 +863,11 @@ Cache *ass_glyph_metrics_cache_create(void)
      return ass_cache_create(&glyph_metrics_cache_desc);
  }
  
@@ -64,7 +93,7 @@ index 38dc2d2..282e59f 100644
  {
      return ass_cache_create(&face_size_metrics_cache_desc);
 diff --git a/libass/ass_cache.h b/libass/ass_cache.h
-index 5069ad8..d2588be 100644
+index 4c7ae45..f6c794e 100644
 --- a/libass/ass_cache.h
 +++ b/libass/ass_cache.h
 @@ -44,6 +44,22 @@ typedef struct {
@@ -90,7 +119,7 @@ index 5069ad8..d2588be 100644
  // Create definitions for bitmap, outline and composite hash keys
  #define CREATE_STRUCT_DEFINITIONS
  #include "ass_cache_template.h"
-@@ -132,6 +148,7 @@ Cache *ass_font_cache_create(void);
+@@ -130,6 +146,7 @@ Cache *ass_font_cache_create(void);
  Cache *ass_outline_cache_create(void);
  Cache *ass_face_size_metrics_cache_create(void);
  Cache *ass_glyph_metrics_cache_create(void);
@@ -99,22 +128,20 @@ index 5069ad8..d2588be 100644
  Cache *ass_composite_cache_create(void);
  
 diff --git a/libass/ass_cache_template.h b/libass/ass_cache_template.h
-index 8245eb7..39186c7 100644
+index c692094..1c474c6 100644
 --- a/libass/ass_cache_template.h
 +++ b/libass/ass_cache_template.h
-@@ -119,6 +119,25 @@ START(glyph, glyph_hash_key)
+@@ -98,6 +98,23 @@ START(glyph, glyph_hash_key)
      GENERIC(unsigned, flags) // glyph decoration flags
  END(GlyphHashKey)
  
 +// describes one HarfBuzz shaping call; the result depends on nothing else.
 +// text holds the run's UTF-32 codepoints plus the context HarfBuzz reads
 +// around it; the run starts item_offset codepoints into it.
-+// Fixed-width members are ordered so no padding sits between them (the hash
-+// covers their byte range).
 +// font is refed and text is duplicated when inserted; both released when dropped
 +START(shape, shape_hash_key)
-+    GENERIC(ASS_Font *, font)
 +    GENERIC(double, size) // font size
++    GENERIC(ASS_Font *, font)
 +    GENERIC(const void *, language) // hb_language_t
 +    GENERIC(int, face_index)
 +    GENERIC(int, direction) // hb_direction_t
@@ -129,10 +156,10 @@ index 8245eb7..39186c7 100644
  // on call to ass_cache_get(), text is a non-owning view;
  // its content is duplicated when inserted; the copy is freed when dropped
 diff --git a/libass/ass_render.c b/libass/ass_render.c
-index 9dcf5d4..12526cf 100644
+index 153b190..e69744a 100644
 --- a/libass/ass_render.c
 +++ b/libass/ass_render.c
-@@ -121,7 +121,8 @@ static bool render_context_init(RenderContext *state, ASS_Renderer *priv)
+@@ -120,7 +120,8 @@ static bool render_context_init(RenderContext *state, ASS_Renderer *priv)
      if (!state->cache_client)
          return false;
  
@@ -141,8 +168,8 @@ index 9dcf5d4..12526cf 100644
 +                                         priv->cache.shape_cache, state->cache_client)))
          return false;
  
-     state->image_pool = image_pool_create();  // NULL => fall back to malloc
-@@ -184,9 +185,11 @@ ASS_Renderer *ass_renderer_init(ASS_Library *library)
+     return ass_rasterizer_init(&priv->engine, &state->rasterizer, RASTERIZER_PRECISION);
+@@ -189,9 +190,11 @@ ASS_Renderer *ass_renderer_init(ASS_Library *library)
      priv->cache.outline_cache = ass_outline_cache_create();
      priv->cache.face_size_metrics_cache = ass_face_size_metrics_cache_create();
      priv->cache.metrics_cache = ass_glyph_metrics_cache_create();
@@ -155,7 +182,7 @@ index 9dcf5d4..12526cf 100644
          goto fail;
  
      if (!ass_cache_client_set_init(&priv->cache.client_set))
-@@ -313,6 +316,7 @@ void ass_renderer_done(ASS_Renderer *render_priv)
+@@ -365,6 +368,7 @@ void ass_renderer_done(ASS_Renderer *render_priv)
      ass_cache_done(render_priv->cache.outline_cache);
      ass_cache_done(render_priv->cache.face_size_metrics_cache);
      ass_cache_done(render_priv->cache.metrics_cache);
@@ -163,29 +190,31 @@ index 9dcf5d4..12526cf 100644
      ass_cache_done(render_priv->cache.font_cache);
      ass_cache_client_set_done(&render_priv->cache.client_set);
  
-@@ -4089,6 +4093,7 @@ static void check_cache_limits(ASS_Renderer *priv, CacheStore *cache)
+@@ -4036,6 +4040,7 @@ static void check_cache_limits(ASS_Renderer *priv, CacheStore *cache)
      ass_cache_cut(cache->composite_cache, cache->composite_max_size);
      ass_cache_cut(cache->bitmap_cache, cache->bitmap_max_size);
      ass_cache_cut(cache->outline_cache, cache->glyph_max);
-+    ass_cache_cut(cache->shape_cache, SHAPE_CACHE_MAX_SIZE);
++    ass_cache_cut(cache->shape_cache, cache->shape_max_size);
  }
  
  /**
 diff --git a/libass/ass_render.h b/libass/ass_render.h
-index 2002a01..63731ab 100644
+index 72aa3a3..b1948e6 100644
 --- a/libass/ass_render.h
 +++ b/libass/ass_render.h
-@@ -48,6 +48,9 @@
- #define BITMAP_CACHE_MAX_SIZE (128 * MEGABYTE)
+@@ -49,6 +49,11 @@
  #define COMPOSITE_CACHE_RATIO 2
  #define COMPOSITE_CACHE_MAX_SIZE (BITMAP_CACHE_MAX_SIZE / COMPOSITE_CACHE_RATIO)
+ #define SCRATCH_BUFFER_MAX_SIZE (8 * MEGABYTE)
 +// Shaping results are small (24 bytes per glyph plus the key's text); 16 MiB
 +// holds tens of thousands of runs, several frames of dense typesetting.
 +#define SHAPE_CACHE_MAX_SIZE (16 * MEGABYTE)
++// Below 96 MB of bitmap and composite caches together, this share of them.
++#define SHAPE_CACHE_RATIO 6
  
  #define PARSED_FADE (1<<0)
  #define PARSED_A    (1<<1)
-@@ -342,6 +345,7 @@ typedef struct {
+@@ -332,10 +337,12 @@ typedef struct {
      Cache *composite_cache;
      Cache *face_size_metrics_cache;
      Cache *metrics_cache;
@@ -193,8 +222,13 @@ index 2002a01..63731ab 100644
      CacheClientSet client_set;
      size_t glyph_max;
      size_t bitmap_max_size;
+     size_t composite_max_size;
++    size_t shape_max_size;
+ } CacheStore;
+ 
+ // One fully laid-out static event, cached across consecutive active frames.
 diff --git a/libass/ass_render_api.c b/libass/ass_render_api.c
-index 08ab4be..764daa8 100644
+index cde03d7..79fcebe 100644
 --- a/libass/ass_render_api.c
 +++ b/libass/ass_render_api.c
 @@ -36,6 +36,7 @@ static void ass_reconfigure(ASS_Renderer *priv)
@@ -205,8 +239,17 @@ index 08ab4be..764daa8 100644
  
      priv->width = settings->frame_width;
      priv->height = settings->frame_height;
+@@ -237,6 +238,8 @@ void ass_set_cache_limits(ASS_Renderer *render_priv, int glyph_max,
+     }
+     render_priv->cache.bitmap_max_size = bitmap_cache;
+     render_priv->cache.composite_max_size = composite_cache;
++    render_priv->cache.shape_max_size =
++        FFMIN((bitmap_cache + composite_cache) / SHAPE_CACHE_RATIO, SHAPE_CACHE_MAX_SIZE);
+ }
+ 
+ ASS_FontProvider *
 diff --git a/libass/ass_shaper.c b/libass/ass_shaper.c
-index 16daac7..c6bb928 100644
+index e798f36..866da96 100644
 --- a/libass/ass_shaper.c
 +++ b/libass/ass_shaper.c
 @@ -65,6 +65,7 @@ struct ass_shaper {
@@ -217,7 +260,7 @@ index 16daac7..c6bb928 100644
      CacheClient *cache_client;
  
      hb_font_funcs_t *font_funcs;
-@@ -649,22 +650,19 @@ hb_shaper_get_run_language(ASS_Shaper *shaper, hb_script_t script)
+@@ -667,22 +668,19 @@ hb_shaper_get_run_language(ASS_Shaper *shaper, hb_script_t script)
  }
  
  /**
@@ -248,7 +291,7 @@ index 16daac7..c6bb928 100644
          GlyphInfo *info = glyphs + idx;
          GlyphInfo *root = info;
  
-@@ -683,11 +681,11 @@ shape_harfbuzz_process_run(GlyphInfo *glyphs, hb_buffer_t *buf, int offset)
+@@ -701,11 +699,11 @@ shape_harfbuzz_process_run(GlyphInfo *glyphs, hb_buffer_t *buf, int offset)
  
          // set position and advance
          info->skip = false;
@@ -265,42 +308,42 @@ index 16daac7..c6bb928 100644
  
          // accumulate advance in the root glyph
          root->cluster_advance.x += info->advance.x;
-@@ -695,6 +693,121 @@ shape_harfbuzz_process_run(GlyphInfo *glyphs, hb_buffer_t *buf, int offset)
+@@ -713,6 +711,117 @@ shape_harfbuzz_process_run(GlyphInfo *glyphs, hb_buffer_t *buf, int offset)
      }
  }
  
 +/**
-+ * \brief Make *font the HarfBuzz font for info's font, face and size,
-+ * keeping the previous run's font when those match.
-+ */
-+static bool update_hb_font(ASS_Shaper *shaper, GlyphInfo *info,
-+                           hb_font_t **font, GlyphInfo **font_info)
-+{
-+    if (*font && (*font_info)->font == info->font &&
-+            (*font_info)->face_index == info->face_index &&
-+            (*font_info)->font_size == info->font_size)
-+        return true;
-+
-+    hb_font_destroy(*font);
-+    *font = get_hb_font(shaper, info);
-+    *font_info = info;
-+    return *font;
-+}
-+
-+/**
 + * \brief Shape text[item_offset, item_offset + item_length) into shaper->buf,
-+ * with the rest of text as context.
++ * with the rest of text as context, in the font, face and size of info.
 + */
-+static void shape_text(ASS_Shaper *shaper, hb_font_t *font,
++static bool shape_text(ASS_Shaper *shaper, GlyphInfo *info,
 +                       const FriBidiChar *text, unsigned text_len,
 +                       unsigned item_offset, unsigned item_length,
 +                       const hb_segment_properties_t *props)
 +{
++    // Use the OpenType backend for compatibility with GDI-based renderers.
++    static const char *const shapers[] = {"ot", NULL};
 +    hb_buffer_t *buf = shaper->buf;
++    hb_font_t *font = get_hb_font(shaper, info);
++    if (!font)
++        return false;
++
 +    hb_buffer_pre_allocate(buf, item_length);
 +    hb_buffer_add_utf32(buf, text, text_len, item_offset, item_length);
 +    hb_buffer_set_segment_properties(buf, props);
-+    hb_shape(font, buf, shaper->features, shaper->n_features);
++    if (!shaper->last_plan ||
++        !hb_segment_properties_equal(props, &shaper->last_props) ||
++        memcmp(shaper->features, shaper->last_features, sizeof(shaper->last_features))) {
++        hb_shape_plan_destroy(shaper->last_plan);
++        shaper->last_plan = hb_shape_plan_create_cached(hb_font_get_face(font),
++                props, shaper->features, shaper->n_features, shapers);
++        shaper->last_props = *props;
++        memcpy(shaper->last_features, shaper->features, sizeof(shaper->last_features));
++    }
++    hb_shape_plan_execute(shaper->last_plan, font, buf, shaper->features, shaper->n_features);
++
++    hb_font_destroy(font);
++    return true;
 +}
 +
 +/**
@@ -348,8 +391,6 @@ index 16daac7..c6bb928 100644
 +typedef struct {
 +    ASS_Shaper *shaper;
 +    GlyphInfo *info;        // first glyph of the run: font, face and size
-+    hb_font_t **font;       // the caller's current HarfBuzz font
-+    GlyphInfo **font_info;
 +} ShapeContext;
 +
 +size_t ass_shape_construct(void *key, void *value, void *priv)
@@ -360,16 +401,14 @@ index 16daac7..c6bb928 100644
 +    ASS_Shaper *shaper = ctx->shaper;
 +
 +    *v = (ShapeHashValue) { .valid = false };
-+    if (!update_hb_font(shaper, ctx->info, ctx->font, ctx->font_info))
-+        return 1;
-+
 +    hb_segment_properties_t props = HB_SEGMENT_PROPERTIES_DEFAULT;
 +    props.direction = (hb_direction_t) k->direction;
 +    props.script = (hb_script_t) k->script;
 +    props.language = (hb_language_t) k->language;
-+    shape_text(shaper, *ctx->font, (const FriBidiChar *) k->text.str,
-+               k->text.len / sizeof(FriBidiChar), k->item_offset,
-+               k->item_length, &props);
++    if (!shape_text(shaper, ctx->info, (const FriBidiChar *) k->text.str,
++                    k->text.len / sizeof(FriBidiChar), k->item_offset,
++                    k->item_length, &props))
++        return 1;
 +    v->glyphs = copy_shaped_glyphs(shaper->buf, &v->count);
 +    hb_buffer_reset(shaper->buf);
 +    if (!v->glyphs)
@@ -387,40 +426,33 @@ index 16daac7..c6bb928 100644
  /**
   * \brief Shape event text with HarfBuzz. Full OpenType shaping.
   * \param glyphs glyph clusters
-@@ -703,10 +816,9 @@ shape_harfbuzz_process_run(GlyphInfo *glyphs, hb_buffer_t *buf, int offset)
+@@ -720,12 +829,8 @@ shape_harfbuzz_process_run(GlyphInfo *glyphs, hb_buffer_t *buf, int offset)
+  */
  static bool shape_harfbuzz(ASS_Shaper *shaper, GlyphInfo *glyphs, size_t len)
  {
+-    // Use the OpenType backend for compatibility with GDI-based renderers.
+-    static const char *const shapers[] = {"ot", NULL};
      int i;
 -    hb_buffer_t *buf = shaper->buf;
-     hb_font_t *font = NULL;
--    const GlyphInfo *font_info = NULL;
+     bool ok = true;
 -    hb_segment_properties_t props = HB_SEGMENT_PROPERTIES_DEFAULT;
-+    GlyphInfo *font_info = NULL;
-+    bool ok = true;
  
      // Initialize: skip all glyphs, this is undone later as needed
      for (i = 0; i < len; i++)
-@@ -719,18 +831,7 @@ static bool shape_harfbuzz(ASS_Shaper *shaper, GlyphInfo *glyphs, size_t len)
+@@ -738,11 +843,7 @@ static bool shape_harfbuzz(ASS_Shaper *shaper, GlyphInfo *glyphs, size_t len)
          }
  
          int offset = i;
--        const GlyphInfo *info = glyphs + offset;
--        // These are all per-run inputs to get_hb_font. Glyph processing
--        // leaves them unchanged; features and segment properties stay per-run.
--        if (!font || font_info->font != info->font ||
--                font_info->face_index != info->face_index ||
--                font_info->font_size != info->font_size) {
--            hb_font_destroy(font);
--            font = get_hb_font(shaper, glyphs + offset);
--            if (!font)
--                return false;
--            font_info = info;
+-        hb_font_t *font = get_hb_font(shaper, glyphs + offset);
+-        if (!font) {
+-            ok = false;
+-            break;
 -        }
 +        GlyphInfo *info = glyphs + offset;
          int run_id = glyphs[offset].shape_run_id;
          int level = shaper->emblevels[offset];
  
-@@ -738,43 +839,89 @@ static bool shape_harfbuzz(ASS_Shaper *shaper, GlyphInfo *glyphs, size_t len)
+@@ -750,50 +851,84 @@ static bool shape_harfbuzz(ASS_Shaper *shaper, GlyphInfo *glyphs, size_t len)
          while (i < (len - 1) && run_id == glyphs[i + 1].shape_run_id &&
                  level == shaper->emblevels[i + 1])
              i++;
@@ -465,7 +497,16 @@ index 16daac7..c6bb928 100644
 -        hb_buffer_set_segment_properties(buf, &props);
  
          set_run_features(shaper, glyphs + offset);
--        hb_shape(font, buf, shaper->features, shaper->n_features);
+-        if (!shaper->last_plan ||
+-            !hb_segment_properties_equal(&props, &shaper->last_props) ||
+-            memcmp(shaper->features, shaper->last_features, sizeof(shaper->last_features))) {
+-            hb_shape_plan_destroy(shaper->last_plan);
+-            shaper->last_plan = hb_shape_plan_create_cached(hb_font_get_face(font),
+-                    &props, shaper->features, shaper->n_features, shapers);
+-            shaper->last_props = props;
+-            memcpy(shaper->last_features, shaper->features, sizeof(shaper->last_features));
+-        }
+-        hb_shape_plan_execute(shaper->last_plan, font, buf, shaper->features, shaper->n_features);
  
 -        shape_harfbuzz_process_run(glyphs, buf,
 -                shaper->whole_text_layout ? 0 : offset - lead_context);
@@ -493,7 +534,7 @@ index 16daac7..c6bb928 100644
 +                    .len = (pre + item_length + post) * sizeof(FriBidiChar),
 +                },
 +            };
-+            ShapeContext ctx = { shaper, info, &font, &font_info };
++            ShapeContext ctx = { shaper, info };
 +            ShapeHashValue *val = ass_cache_get(shaper->shape_cache,
 +                                                shaper->cache_client, &key, &ctx);
 +            if (val && val->valid) {
@@ -502,13 +543,13 @@ index 16daac7..c6bb928 100644
 +                continue;
 +            }
 +        }
-+
+ 
+-        hb_font_destroy(font);
 +        // Not cacheable, or the cache could not hold it: shape directly.
-+        if (!update_hb_font(shaper, info, &font, &font_info)) {
++        if (!shape_text(shaper, info, text, text_len, item_offset, item_length, &props)) {
 +            ok = false;
 +            break;
 +        }
-+        shape_text(shaper, font, text, text_len, item_offset, item_length, &props);
 +        unsigned count;
 +        ShapedGlyph *shaped = copy_shaped_glyphs(shaper->buf, &count);
 +        hb_buffer_reset(shaper->buf);
@@ -520,13 +561,8 @@ index 16daac7..c6bb928 100644
 +        free(shaped);
      }
  
-     hb_font_destroy(font);
--    return true;
-+    return ok;
- }
- 
- /**
-@@ -1131,7 +1278,8 @@ bool ass_shaper_shape(ASS_Shaper *shaper, TextInfo *text_info)
+     drop_last_font(shaper);
+@@ -1154,7 +1289,8 @@ bool ass_shaper_shape(ASS_Shaper *shaper, TextInfo *text_info)
  /**
   * \brief Create a new shaper instance
   */
@@ -536,8 +572,8 @@ index 16daac7..c6bb928 100644
  {
      assert(metrics_cache);
  
-@@ -1145,6 +1293,7 @@ ASS_Shaper *ass_shaper_new(Cache *metrics_cache, Cache *face_size_metrics_cache,
-         goto error;
+@@ -1167,6 +1303,7 @@ ASS_Shaper *ass_shaper_new(Cache *metrics_cache, Cache *face_size_metrics_cache,
+     init_features(shaper);
      shaper->face_size_metrics_cache = face_size_metrics_cache;
      shaper->metrics_cache = metrics_cache;
 +    shaper->shape_cache = shape_cache;
@@ -545,7 +581,7 @@ index 16daac7..c6bb928 100644
  
      hb_font_funcs_t *funcs = shaper->font_funcs = hb_font_funcs_create();
 diff --git a/libass/ass_shaper.h b/libass/ass_shaper.h
-index 3167c42..97c27ab 100644
+index 087d8b9..58b57f7 100644
 --- a/libass/ass_shaper.h
 +++ b/libass/ass_shaper.h
 @@ -31,7 +31,8 @@ typedef struct ass_shaper ASS_Shaper;

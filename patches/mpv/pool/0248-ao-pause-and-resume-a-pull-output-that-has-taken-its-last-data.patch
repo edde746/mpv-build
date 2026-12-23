@@ -1,0 +1,154 @@
+From: edde746 <86283021+edde746@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 14:00:00 +0100
+Subject: [PATCH] ao: pause and resume a pull output that has taken its last data
+
+The core treats a pull output that has read the end of the stream as stopped,
+though it still plays what it holds. A resume then never reached the driver, so
+audio paused in that state stayed silent. It is resumed now when there is
+anything left to play.
+
+ao_stop_streaming() cleared the streaming flag without the lock. Audio that
+arrived at the same moment found the output streaming, so the core did not
+start it, and the driver had stopped asking. It now returns false in that case.
+Drivers call it once the audio has played, since the core pauses only an output
+that is streaming.
+
+ao_get_delay() went on counting down while the output was paused, so the
+playback time of an audio-only file ran ahead by up to what the output held and
+jumped back on resume. It stands still now.
+
+ao_set_paused() no longer drains the output when paused at the end of a file: a
+user's pause there blocked the core until the audio had played. The one caller
+that wanted that, --keep-open, waits by itself.
+
+test_ao_drain.sh checks the pause, the resume and the delay.
+
+diff --git a/audio/out/ao.h b/audio/out/ao.h
+index a677366..fc835d6 100644
+--- a/audio/out/ao.h
++++ b/audio/out/ao.h
+@@ -98,7 +98,7 @@ void ao_set_gain(struct ao *ao, float gain);
+ double ao_get_delay(struct ao *ao);
+ void ao_reset(struct ao *ao);
+ void ao_start(struct ao *ao);
+-void ao_set_paused(struct ao *ao, bool paused, bool eof);
++void ao_set_paused(struct ao *ao, bool paused);
+ double ao_get_drain_time(struct ao *ao);
+ void ao_drain(struct ao *ao);
+ bool ao_is_playing(struct ao *ao);
+diff --git a/audio/out/buffer.c b/audio/out/buffer.c
+index 77a23d5..44a2acc 100644
+--- a/audio/out/buffer.c
++++ b/audio/out/buffer.c
+@@ -271,10 +271,20 @@ int ao_read_data_converted(struct ao *ao, struct ao_convert_fmt *fmt,
+ // usually when EOF is got from ao_read_data().
+ // After this function is called, the core will call ao->driver->start() again
+ // when more audio data after EOF arrives.
+-void ao_stop_streaming(struct ao *ao)
++// Returns false if more audio has arrived already: the core will not call
++// start(), and the AO has to go on requesting data.
++// Call it when the audio has been played. The core pauses only an AO that is
++// streaming, so audio still playing after this call can not be paused.
++bool ao_stop_streaming(struct ao *ao)
+ {
+     struct buffer_state *p = ao->buffer_state;
+-    p->streaming = false;
++
++    mp_mutex_lock(&p->lock);
++    bool stopped = !p->playing;
++    if (stopped)
++        p->streaming = false;
++    mp_mutex_unlock(&p->lock);
++    return stopped;
+ }
+ 
+ int ao_control(struct ao *ao, enum aocontrol cmd, void *arg)
+@@ -306,9 +316,10 @@ double ao_get_delay(struct ao *ao)
+         get_dev_state(ao, &state);
+         driver_delay = state.delay;
+     } else {
+-        int64_t end = p->end_time_ns;
+-        int64_t now = mp_time_ns();
+-        driver_delay = MPMAX(0, MP_TIME_NS_TO_S(end - now));
++        // A paused device plays nothing: what it holds is still to play.
++        int64_t left = p->paused && p->hw_paused ? p->queued_time_ns
++                                                 : p->end_time_ns - mp_time_ns();
++        driver_delay = MPMAX(0, MP_TIME_NS_TO_S(left));
+     }
+ 
+     int64_t pending = mp_async_queue_get_samples(p->queue);
+@@ -387,18 +398,13 @@ void ao_start(struct ao *ao)
+     ao_wakeup(ao);
+ }
+ 
+-void ao_set_paused(struct ao *ao, bool paused, bool eof)
++void ao_set_paused(struct ao *ao, bool paused)
+ {
+     struct buffer_state *p = ao->buffer_state;
+     bool wakeup = false;
+     bool do_change_state = false;
+     bool is_hw_paused;
+ 
+-    // If we are going to pause on eof and ao is still playing,
+-    // be sure to drain the ao first for gapless.
+-    if (eof && paused && ao_is_playing(ao))
+-        ao_drain(ao);
+-
+     mp_mutex_lock(&p->lock);
+ 
+     if ((p->playing || !ao->driver->write) && !p->paused && paused) {
+@@ -421,7 +427,10 @@ void ao_set_paused(struct ao *ao, bool paused, bool eof)
+             }
+         }
+         wakeup = true;
+-    } else if (p->playing && p->paused && !paused) {
++    } else if ((p->playing || (!ao->driver->write && p->hw_paused &&
++                               p->queued_time_ns > 0)) && p->paused && !paused) {
++        // A pull AO can be paused with playing=false: it had taken the last
++        // data, and still holds queued_time_ns of it to play.
+         if (ao->driver->write) {
+             if (p->hw_paused)
+                 ao->driver->set_pause(ao, false);
+diff --git a/audio/out/internal.h b/audio/out/internal.h
+index 85fa777..b8c5426 100644
+--- a/audio/out/internal.h
++++ b/audio/out/internal.h
+@@ -233,6 +233,6 @@ void ao_wakeup(struct ao *ao);
+ int ao_read_data_converted(struct ao *ao, struct ao_convert_fmt *fmt,
+                            void **data, int samples, int64_t out_time_ns);
+ 
+-void ao_stop_streaming(struct ao *ao);
++bool ao_stop_streaming(struct ao *ao);
+ 
+ #endif
+diff --git a/player/audio.c b/player/audio.c
+index 4af152b..2fd7b87 100644
+--- a/player/audio.c
++++ b/player/audio.c
+@@ -511,8 +511,7 @@ static int reinit_audio_filters_and_output(struct MPContext *mpctx)
+     ao_c->ao_resume_time =
+         opts->audio_wait_open > 0 ? mp_time_sec() + opts->audio_wait_open : 0;
+ 
+-    bool eof = mpctx->audio_status == STATUS_EOF;
+-    ao_set_paused(mpctx->ao, get_internal_paused(mpctx), eof);
++    ao_set_paused(mpctx->ao, get_internal_paused(mpctx));
+ 
+     ao_chain_set_ao(ao_c, mpctx->ao);
+ 
+diff --git a/player/playloop.c b/player/playloop.c
+index ed963bf..99d98d6 100644
+--- a/player/playloop.c
++++ b/player/playloop.c
+@@ -180,10 +180,8 @@ void set_pause_state(struct MPContext *mpctx, bool user_pause)
+     if (internal_paused != mpctx->paused) {
+         mpctx->paused = internal_paused;
+ 
+-        if (mpctx->ao) {
+-            bool eof = mpctx->audio_status == STATUS_EOF;
+-            ao_set_paused(mpctx->ao, internal_paused, eof);
+-        }
++        if (mpctx->ao)
++            ao_set_paused(mpctx->ao, internal_paused);
+ 
+         if (mpctx->video_out)
+             vo_set_paused(mpctx->video_out, internal_paused);

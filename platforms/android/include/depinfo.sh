@@ -46,15 +46,20 @@ recipe_libplacebo=meson
 recipe_mpv=meson
 
 args_dav1d="-Denable_tests=false -Db_lto=true -Dstack_alignment=16"
+# HarfBuzz is built after FreeType; auto would have the autohinter dlopen it.
+args_freetype="-Dharfbuzz=disabled"
 args_fribidi="-Dtests=false -Ddocs=false"
 args_harfbuzz="-Dtests=disabled -Ddocs=disabled"
 args_libplacebo="-Dvulkan=disabled -Ddemos=false"
 # No build date: mpv would stamp __DATE__/__TIME__ into libmpv.so, and a
 # rebuild of a published content key has to reproduce its bytes (keys.py
-# publish-assets checks). The linux driver passes the same flag.
-args_mpv="--default-library shared -Diconv=disabled -Dlua=enabled -Dlibmpv=true -Dcplayer=false -Dmanpage-build=disabled -Dbuild-date=false"
+# publish-assets checks). The linux driver passes the same flag. HTTP goes
+# through FFmpeg on every platform, never mpv's libcurl backend.
+args_mpv="--default-library shared -Diconv=disabled -Dlua=enabled -Dlibmpv=true -Dcplayer=false -Dmanpage-build=disabled -Dbuild-date=false -Dlibcurl=disabled -Dsubrandr=disabled"
 
-args_libass="--enable-libunibreak --disable-require-system-font-provider"
+# --enable-pthreads: configure fails when it finds no threads, instead of
+# building a libass that renders on one.
+args_libass="--enable-libunibreak --disable-require-system-font-provider --enable-pthreads"
 
 # What to append to the component's pkg-config Libs: line after install.
 pc_libs_libplacebo="-lc++"

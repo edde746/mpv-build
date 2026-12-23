@@ -36,10 +36,12 @@ static void idle_timer(dispatch_source_t source, dispatch_time_t start,
 // The parts of mpv the driver calls.
 static _Atomic int reloads, fallbacks, reads, streaming_stops, anchors;
 static _Atomic int64_t clock_ns, end_time_ns;
+static bool core_done = true;    // the core has no audio after the EOF
+static int available = -1;       // samples left to read; -1: no end
 int64_t mp_time_ns(void) { return atomic_load(&clock_ns); }
 void ao_request_reload(struct ao *ao) { reloads++; }
 void ao_request_pcm_fallback(struct ao *ao) { fallbacks++; }
-void ao_stop_streaming(struct ao *ao) { streaming_stops++; }
+bool ao_stop_streaming(struct ao *ao) { streaming_stops++; return core_done; }
 void ao_set_end_time_ns(struct ao *ao, int64_t out_time_ns)
 {
     anchors++;
@@ -50,7 +52,6 @@ int af_fmt_to_bytes(int format) { return 2; }
 void *(ta_alloc_size)(void *ta_parent, size_t size) { return calloc(1, size); }
 void *ta_dbg_set_loc(void *ptr, const char *name) { return ptr; }
 void ta_free(void *ptr) { free(ptr); }
-const m_option_type_t m_option_type_bool = {0}, m_option_type_double = {0};
 // Only the PCM path calls these, and this test opens compressed outputs only.
 int af_fmt_from_planar(int format) { abort(); }
 bool af_fmt_is_planar(int format) { abort(); }
@@ -115,6 +116,11 @@ int ao_read_data(struct ao *ao, void **data, int samples, int64_t out_time_ns,
         carrier_pos = (carrier_pos + 1) % carrier_size;
     }
     *eof = false;
+    if (available >= 0) {
+        *eof = available < samples;
+        samples = MPMIN(samples, available);
+        available -= samples;
+    }
     return samples;
 }
 
@@ -164,7 +170,6 @@ static struct ao *open_ao(int format)
     struct ao *ao = calloc(1, sizeof(*ao));
     struct priv *p = calloc(1, sizeof(*p));
     // As ao_alloc() does, before any init().
-    *p = *(const struct priv *)audio_out_avfoundation.priv_defaults;
     ao->priv = p;
     ao->format = format;
     ao->samplerate = format == AF_FORMAT_S_EAC3 ? 192000 : 48000;
@@ -212,7 +217,7 @@ static struct priv tick(struct ao *ao) { return on_queue(ao, true); }
 static struct priv prime(struct ao *ao)
 {
     struct priv s = tick(ao);
-    for (int n = 0; n < 20 && s.es_pts < AVP_START_LEAD_NS(&s); n++)
+    for (int n = 0; n < 20 && s.es_pts < AVP_LEAD_NS; n++)
         s = tick(ao);
     return s;
 }
@@ -236,7 +241,7 @@ static void *run(void *unused)
         CHECK(p->spdif && p->player, "on the AVPlayer path");
         audio_out_avfoundation.start(ao);
         struct priv s = prime(ao);
-        CHECK(s.es_pts >= AVP_START_LEAD_NS(&s), "the stream primes its startup lead (%.3f s)", s.es_pts / 1e9);
+        CHECK(s.es_pts >= AVP_LEAD_NS, "the stream primes its startup lead (%.3f s)", s.es_pts / 1e9);
         CHECK(s.avp_rate_applied && reads > 0, "and the rate is applied");
         CHECK(!s.avp_loader_asked, "AVPlayer never asks for the stream while nothing services the main queue");
         CHECK(logged(MSGL_WARN, NULL) == 0, "priming warns about nothing");
@@ -324,7 +329,7 @@ static void *run(void *unused)
         if (again) {
             audio_out_avfoundation.start(again);
             s = prime(again);
-            CHECK(s.es_pts >= AVP_START_LEAD_NS(&s) && s.avp_rate_applied && !s.spdif_reload_requested,
+            CHECK(s.es_pts >= AVP_LEAD_NS && s.avp_rate_applied && !s.spdif_reload_requested,
                   "and primes its startup lead (%.3f s)", s.es_pts / 1e9);
             // AVPlayer's first loader call, as it comes once the main queue
             // runs: a failure after it does not blame the host.
@@ -351,10 +356,62 @@ static void *run(void *unused)
         if (ac3) {
             audio_out_avfoundation.start(ac3);
             s = prime(ac3);
-            CHECK(s.es_pts >= AVP_START_LEAD_NS(&s) && s.avp_rate_applied && !s.spdif_reload_requested,
+            CHECK(s.es_pts >= AVP_LEAD_NS && s.avp_rate_applied && !s.spdif_reload_requested,
                   "and primes its startup lead (%.3f s)", s.es_pts / 1e9);
             audio_out_avfoundation.uninit(ac3);
             free_ao(ac3);
+        }
+
+        // A player that runs dry stops by itself: it plays on once enough has
+        // come. This one never plays, so its state is set to that of one that
+        // played all it had.
+        struct ao *late = open_ao(AF_FORMAT_S_AC3);
+        CHECK(late, "an AC-3 output opens");
+        if (late) {
+            struct priv *q = late->priv;
+            available = 0;
+            audio_out_avfoundation.start(late);
+            CHECK(tick(late).avp_eof, "no audio at all is an EOF");
+            available = late->samplerate * 3 / 2;
+            core_done = false;
+            s = tick(late);
+            CHECK(s.es_pts > MP_TIME_S_TO_NS(1) && s.avp_rate_applied, "audio after an EOF is read (%.3f s)", s.es_pts / 1e9);
+            dispatch_sync(q->queue, ^{
+                q->avp_start_deadline = -1;
+                [q->player setRate:0];
+            });
+            CHECK(tick(late).avp_dry_pts == 0, "a stop with audio left at the end is not running dry");
+            available = 0;
+            dispatch_sync(q->queue, ^{ q->es_pts = MP_TIME_MS_TO_NS(100); });
+            int stops = streaming_stops;
+            core_done = true;
+            s = tick(late);
+            CHECK(s.avp_dry_pts && streaming_stops == stops + 1, "one that ran dry at EOF ends the stream");
+            // The next file's audio (gapless).
+            core_done = false;
+            available = -1;
+            audio_out_avfoundation.start(late);
+            s = tick(late);
+            CHECK(!s.avp_eof && s.es_pts >= AVP_LEAD_NS, "the next file's audio is read (%.3f s)", s.es_pts / 1e9);
+            CHECK(!s.avp_dry_pts && q->player.rate == 1, "and the player plays on");
+            // The system stops the player over a full lead: not ours to undo.
+            dispatch_sync(q->queue, ^{ [q->player setRate:0]; });
+            s = tick(late);
+            CHECK(!s.avp_dry_pts && q->player.rate == 0, "a player stopped from outside stays stopped");
+            core_done = true;
+
+            // A call queued by a loader torn down since reads nothing.
+            AVAssetResourceLoader *old = [q->asset.resourceLoader retain];
+            audio_out_avfoundation.reset(late);
+            audio_out_avfoundation.start(late);
+            __block BOOL took;
+            dispatch_sync(q->queue, ^{
+                took = [q->loader resourceLoader:old shouldWaitForLoadingOfRequestedResource:no_request];
+            });
+            CHECK(!took && !tick(late).avp_loader_asked, "a torn-down item's loader call is refused");
+            [old release];
+            audio_out_avfoundation.uninit(late);
+            free_ao(late);
         }
         CHECK(fallbacks == 2 && reloads == 0, "opening outputs requests nothing");
         CHECK(logged(MSGL_FATAL, NULL) == 0, "no output was refused");

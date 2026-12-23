@@ -3,8 +3,10 @@
 # with the OpenSSL backend (a minimal configure: no codecs, no formats, no asm,
 # no programs) and read https:// URLs through them, verification on, from TLS
 # servers on 127.0.0.1 and ::1 whose certificates a test CA signs: a numeric
-# host matches only an IP address in the certificate (patch 0044), a name only
-# a DNS name, and nothing changes with verification off. Needs the openssl
+# host matches only an IP address in the certificate, a name only a DNS name,
+# and nothing changes with verification off. Upstream does this since n8.0.4;
+# patch 0035 changes the same connection setup. Then a connection that is
+# dropped in the middle of a body. Needs the openssl
 # command and OpenSSL's headers and pkg-config file (libssl-dev; Homebrew's
 # openssl@3 is found by itself).
 # Pass an already patched FFmpeg tree for offline use, otherwise fetch the
@@ -18,7 +20,7 @@ trap 'rm -rf "$workdir"' EXIT
 
 if [[ -z "$source_dir" ]]; then
     source_dir="$workdir/source"
-    # 0044 sits in series.common, so any group carries it.
+    # 0035 sits in series.common, so any group carries it.
     (cd "$root" && python3 scripts/patches.py fetch-pinned ffmpeg android "$source_dir")
 fi
 source_dir="$(cd "$source_dir" && pwd)"
@@ -54,7 +56,7 @@ mkdir -p "$certs"
 
 build="$workdir/build"
 mkdir -p "$build"
-# n8.0.1's tls_openssl.c calls the udp protocol's helpers for DTLS whether or
+# n8.0.4's tls_openssl.c calls the udp protocol's helpers for DTLS whether or
 # not udp is built (upstream gates them on CONFIG_UDP_PROTOCOL later).
 (cd "$build" && "$source_dir/configure" --disable-everything --disable-programs --disable-doc \
     --disable-autodetect --disable-asm --disable-avdevice --disable-avfilter \

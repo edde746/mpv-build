@@ -1,46 +1,40 @@
 diff --git a/DOCS/man/ao.rst b/DOCS/man/ao.rst
-index 7eb7c97..f5858bb 100644
+index 7eb7c97d6b..ab677c5066 100644
 --- a/DOCS/man/ao.rst
 +++ b/DOCS/man/ao.rst
-@@ -225,6 +225,36 @@ Available audio output drivers are:
+@@ -225,6 +225,30 @@ Available audio output drivers are:
          volumes or the global volume.
          By default the channel volumes are used.
  
 +``audiotrack``
 +    Android AudioTrack audio output driver.
 +
-+    The following global options are supported by this audio output:
++    With ``--audio-stream-silence=yes``, a passthrough (bitstream) track is
++    kept running while the player has no audio for it - across pauses, seeks
++    and underruns - by feeding it silence: a silent frame of the codec for raw
++    AC-3, E-AC-3 and DTS at 48 kHz, zero words for the IEC 61937 carrier. A
++    receiver that would otherwise lose the stream and lock on it again on
++    resume stays locked. Raw TrueHD, raw DTS-HD and raw tracks at other sample
++    rates get no silence and drop the stream as without the option; a PCM
++    track is padded with silence by the player itself.
 +
-+    ``--audiotrack-stream-silence-limit=<0-86400>``
-+        With ``--audio-stream-silence=yes``, a passthrough (bitstream) track is
-+        kept running while the player has no audio for it - across pauses,
-+        seeks and underruns - by feeding it silence: a silent frame of the
-+        codec for raw AC-3, E-AC-3 and DTS at 48 kHz, zero words for the
-+        IEC 61937 carrier. A receiver that would otherwise lose the stream and
-+        lock on it again on resume stays locked. Raw TrueHD, raw DTS-HD and
-+        raw tracks at other sample rates get no silence and drop the stream as
-+        without the option; a PCM track is padded with silence by the player
-+        itself.
++    Since the track is not flushed on a seek or a pause either, whatever it
++    holds plays out first. The option therefore also caps the audio queued in
++    a passthrough track: while the playback head moves, no more is read from
++    the player once 500 ms is queued (a raw track's byte budget would
++    otherwise hold 1.28 s of a 192 kb/s AC-3 stream); a head that stands still
++    gets the track filled.
 +
-+        Since the track is not flushed on a seek or a pause either, whatever
-+        it holds plays out first. The option therefore also caps the audio
-+        queued in a passthrough track: while the playback head moves, no
-+        more is read from the player once 500 ms is queued (a raw track's
-+        byte budget would otherwise hold 1.28 s of a 192 kb/s AC-3 stream);
-+        a head that stands still gets the track filled.
-+
-+        This option bounds each feed: once the queued audio has drained to
-+        300 ms the silence starts, and after this many seconds of it the track
-+        is paused and flushed, so the output goes to standby and the bitstream
-+        stops. It starts again with the next audio. ``0`` feeds for as long as
-+        the player has no audio. The value is read when the audio output
-+        opens (default: 60).
++    Each feed is bounded: once the queued audio has drained to 300 ms the
++    silence starts, and after a minute of it the track is paused and flushed,
++    so the output goes to standby and the bitstream stops. It starts again
++    with the next audio.
 +
  ``sdl``
      SDL 2.0+ audio output driver. Should work on any platform supported by SDL
      2.0, but may require the ``SDL_AUDIODRIVER`` environment variable to be set
 diff --git a/audio/out/ao_audiotrack.c b/audio/out/ao_audiotrack.c
-index 560d1ee..4ac514f 100644
+index 3e87b0fad1..4473f9ad79 100644
 --- a/audio/out/ao_audiotrack.c
 +++ b/audio/out/ao_audiotrack.c
 @@ -26,6 +26,7 @@
@@ -93,9 +87,8 @@ index 560d1ee..4ac514f 100644
 +// cushion is KA_AHEAD_NS, so a stall of that order lets the track run dry,
 +// and one seen in the field should say where the time went.
 +//
-+// The feed is bounded. After --audiotrack-stream-silence-limit seconds of
-+// silence in one feed (60 by default, as Kodi's; 0 for no limit; read when
-+// the AO opens) the worker stands the track down (AudioTrack_keepAliveStop):
++// The feed is bounded. After KA_LIMIT_NS of silence in one feed (a minute, as
++// Kodi's default) the worker stands the track down (AudioTrack_keepAliveStop):
 +// it pauses and flushes it as stop() does, so that the output goes to standby
 +// and the bitstream stops, and the receiver is not held on a dead signal
 +// indefinitely. (The track is kept: an HDMI HAL's one direct output stays
@@ -123,6 +116,7 @@ index 560d1ee..4ac514f 100644
 +// includes it and the audio queued behind it is timed after it: A/V sync
 +// holds. The core hands out nothing while paused (read_buffer), so audio in
 +// flight at the pause plays out before the silence begins.
++#define KA_LIMIT_NS MP_TIME_S_TO_NS(60)
 +#define KA_AHEAD_NS MP_TIME_MS_TO_NS(300)
 +#define KA_HEAD_STILL_NS MP_TIME_MS_TO_NS(250)
 +#define KA_POLL_NS MP_TIME_MS_TO_NS(5)
@@ -147,7 +141,7 @@ index 560d1ee..4ac514f 100644
  enum {
      RAW_SYNC_PA = 0,
      RAW_SYNC_PB,
-@@ -130,6 +220,33 @@ struct priv {
+@@ -131,6 +221,33 @@ struct priv {
      bool raw_depth_logged;// first burst's Pd has sized the track in bursts
      bool raw_rate_verified;// DTS-HD: the core header confirmed the track rate
  
@@ -181,15 +175,7 @@ index 560d1ee..4ac514f 100644
      // Raw TrueHD (AudioTrack_thdMatWord): the MAT frame is peeled off each
      // burst and its access units are rebuilt in rawbuf, complete units first.
      int thd_mat_pos;      // byte offset in the current MAT frame
-@@ -190,6 +307,7 @@ struct priv {
-     bool cfg_route_reload;
-     int cfg_session_id;
-     bool cfg_normalize;
-+    int cfg_silence_limit;      // seconds of silence per pause; 0 for no limit
- 
-     // --audiotrack-normalize: the platform loudness effect on the PCM track's
-     // audio session (AudioTrack_attachNormalizer), released with the track.
-@@ -211,6 +329,8 @@ struct priv {
+@@ -205,6 +322,8 @@ struct priv {
      // playback-head movement and decides. Lock-free even if a JNI clock or
      // lifecycle query (not just a write) stalls the worker.
      atomic_bool play_requested;
@@ -198,7 +184,7 @@ index 560d1ee..4ac514f 100644
      atomic_bool write_outstanding;
      atomic_llong write_progress_ns;
      atomic_bool recreate_requested;
-@@ -1027,6 +1147,12 @@ static void AudioTrack_resetClock(struct priv *p)
+@@ -680,6 +799,12 @@ static void AudioTrack_resetClock(struct priv *p)
      p->raw_pending = 0;
      p->raw_input_len = 0;
      AudioTrack_thdReset(p);
@@ -211,7 +197,7 @@ index 560d1ee..4ac514f 100644
      AudioTrack_resetPlayheadSmoothing(p);
      p->step_anchored = false;
      // The worker sets write_outstanding before the JNI call a stop/reset can
-@@ -1070,7 +1196,9 @@ static int AudioTrack_Recreate(struct ao *ao)
+@@ -723,7 +848,9 @@ static int AudioTrack_Recreate(struct ao *ao)
      p->head_reset_pending = true;
      p->ts_reset_pending = true;
      int ret = AudioTrack_New(ao);
@@ -222,7 +208,7 @@ index 560d1ee..4ac514f 100644
          MP_JNI_CALL_VOID(p->audiotrack, AudioTrack.play);
          MP_JNI_EXCEPTION_LOG(ao);
      }
-@@ -2019,6 +2147,999 @@ static void AudioTrack_adoptDtsHdRate(struct ao *ao)
+@@ -1671,6 +1798,996 @@ static void AudioTrack_adoptDtsHdRate(struct ao *ao)
      p->raw_have_byte = have_byte;
  }
  
@@ -1010,10 +996,9 @@ index 560d1ee..4ac514f 100644
 +    p->ka_enabled = true;
 +    p->ka_head_moved_ns = mp_time_ns();
 +    p->chunksize = burst;
-+    MP_VERBOSE(ao, "stream silence: %s on the %s track; %d byte reads; "
-+               "%d s per pause\n",
++    MP_VERBOSE(ao, "stream silence: %s on the %s track; %d byte reads\n",
 +               p->raw_passthrough ? "silent frames" : "zero stuffing",
-+               af_fmt_to_str(ao->format), burst, p->cfg_silence_limit);
++               af_fmt_to_str(ao->format), burst);
 +}
 +
 +// Audio is flowing again (or for the first time).
@@ -1171,9 +1156,7 @@ index 560d1ee..4ac514f 100644
 +    struct priv *p = ao->priv;
 +    const int64_t now = mp_time_ns();
 +    const bool feeding = atomic_load(&p->ka_feeding);
-+    if (feeding && p->cfg_silence_limit > 0 &&
-+        now - p->ka_feed_started_ns >= MP_TIME_S_TO_NS(p->cfg_silence_limit))
-+    {
++    if (feeding && now - p->ka_feed_started_ns >= KA_LIMIT_NS) {
 +        AudioTrack_keepAliveStop(ao, "the time limit is up");
 +        return 0;
 +    }
@@ -1222,7 +1205,7 @@ index 560d1ee..4ac514f 100644
  // Enter and return with p->lock held. Preparation and completion mutate the
  // parser/accounting; only the blocking JNI write runs outside that lock.
  static int AudioTrack_write(struct ao *ao, int len)
-@@ -2060,6 +3181,11 @@ static int AudioTrack_write(struct ao *ao, int len)
+@@ -1712,6 +2829,11 @@ static int AudioTrack_write(struct ao *ao, int len)
      } else if (p->raw_passthrough) {
          if (!p->raw_pending) {
              p->raw_pending = AudioTrack_unwrapIEC61937(ao, p->rawbuf, buf, len);
@@ -1234,7 +1217,7 @@ index 560d1ee..4ac514f 100644
              if (!p->raw_pending)
                  return len; // only header/padding: consumed, nothing to write
              p->raw_input_len = len;
-@@ -2136,6 +3262,8 @@ static int AudioTrack_write(struct ao *ao, int len)
+@@ -1788,6 +2910,8 @@ static int AudioTrack_write(struct ao *ao, int len)
              AudioTrack_thdTake(p, p->thd_group_bytes, p->thd_group_units);
          return p->raw_input_len;
      }
@@ -1243,7 +1226,7 @@ index 560d1ee..4ac514f 100644
      return ret * sample_size;
  }
  
-@@ -2282,6 +3410,33 @@ static void AudioTrack_recreateOrFail(struct ao *ao)
+@@ -1941,6 +3065,33 @@ static void AudioTrack_recreateOrFail(struct ao *ao)
      ao_request_failure(ao);
  }
  
@@ -1277,7 +1260,7 @@ index 560d1ee..4ac514f 100644
  static MP_THREAD_VOID ao_thread(void *arg)
  {
      struct ao *ao = arg;
-@@ -2305,7 +3460,9 @@ static MP_THREAD_VOID ao_thread(void *arg)
+@@ -1964,7 +3115,9 @@ static MP_THREAD_VOID ao_thread(void *arg)
      // inside that burst and trips the short-read wire; at the priority it
      // inherits from the core, which opens the AO, it yields to the refill.
      // The depth is the raw track's own slack, so the priority buys nothing
@@ -1288,7 +1271,7 @@ index 560d1ee..4ac514f 100644
      if (!p->raw_passthrough &&
          setpriority(PRIO_PROCESS, 0, THREAD_PRIORITY_AUDIO) != 0)
          MP_VERBOSE(ao, "audio thread priority refused: %s\n", mp_strerror(errno));
-@@ -2330,34 +3487,172 @@ static MP_THREAD_VOID ao_thread(void *arg)
+@@ -1989,34 +3142,172 @@ static MP_THREAD_VOID ao_thread(void *arg)
              mp_cond_timedwait(&p->wakeup, &p->lock, MP_TIME_MS_TO_NS(300));
              continue;
          }
@@ -1440,7 +1423,7 @@ index 560d1ee..4ac514f 100644
 +                    // down and let the next audio find the track as it is
 +                    // and recover it the usual way, with the budget intact.
 +                    if (ret < 0)
-+                        AudioTrack_keepAliveStop(ao, ret == AudioManager.ERROR_DEAD_OBJECT
++                        AudioTrack_keepAliveStop(ao, write_found_track_dead(ret)
 +                                                     ? "the track died"
 +                                                     : "the silence write failed");
 +                    continue;
@@ -1475,18 +1458,20 @@ index 560d1ee..4ac514f 100644
              if (generation != p->write_generation) {
                  atomic_store(&p->write_outstanding, false);
                  continue;
-@@ -2368,6 +3663,10 @@ static MP_THREAD_VOID ao_thread(void *arg)
+@@ -2027,6 +3318,12 @@ static MP_THREAD_VOID ao_thread(void *arg)
              }
              if (ret >= 0) {
                  p->written_frames += ret / ao->sstride;
-+            } else if (ret == AudioManager.ERROR_DEAD_OBJECT && padded) {
-+                // The core's silence found the track dead: stand it down
-+                // as a failed silence write does, budget intact.
-+                AudioTrack_keepAliveStop(ao, "the track died");
-             } else if (ret == AudioManager.ERROR_DEAD_OBJECT) {
-                 if (AudioTrack_beginRecovery(ao, "AudioTrack.write failed with ERROR_DEAD_OBJECT"))
-                     AudioTrack_recreateOrFail(ao);
-@@ -2477,6 +3776,31 @@ static MP_THREAD_VOID monitor_thread(void *arg)
++            } else if (padded) {
++                // The core's silence: stand the track down as a failed
++                // silence write does, budget intact.
++                AudioTrack_keepAliveStop(ao, write_found_track_dead(ret)
++                                             ? "the track died"
++                                             : "the silence write failed");
+             } else {
+                 // A route change kills a direct track, and each HDMI mode
+                 // switch is one. A track that has played had a working
+@@ -2147,6 +3444,31 @@ static MP_THREAD_VOID monitor_thread(void *arg)
          char why[96];
          snprintf(why, sizeof(why), "AudioTrack accepted no audio for %d ms",
                   (int)(stalled_ns / 1000000));
@@ -1518,7 +1503,7 @@ index 560d1ee..4ac514f 100644
          if (p->raw_passthrough && ao->format == AF_FORMAT_S_TRUEHD) {
              // #1804's failure: the route took the raw TrueHD track and does
              // not play it. A new track would stall the same way; decode.
-@@ -2761,7 +4085,8 @@ static int init(struct ao *ao)
+@@ -2435,7 +3757,8 @@ static int init(struct ao *ao)
      if (p->raw_passthrough) {
          // getMinBufferSize answers in bitstream bytes for raw encodings. The
          // budget is depth, not granularity: each write stays one doubled
@@ -1528,7 +1513,7 @@ index 560d1ee..4ac514f 100644
          const int budget = raw_buffer_budget(ao->format);
          p->chunksize = MP_ALIGN_UP(buffer_size * 2, bps);
          if (ao->format == AF_FORMAT_S_TRUEHD) {
-@@ -2792,9 +4117,10 @@ static int init(struct ao *ao)
+@@ -2466,9 +3789,10 @@ static int init(struct ao *ao)
          // the queue in one burst when it wakes. A SHIELD measured 12000 to
          // 24000 of 24000 frames.
          //
@@ -1542,7 +1527,7 @@ index 560d1ee..4ac514f 100644
          // trip-wire. AudioTrack rejects a PCM buffer that is not a whole
          // number of frames.
          const int frame = bps * ao->channels.num;
-@@ -2806,6 +4132,7 @@ static int init(struct ao *ao)
+@@ -2480,6 +3804,7 @@ static int init(struct ao *ao)
                     p->size, buffer_size, half_second, p->chunksize);
      }
      mp_assert(p->size % bps == 0);
@@ -1550,7 +1535,7 @@ index 560d1ee..4ac514f 100644
      ao->device_buffer = AudioTrack_queueFloor(ao, p->size / bps);
  
      p->chunk = talloc_size(ao, p->chunksize);
-@@ -2880,6 +4207,7 @@ static void stop(struct ao *ao)
+@@ -2554,6 +3879,7 @@ static void stop(struct ao *ao)
  {
      struct priv *p = ao->priv;
      atomic_store(&p->play_requested, false);
@@ -1558,7 +1543,7 @@ index 560d1ee..4ac514f 100644
  
      JNIEnv *env = MP_JNI_GET_ENV(ao);
      mp_mutex_lock(&p->track_lock);
-@@ -2927,8 +4255,17 @@ static void start(struct ao *ao)
+@@ -2601,8 +3927,17 @@ static void start(struct ao *ao)
          MP_ERR(ao, "AudioTrack does not exist to start!\n");
          return;
      }
@@ -1578,22 +1563,3 @@ index 560d1ee..4ac514f 100644
      mp_mutex_unlock(&p->track_lock);
  
      mp_cond_signal(&p->wakeup);
-@@ -2948,12 +4285,18 @@ const struct ao_driver audio_out_audiotrack = {
-         .cfg_pcm_float = 1,
-         .cfg_raw_passthrough = 1,
-         .cfg_route_reload = 1,
-+        .cfg_silence_limit = 60,
-     },
-     .options   = (const struct m_option[]) {
-         {"pcm-float", OPT_BOOL(cfg_pcm_float)},
-         {"raw-passthrough", OPT_BOOL(cfg_raw_passthrough)},
-         {"route-reload", OPT_BOOL(cfg_route_reload)},
-         {"session-id", OPT_INT(cfg_session_id)},
-+        // With --audio-stream-silence on a passthrough track: seconds of
-+        // silence in one feed before the track is stood down; 0 feeds for
-+        // as long as the core has no audio (AudioTrack_keepAliveStop). Read
-+        // when the AO opens.
-+        {"stream-silence-limit", OPT_INT(cfg_silence_limit), M_RANGE(0, 86400)},
-         // A new value takes effect when the AO reopens; UPDATE_AUDIO reopens it.
-         {"normalize", OPT_BOOL(cfg_normalize), .flags = UPDATE_AUDIO},
-         {0}

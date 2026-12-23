@@ -1,8 +1,41 @@
+Subject: [PATCH] avcodec/mediacodec: use a decoder that does not list the profile
+
+FFmpeg takes a MediaCodec decoder only when it lists the stream's exact
+profile. Devices list a superset constant and leave out the base one, and
+the stream then decoded in software. Keep the first decoder of the mime type
+as a last resort; an exact match still wins, and the Dolby Vision probe stays
+strict. The H.264 profiles over 8 bits, 4:2:2 or 4:4:4 stay refused: a
+decoder of the usual ones may put out garbage for them without an error.
+
+n9.1 does the fallback itself when the caller sets
+AV_HWACCEL_FLAG_ALLOW_PROFILE_MISMATCH (c23123630e), as mpv does. Drop at
+n9.1, except profile_needs_listing: upstream falls back for those H.264
+profiles too.
+
 diff --git a/libavcodec/mediacodec_wrapper.c b/libavcodec/mediacodec_wrapper.c
-index d662a26..005fa0c 100644
+index d662a26..02b132c 100644
 --- a/libavcodec/mediacodec_wrapper.c
 +++ b/libavcodec/mediacodec_wrapper.c
-@@ -475,6 +475,7 @@ char *ff_AMediaCodecList_getCodecNameByType(const char *mime, int profile, int e
+@@ -467,6 +467,18 @@ int ff_AMediaCodecProfile_getProfileFromAVCodecContext(AVCodecContext *avctx)
+     return -1;
+ }
+ 
++// Whether only a decoder that lists the profile may be given the stream. The
++// H.264 profiles past High code samples (over 8 bits, 4:2:2 or 4:4:4) that a
++// decoder of the usual ones cannot decode, and one fed them anyway may put
++// out garbage without an error.
++static int profile_needs_listing(const char *mime, int profile)
++{
++    return !strcmp(mime, "video/avc") &&
++           (profile == 0x10 ||  // AVCProfileHigh10
++            profile == 0x20 ||  // AVCProfileHigh422
++            profile == 0x40);   // AVCProfileHigh444
++}
++
+ char *ff_AMediaCodecList_getCodecNameByType(const char *mime, int profile, int encoder,
+                                           int exact_profile, void *log_ctx)
+ {
+@@ -475,6 +487,7 @@ char *ff_AMediaCodecList_getCodecNameByType(const char *mime, int profile, int e
      int codec_count;
      int found_codec = 0;
      char *name = NULL;
@@ -10,7 +43,7 @@ index d662a26..005fa0c 100644
      char *supported_type = NULL;
  
      JNIEnv *env = NULL;
-@@ -624,6 +625,16 @@ char *ff_AMediaCodecList_getCodecNameByType(const char *mime, int profile, int e
+@@ -624,6 +637,17 @@ char *ff_AMediaCodecList_getCodecNameByType(const char *mime, int profile, int e
                  }
              }
  
@@ -20,14 +53,15 @@ index d662a26..005fa0c 100644
 +             * common enough that refusing hardware decoding on this evidence
 +             * alone is wrong. An exact match found later still wins, and the
 +             * Dolby Vision override asked for strictness and gets it. */
-+            if (!found_codec && !exact_profile && !fallback_name) {
++            if (!found_codec && !exact_profile && !fallback_name &&
++                !profile_needs_listing(mime, profile)) {
 +                fallback_name = av_strdup(name);
 +            }
 +
  done_with_type:
              (*env)->DeleteLocalRef(env, profile_levels);
              profile_levels = NULL;
-@@ -671,8 +682,26 @@ done:
+@@ -671,8 +695,26 @@ done:
  
      if (!found_codec) {
          av_freep(&name);

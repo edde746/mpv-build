@@ -9,16 +9,27 @@ ass_renderer_clear_layout_cache; retain both renderers' raster/font caches and
 worker pools. Render the requested timestamp, including repeated timestamps;
 unchanged content reuses the prepared atlas, never an image accepted by age.
 
+libass keeps the place collision handling gave a line only while one renderer
+renders it, so ass_renderer_share_placement (libass 0003) hands the places
+over whenever the renderers take turns: without it a line pushed up by another
+one dropped as soon as the next event was prefetched. Each renderer always
+gets half of the configured cache ceilings, so the pair caches what one did.
+
+One renderer rendering ahead would keep the places by itself, but a sign that
+overflows libass' caches is then rendered twice, once ahead and once when it
+is due, and so is the frame on screen in between: with 600 blurred events on
+one thread (Apple M-series host) 15 ms when due instead of 0.1 ms.
+
 Epoch/full-repaint presentation checks remain in the VO. Reset, option changes
 and output deselection discard the pending renderer. Other subtitle decoders
 accept the render hint without changing behavior. This path does not enable
 persistent libass layout caching.
 
 diff --git a/sub/dec_sub.c b/sub/dec_sub.c
-index 3b094a6..363cd00 100644
+index 06547682f7..4735bc9861 100644
 --- a/sub/dec_sub.c
 +++ b/sub/dec_sub.c
-@@ -505,7 +505,7 @@ void sub_redecode_cached_packets(struct dec_sub *sub)
+@@ -552,7 +552,7 @@ void sub_redecode_cached_packets(struct dec_sub *sub)
  // render returns. sd is exclusively the renderer's meanwhile; see
  // wait_render_done / apply_pending for how everything else keeps out.
  struct sub_bitmaps *sub_get_bitmaps(struct dec_sub *sub, struct mp_osd_res dim,
@@ -27,7 +38,7 @@ index 3b094a6..363cd00 100644
  {
      mp_mutex_lock(&sub->lock);
      wait_render_done(sub);
-@@ -524,7 +524,7 @@ struct sub_bitmaps *sub_get_bitmaps(struct dec_sub *sub, struct mp_osd_res dim,
+@@ -571,7 +571,7 @@ struct sub_bitmaps *sub_get_bitmaps(struct dec_sub *sub, struct mp_osd_res dim,
          sub->rendering = true;
          mp_mutex_unlock(&sub->lock);
  
@@ -37,12 +48,12 @@ index 3b094a6..363cd00 100644
          mp_mutex_lock(&sub->lock);
          sub->rendering = false;
 diff --git a/sub/dec_sub.h b/sub/dec_sub.h
-index cb18ae2..0e43f20 100644
+index 6aae9b7193..7511d12816 100644
 --- a/sub/dec_sub.h
 +++ b/sub/dec_sub.h
-@@ -49,7 +49,7 @@ void sub_redecode_cached_packets(struct dec_sub *sub);
- void sub_read_packets(struct dec_sub *sub, double video_pts, bool force,
+@@ -64,7 +64,7 @@ void sub_read_packets(struct dec_sub *sub, double video_pts, bool force,
                        bool *packets_read, bool *sub_updated);
+ // format is a bitmask of supported (1 << SUBBITMAP_*) formats.
  struct sub_bitmaps *sub_get_bitmaps(struct dec_sub *sub, struct mp_osd_res dim,
 -                                    int format, double pts);
 +                                    int format, double pts, bool prefetch);
@@ -50,10 +61,10 @@ index cb18ae2..0e43f20 100644
  char *sub_ass_get_extradata(struct dec_sub *sub);
  struct sd_times sub_get_times(struct dec_sub *sub, double pts);
 diff --git a/sub/osd.c b/sub/osd.c
-index dec9b8b..6b1ae86 100644
+index 38e4676a40..b5b27ca4fa 100644
 --- a/sub/osd.c
 +++ b/sub/osd.c
-@@ -386,7 +386,8 @@ void osd_resize(struct osd_state *osd, struct mp_osd_res res)
+@@ -389,7 +389,8 @@ void osd_resize(struct osd_state *osd, struct mp_osd_res res)
  static struct sub_bitmaps *render_object(struct osd_state *osd,
                                           struct osd_object *obj,
                                           struct mp_osd_res osdres, double video_pts,
@@ -63,16 +74,16 @@ index dec9b8b..6b1ae86 100644
  {
      int format = SUBBITMAP_LIBASS;
      if (!sub_formats[format] || osd->opts->force_rgba_osd)
-@@ -412,7 +413,7 @@ static struct sub_bitmaps *render_object(struct osd_state *osd,
-             osd->sub_render_busy = true;
-             mp_mutex_unlock(&osd->lock);
- 
--            res = sub_get_bitmaps(sub, vo_res, format, video_pts);
-+            res = sub_get_bitmaps(sub, vo_res, format, video_pts, prefetch);
+@@ -420,7 +421,7 @@ static struct sub_bitmaps *render_object(struct osd_state *osd,
+             int formats = 1 << format;
+             if (format == SUBBITMAP_LIBASS && sub_formats[SUBBITMAP_BGRA])
+                 formats |= 1 << SUBBITMAP_BGRA;
+-            res = sub_get_bitmaps(sub, vo_res, formats, video_pts);
++            res = sub_get_bitmaps(sub, vo_res, formats, video_pts, prefetch);
  
              mp_mutex_lock(&osd->lock);
              osd->sub_render_busy = false;
-@@ -482,7 +483,8 @@ struct sub_bitmap_list *osd_render(struct osd_state *osd, struct mp_osd_res res,
+@@ -491,7 +492,8 @@ struct sub_bitmap_list *osd_render(struct osd_state *osd, struct mp_osd_res res,
          stats_time_start(osd->stats, stat_type_render);
  
          struct sub_bitmaps *imgs =
@@ -83,10 +94,10 @@ index dec9b8b..6b1ae86 100644
          stats_time_end(osd->stats, stat_type_render);
  
 diff --git a/sub/osd.h b/sub/osd.h
-index 327f6a3..30feacd 100644
+index 79588d2a40..0d7f639830 100644
 --- a/sub/osd.h
 +++ b/sub/osd.h
-@@ -210,6 +210,7 @@ enum mp_osd_draw_flags {
+@@ -238,6 +238,7 @@ enum mp_osd_draw_flags {
      OSD_DRAW_SUB_FILTER = (1 << 0),
      OSD_DRAW_SUB_ONLY   = (1 << 1),
      OSD_DRAW_OSD_ONLY   = (1 << 2),
@@ -95,24 +106,24 @@ index 327f6a3..30feacd 100644
  
  void osd_draw(struct osd_state *osd, struct mp_osd_res res,
 diff --git a/sub/sd.h b/sub/sd.h
-index 8db7c41..5541b4f 100644
+index 1a82b2aede..a813520620 100644
 --- a/sub/sd.h
 +++ b/sub/sd.h
-@@ -48,7 +48,7 @@ struct sd_functions {
-     int (*control)(struct sd *sd, enum sd_ctrl cmd, void *arg);
+@@ -50,7 +50,7 @@ struct sd_functions {
  
+     // format is a bitmask of supported (1 << SUBBITMAP_*) formats.
      struct sub_bitmaps *(*get_bitmaps)(struct sd *sd, struct mp_osd_res dim,
 -                                       int format, double pts);
 +                                       int format, double pts, bool prefetch);
      char *(*get_text)(struct sd *sd, double pts, enum sd_text_type type);
      struct sd_times (*get_times)(struct sd *sd, double pts);
- };
+     struct sub_lines *(*get_lines)(struct sd *sd);
 diff --git a/sub/sd_ass.c b/sub/sd_ass.c
-index 555b5af..17f7d59 100644
+index 53a6a3f3d6..8f730bdee5 100644
 --- a/sub/sd_ass.c
 +++ b/sub/sd_ass.c
-@@ -40,23 +40,41 @@
- #include "ass_mp.h"
+@@ -41,23 +41,40 @@
+ #include "packer.h"
  #include "sd.h"
  
 +// The one future event render keeps its libass change-detection state and
@@ -122,13 +133,12 @@ index 555b5af..17f7d59 100644
 +// renderers' raster/font caches and workers. Reset discards the pending context.
 +//
 +// Splitting one renderer into two must not double what libass is allowed to
-+// cache, so the configured ceiling is divided by this count; see
-+// set_renderer_cache_limits.
++// cache; see set_renderer_cache_limits.
 +#define SD_ASS_RENDERERS 2
 +
 +struct ass_render_state {
 +    ASS_Renderer *renderer;
-+    struct mp_ass_packer *packer;
++    struct mp_sub_packer *packer;
 +    struct mp_osd_res osd;
 +    bool configured;
 +};
@@ -149,7 +159,7 @@ index 555b5af..17f7d59 100644
      struct sd_filter **filters;
      int num_filters;
      bool clear_once;
--    struct mp_ass_packer *packer;
+-    struct mp_sub_packer *packer;
 -    struct sub_bitmap_copy_cache *copy_cache;
      bstr last_text;
      struct mp_image_params video_params;
@@ -157,43 +167,37 @@ index 555b5af..17f7d59 100644
 -    struct mp_osd_res osd;
      struct seen_packet *seen_packets;
      int num_seen_packets;
-     int *packets_animated;
-@@ -229,28 +247,88 @@ static void filters_init(struct sd *sd)
+     bool check_animated;
+@@ -229,30 +246,84 @@ static void filters_init(struct sd *sd)
      }
  }
  
-+// Each renderer gets its share of the configured ceiling, never the whole of
-+// it. libass applies its own 128 MiB bitmap + 64 MiB composite defaults when
-+// asked for 0, and mpv declares --sub-bitmap-max-size without shipping a
-+// default, so passing the option straight through would give the pair 384 MiB
-+// where upstream mpv's single renderer takes 192 -- an invisible doubling that
-+// only shows up as memory pressure on small devices. Resolve the default here
-+// so the split covers the unset case too.
++// What libass caches by default: 128 MiB of bitmaps and 64 MiB of composites.
 +#define SD_ASS_LIBASS_DEFAULT_BITMAP_MAX_MB 192
 +
++// Each renderer may cache its share of the configured ceilings, also while it
++// is the only one: with animated typesetting a lone renderer with all of it
++// held 100 MB more and rendered no faster. A glyph limit left at 0 keeps
++// libass' own per-renderer default; glyphs are not what dominates the
++// footprint.
 +static void set_renderer_cache_limits(struct sd *sd, ASS_Renderer *renderer)
 +{
 +    int max_size = sd->opts->sub_bitmap_max_size;
 +    if (max_size <= 0)
 +        max_size = SD_ASS_LIBASS_DEFAULT_BITMAP_MAX_MB;
-+    max_size /= SD_ASS_RENDERERS;
-+    if (max_size < 1)
-+        max_size = 1;
-+    // A configured glyph limit is a count and splits the same way; leaving it
-+    // at 0 keeps libass' own per-renderer default, which is not the term that
-+    // dominates the footprint.
++    max_size = MPMAX(max_size / SD_ASS_RENDERERS, 1);
 +    int glyph_limit = sd->opts->sub_glyph_limit;
-+    if (glyph_limit > 0) {
-+        glyph_limit /= SD_ASS_RENDERERS;
-+        if (glyph_limit < 1)
-+            glyph_limit = 1;
-+    }
++    if (glyph_limit > 0)
++        glyph_limit = MPMAX(glyph_limit / SD_ASS_RENDERERS, 1);
 +    ass_set_cache_limits(renderer, glyph_limit, max_size);
 +}
 +
 +static void destroy_renderer(void *ptr)
 +{
 +    struct ass_render_state *r = ptr;
++    // The packer may hold one of this renderer's image lists.
++    if (r->packer)
++        mp_sub_packer_release(r->packer);
 +    if (r->renderer)
 +        ass_renderer_done(r->renderer);
 +}
@@ -215,9 +219,11 @@ index 555b5af..17f7d59 100644
 +        MP_VERBOSE(sd, "libass rendering threads: %u\n", threads);
 +    else
 +        MP_WARN(sd, "libass built without threading support\n");
-+    mp_ass_configure_fonts(r->renderer, sd->opts->sub_style, sd->global, sd->log);
++    mp_ass_configure_fonts(r->renderer, sd->opts->sub_style,
++                           sd->opts->sub_fallback_font, sd->global, sd->log);
 +    set_renderer_cache_limits(sd, r->renderer);
-+    r->packer = mp_ass_packer_alloc(r);
++    r->packer = mp_sub_packer_alloc(r);
++    mp_sub_packer_enable_reuse(r->packer);
 +    ctx->renderers[index] = r;
 +    return r;
 +}
@@ -238,6 +244,8 @@ index 555b5af..17f7d59 100644
 -    if (enable == !!ctx->ass_renderer)
 -        return;
 -    if (ctx->ass_renderer) {
+-        // The packer may hold one of this renderer's image lists.
+-        mp_sub_packer_release(ctx->packer);
 -        ass_renderer_done(ctx->ass_renderer);
 -        ctx->ass_renderer = NULL;
 +    if (enable) {
@@ -255,7 +263,7 @@ index 555b5af..17f7d59 100644
 -            MP_WARN(sd, "libass built without threading support\n");
 -
 -        mp_ass_configure_fonts(ctx->ass_renderer, sd->opts->sub_style,
--                               sd->global, sd->log);
+-                               sd->opts->sub_fallback_font, sd->global, sd->log);
 +        for (int n = 0; n < 2; n++) {
 +            talloc_free(ctx->renderers[n]);
 +            ctx->renderers[n] = NULL;
@@ -265,7 +273,7 @@ index 555b5af..17f7d59 100644
      }
  }
  
-@@ -300,7 +378,6 @@ static void assobjects_init(struct sd *sd)
+@@ -302,7 +373,6 @@ static void assobjects_init(struct sd *sd)
  #endif
  
      enable_output(sd, true);
@@ -273,7 +281,7 @@ index 555b5af..17f7d59 100644
  }
  
  static void assobjects_destroy(struct sd *sd)
-@@ -317,6 +394,7 @@ static int init(struct sd *sd)
+@@ -319,6 +389,7 @@ static int init(struct sd *sd)
  {
      struct sd_ass_priv *ctx = talloc_zero(sd, struct sd_ass_priv);
      sd->priv = ctx;
@@ -281,15 +289,17 @@ index 555b5af..17f7d59 100644
  
      // Note: accept "null" as alias for "ass", so EDL delay_open subtitle
      //       streams work.
-@@ -332,7 +410,6 @@ static int init(struct sd *sd)
+@@ -334,9 +405,6 @@ static int init(struct sd *sd)
      assobjects_init(sd);
      filters_init(sd);
  
--    ctx->packer = mp_ass_packer_alloc(ctx);
- 
+-    ctx->packer = mp_sub_packer_alloc(ctx);
+-    mp_sub_packer_enable_reuse(ctx->packer);
+-
      // Subtitles does not have any profile value, so put the converted type as a profile.
      const char *_Atomic *desc = ctx->converter ? &sd->codec->codec_profile : &sd->codec->codec_desc;
-@@ -533,13 +610,11 @@ static float get_libass_scale_height(struct mp_osd_res *dim, bool use_margins)
+     switch (ctx->ass_track->track_type) {
+@@ -548,13 +616,11 @@ static float get_libass_scale_height(struct mp_osd_res *dim, bool use_margins)
          return MPMIN(dim->h, dim->w / vidw * vidh);
  }
  
@@ -305,7 +315,7 @@ index 555b5af..17f7d59 100644
  
      ass_set_frame_size(priv, dim->w, dim->h);
      ass_set_margins(priv, dim->mt, dim->mb, dim->ml, dim->mr);
-@@ -736,7 +811,7 @@ static long long find_timestamp(struct sd *sd, double pts)
+@@ -752,7 +818,7 @@ static long long find_timestamp(struct sd *sd, double pts)
  #undef END
  
  static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
@@ -314,7 +324,7 @@ index 555b5af..17f7d59 100644
  {
      struct sd_ass_priv *ctx = sd->priv;
      struct mp_subtitle_opts *opts = sd->opts;
-@@ -745,12 +820,28 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
+@@ -761,14 +827,30 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
          shared_opts->ass_style_override[sd->order] == ASS_STYLE_OVERRIDE_STRIP;
      bool converted = (ctx->is_converted && !lavc_conv_is_styled(ctx->converter)) || no_ass;
      ASS_Track *track = no_ass ? ctx->shadow_track : ctx->ass_track;
@@ -338,33 +348,50 @@ index 555b5af..17f7d59 100644
 +    ASS_Renderer *renderer = r->renderer;
      struct sub_bitmaps *res = &(struct sub_bitmaps){0};
  
-     // Always update the osd_res
--    struct mp_osd_res old_osd = ctx->osd;
+     // Always update the osd_res. If nothing is rendered below, the renderer
+     // still has to be configured for it the next time.
+-    if (!osd_res_equals(ctx->osd, dim))
+-        ctx->ass_configured = false;
 -    ctx->osd = dim;
-+    struct mp_osd_res old_osd = r->osd;
++    if (!osd_res_equals(r->osd, dim))
++        r->configured = false;
 +    r->osd = dim;
  
      if (pts == MP_NOPTS_VALUE || !renderer)
          goto done;
-@@ -772,9 +863,9 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
+@@ -790,9 +872,9 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
          if (isnormal(par))
              scale *= par;
      }
--    if (!ctx->ass_configured || !osd_res_equals(old_osd, ctx->osd)) {
+-    if (!ctx->ass_configured) {
 -        configure_ass(sd, &dim, converted, track);
 -        ctx->ass_configured = true;
-+    if (!r->configured || !osd_res_equals(old_osd, r->osd)) {
++    if (!r->configured) {
 +        configure_ass(sd, renderer, &dim, converted, track);
 +        r->configured = true;
      }
      ass_set_pixel_aspect(renderer, scale);
      if (!converted && (!shared_opts->ass_style_override[sd->order] ||
-@@ -791,14 +882,23 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
+@@ -802,6 +884,13 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
+     } else {
+         ass_set_storage_size(renderer, 0, 0);
+     }
++    // Lines that collisions moved must stay where the other renderer, if it
++    // rendered this track last, put them. Not on another canvas (a screenshot's)
++    // or with options from before a change: places are pixels.
++    struct ass_render_state *other = ctx->renderers[index ^ 1];
++    if (other && ctx->last_renderer == (index ^ 1) && other->configured &&
++        osd_res_equals(other->osd, r->osd))
++        ass_renderer_share_placement(renderer, other->renderer);
+     long long ts = find_timestamp(sd, pts);
  
-     int changed;
-     ASS_Image *imgs = ass_render_frame(renderer, track, ts, &changed);
--    mp_ass_packer_pack(ctx->packer, &imgs, 1, changed, !converted, format, res);
-+    mp_ass_packer_pack(r->packer, &imgs, 1, changed, !converted, format, res);
+     if (no_ass)
+@@ -813,14 +902,23 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
+     // Keep those masks rather than flattening colors before that adjustment.
+     if (!converted && (format & (1 << SUBBITMAP_LIBASS)) && mangle_colors(sd, NULL))
+         format &= ~(1 << SUBBITMAP_BGRA);
+-    mp_sub_packer_pack_ass(ctx->packer, &imgs, 1, changed, !converted, format, res);
++    mp_sub_packer_pack_ass(r->packer, &imgs, 1, changed, !converted, format, res);
  
  done:
      // mangle_colors() modifies the color field, so copy the thing _before_.
@@ -385,7 +412,7 @@ index 555b5af..17f7d59 100644
  
      return res;
  }
-@@ -1007,6 +1107,8 @@ static void fill_plaintext(struct sd *sd, double pts)
+@@ -1029,6 +1127,8 @@ static void fill_plaintext(struct sd *sd, double pts)
  static void reset(struct sd *sd)
  {
      struct sd_ass_priv *ctx = sd->priv;
@@ -394,15 +421,15 @@ index 555b5af..17f7d59 100644
      if (sd->opts->sub_clear_on_seek || ctx->clear_once) {
          ass_flush_events(ctx->ass_track);
          ctx->num_seen_packets = 0;
-@@ -1025,7 +1127,6 @@ static void uninit(struct sd *sd)
+@@ -1047,7 +1147,6 @@ static void uninit(struct sd *sd)
      if (ctx->converter)
          lavc_conv_uninit(ctx->converter);
      assobjects_destroy(sd);
 -    talloc_free(ctx->copy_cache);
  }
  
- static int control(struct sd *sd, enum sd_ctrl cmd, void *arg)
-@@ -1088,7 +1189,11 @@ static int control(struct sd *sd, enum sd_ctrl cmd, void *arg)
+ static struct sub_lines *get_lines(struct sd *sd)
+@@ -1152,7 +1251,11 @@ static int control(struct sd *sd, enum sd_ctrl cmd, void *arg)
              assobjects_destroy(sd);
              assobjects_init(sd);
          }
@@ -416,10 +443,10 @@ index 555b5af..17f7d59 100644
      }
      default:
 diff --git a/sub/sd_lavc.c b/sub/sd_lavc.c
-index 5cbc6d0..fc2506b 100644
+index d61f9a5f72..f27ddae9ad 100644
 --- a/sub/sd_lavc.c
 +++ b/sub/sd_lavc.c
-@@ -438,7 +438,7 @@ static struct sub *get_current(struct sd_lavc_priv *priv, double pts)
+@@ -557,7 +557,7 @@ static enum pl_color_transfer get_conversion(struct sd_lavc_priv *priv,
  }
  
  static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res d,
@@ -427,4 +454,17 @@ index 5cbc6d0..fc2506b 100644
 +                                       int format, double pts, bool prefetch)
  {
      struct sd_lavc_priv *priv = sd->priv;
+     struct mp_subtitle_opts *opts = sd->opts;
+diff --git a/sub/sd_sbr.c b/sub/sd_sbr.c
+index ba6a904188..eda79778f2 100644
+--- a/sub/sd_sbr.c
++++ b/sub/sd_sbr.c
+@@ -170,7 +170,7 @@ static void decode(struct sd *sd, struct demux_packet *packet)
+ }
+ 
+ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
+-                                       int format, double pts)
++                                       int format, double pts, bool prefetch)
+ {
+     struct sd_sbr_priv *ctx = sd->priv;
      struct mp_subtitle_opts *opts = sd->opts;

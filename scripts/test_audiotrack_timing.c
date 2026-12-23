@@ -23,7 +23,14 @@ static void sink_log(const char *fmt, ...) { (void)fmt; }
 
 typedef void *jobject, *jbyteArray, *jshortArray, *jfloatArray;
 typedef int jint, JNIEnv, mp_thread, mp_mutex, mp_cond;
-struct ao { void *priv; int samplerate, sstride; bool stream_silence; };
+struct ao {
+    void *priv;
+    int samplerate, sstride, format;
+    struct { int num; } channels;
+    bool stream_silence;
+};
+enum { AF_FORMAT_U8 = 1, AF_FORMAT_S16, AF_FORMAT_S32, AF_FORMAT_FLOAT, AF_FORMAT_FLOATP };
+static bool af_fmt_is_float(int format) { return format >= AF_FORMAT_FLOAT; }
 
 static int64_t now_ns, state_delay_ns, head_delay_ns, latency_delay_ns;
 // Deliberately different epochs: mixing Android nanoTime with mp_time_ns must
@@ -36,6 +43,8 @@ static const int64_t mono_epoch = 987664321000LL;
 static int hardware_rate, hidden_latency_ms;
 static uint32_t frame_bias;
 static bool zero_head;
+static uint32_t dry_head; // a track that ran dry stands here
+static int underruns;
 static int64_t published_deadline;
 static JNIEnv environment;
 
@@ -44,15 +53,19 @@ static int64_t mp_time_ns_from_raw_time(int64_t raw) { return raw - raw_epoch; }
 static int64_t mp_time_ns(void) { return mp_time_ns_from_raw_time(mp_raw_time_ns()); }
 static int64_t monotonic_now_ns(void) { return now_ns + mono_epoch; }
 
-static const struct {
-    int getPlayState, getPlaybackHeadPosition, getLatency, getTimestamp;
+static struct { // not const: the production code asks which methods exist
+    int getPlayState, getPlaybackHeadPosition, getLatency, getTimestamp, getUnderrunCount;
     int PLAYSTATE_PLAYING;
-} AudioTrack = {1, 2, 3, 4, 3};
-static const struct { int ENCODING_IEC61937; } AudioFormat = {13};
+} AudioTrack = {1, 2, 3, 4, 5, 3};
+static const struct {
+    int ENCODING_IEC61937, ENCODING_PCM_8BIT, ENCODING_PCM_16BIT, ENCODING_PCM_FLOAT;
+} AudioFormat = {13, 3, 2, 4};
 static const struct { int framePosition, nanoTime; } AudioTimestamp = {1, 2};
 
 static uint32_t hardware_head(void)
 {
+    if (dry_head)
+        return dry_head;
     return zero_head ? 0 : frame_bias + (uint32_t)(now_ns * hardware_rate / 1000000000LL);
 }
 
@@ -69,6 +82,8 @@ static int64_t jni_int(JNIEnv *env, int method)
     case 3:
         now_ns += latency_delay_ns;
         return hidden_latency_ms;
+    case 5:
+        return underruns;
     default:
         abort();
     }
@@ -98,7 +113,9 @@ static int ao_read_data(struct ao *ao, void **data, int samples, int64_t end,
 static void publish_block(struct ao *ao)
 {
     struct priv *p = ao->priv;
+    do { // the worker's loop, which the slice may leave
 #include "audiotrack_read.inc"
+    } while (false);
 }
 
 static void expect_deadline(const char *name, int64_t expected)
@@ -131,7 +148,6 @@ static void check_query_stall(const char *name, bool raw, bool iec, bool timesta
         .format = iec ? AudioFormat.ENCODING_IEC61937 : 1,
         .raw_passthrough = raw,
         .raw_rate_mult = multiplier,
-        .cfg_head_reuse = true, // the AO's default
         .timestamp_set = timestamp,
         .timestamp_stable = 20,
         .timestamp_fetched = mp_raw_time_ns(),
@@ -148,8 +164,71 @@ static void check_query_stall(const char *name, bool raw, bool iec, bool timesta
     expect_deadline(name, expected);
 }
 
+// The timestamp was carried on past the last frame written: the track ran dry,
+// and its next frame plays a pipeline after it is written. A clock that only
+// clamped the timestamp would publish the block as audible at once. Or the
+// writer refilled the track meanwhile, and only the track's underrun count
+// tells that the timestamp counts a gap as played.
+static void check_track_ran_dry(const char *name, uint32_t refilled, int count)
+{
+    now_ns = MP_TIME_S_TO_NS(1);
+    hardware_rate = 48000;
+    frame_bias = 0;
+    zero_head = false;
+    dry_head = 36000;
+    underruns = count;
+    hidden_latency_ms = 40;
+    state_delay_ns = head_delay_ns = latency_delay_ns = 0;
+    struct priv p = {
+        .audiotrack = &environment,
+        .format = AudioFormat.ENCODING_PCM_FLOAT,
+        .raw_rate_mult = 1,
+        .timestamp_set = true, // 24000 frames at 0.5 s: 48000 by now
+        .timestamp_stable = 20,
+        .timestamp_fetched = mp_raw_time_ns(),
+        .written_frames = dry_head + refilled,
+        .chunksize = 960 * 4,
+        .size = 24000 * 4,
+    };
+    struct ao ao = {.priv = &p, .samplerate = 48000, .sstride = 4};
+    publish_block(&ao);
+    expect_deadline(name, now_ns + MP_TIME_MS_TO_NS(20 + 40) +
+                          MP_TIME_S_TO_NS(refilled / 48000.0));
+    dry_head = 0;
+    underruns = 0;
+}
+
+static void check_pcm_format(int format, int channels, bool pcm_float,
+                             int expected, int encoding)
+{
+    struct priv priv = {.cfg_pcm_float = pcm_float}, *p = &priv;
+    struct ao instance = {.format = format, .channels = {channels}}, *ao = &instance;
+    if (false) {
+#include "audiotrack_pcm_format.inc"
+    if (ao->format != expected || p->format != encoding) {
+        fprintf(stderr, "format %d with %d channels opens as %d (encoding %d)\n",
+                format, channels, ao->format, p->format);
+        exit(1);
+    }
+}
+
 int main(void)
 {
+    for (int channels = 1; channels <= 2; channels++) {
+        check_pcm_format(AF_FORMAT_FLOATP, channels, true,
+                         AF_FORMAT_FLOAT, AudioFormat.ENCODING_PCM_FLOAT);
+        check_pcm_format(AF_FORMAT_FLOAT, channels, false,
+                         AF_FORMAT_S16, AudioFormat.ENCODING_PCM_16BIT);
+        check_pcm_format(AF_FORMAT_S16, channels, true,
+                         AF_FORMAT_S16, AudioFormat.ENCODING_PCM_16BIT);
+    }
+    for (int channels = 3; channels <= 8; channels++) {
+        check_pcm_format(AF_FORMAT_FLOATP, channels, true,
+                         AF_FORMAT_S16, AudioFormat.ENCODING_PCM_16BIT);
+        check_pcm_format(AF_FORMAT_S32, channels, true,
+                         AF_FORMAT_S16, AudioFormat.ENCODING_PCM_16BIT);
+    }
+    puts("PASS: float opens as float for mono and stereo and as 16 bits above");
     check_query_stall("raw AC3 stays on the media timeline across a slow query",
                       true, false, false, 1, 0, false);
     check_query_stall("IEC 61937 uses the smoothed sample instant",
@@ -165,5 +244,9 @@ int main(void)
                       false, false, false, 1, 0, false);
     check_query_stall("zero startup head still supplies a deadline reference",
                       true, false, false, 1, 0, true);
+    check_track_ran_dry("PCM timestamp past the frames written gives way to the head",
+                        0, 0);
+    check_track_ran_dry("PCM timestamp from before an underrun gives way to the head",
+                        24000, 1);
     return 0;
 }

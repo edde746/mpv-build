@@ -19,13 +19,13 @@ and the hardware volume is the control on tvOS and iOS, so both keep the
 player at unity as before.
 ---
 diff --git a/audio/out/ao_avfoundation.m b/audio/out/ao_avfoundation.m
-index 797bef7..cc9a036 100644
+index c631abebf1..9cbde94fde 100644
 --- a/audio/out/ao_avfoundation.m
 +++ b/audio/out/ao_avfoundation.m
-@@ -122,6 +122,12 @@ - (void)invalidate;
-     // dropouts over ~4 min fell from 21/min (Plezy 2.15) and 10.6/min
-     // (this AO at 2 s) to zero.
-     double opt_compressed_lead;
+@@ -108,6 +108,12 @@ struct priv {
+     int avp_last_item_status;    // last logged AVPlayerItemStatus
+     int avp_last_tcs;            // last logged AVPlayerTimeControlStatus
+     int avp_heartbeat;           // verbose position log divider
 +#if TARGET_OS_OSX
 +    // Player volume last applied by avp_apply_volume(); only touched on
 +    // p->queue. The --ao-volume share is set from control() off the queue.
@@ -35,7 +35,7 @@ index 797bef7..cc9a036 100644
  #if TARGET_OS_OSX
      // The bounded PCM lookahead is macOS-only. That is where --volume is
      // driven from a slider or the keyboard and the lag is felt; on tvOS and
-@@ -194,6 +200,29 @@ static CMTime CMTimeFromNanoseconds(int64_t time)
+@@ -195,6 +201,29 @@ static CMTime CMTimeFromNanoseconds(int64_t time)
      return CMTimeMake(time, 1000000000);
  }
  
@@ -65,7 +65,7 @@ index 797bef7..cc9a036 100644
  static void avp_timer_idle(struct priv *p)
  {
      dispatch_source_set_timer(p->avp_timer, DISPATCH_TIME_FOREVER,
-@@ -526,6 +555,10 @@ static void feed_avp(struct ao *ao)
+@@ -554,6 +583,10 @@ static void feed_avp(struct ao *ao)
      if (p->spdif_reload_requested || !p->item)
          return;
  
@@ -76,7 +76,7 @@ index 797bef7..cc9a036 100644
      // surface player/item state transitions while diagnosing startup
      int item_status = (int)[p->item status];
      int tcs = (int)[p->player timeControlStatus];
-@@ -929,13 +962,22 @@ static int control(struct ao *ao, enum aocontrol cmd, void *arg)
+@@ -974,13 +1007,22 @@ static int control(struct ao *ao, enum aocontrol cmd, void *arg)
              *(bool*)arg = [p->player isMuted];
              return CONTROL_OK;
          case AOCONTROL_GET_VOLUME:
@@ -99,7 +99,7 @@ index 797bef7..cc9a036 100644
              return CONTROL_OK;
          default:
              return CONTROL_UNKNOWN;
-@@ -1132,6 +1174,10 @@ static int init(struct ao *ao)
+@@ -1179,6 +1221,10 @@ static int init(struct ao *ao)
          // player must not second-guess it against a fake endless resource.
          p->player.automaticallyWaitsToMinimizeStalling = NO;
          p->player.allowsExternalPlayback = NO;

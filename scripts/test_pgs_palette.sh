@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Compile pgssubdec's palette cache -- find_palette, flush_cache and the
-# palette segment parser -- and drive an epoch boundary across it. Pass an
-# already patched FFmpeg tree for offline use, otherwise fetch the pinned
-# Android source.
+# The colours of PGS subtitles. pgssubdec's palette cache -- find_palette,
+# flush_cache and the palette segment parser -- driven across an epoch boundary
+# and with each matrix, and what mpv's sub/sd_lavc.c makes of the palette on a
+# subtitle plane that is shown as sRGB (patch 0258), against stand-ins for
+# libplacebo. Pass already patched FFmpeg and mpv trees for offline use,
+# otherwise fetch the pinned Android sources.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source_dir="${1:-}"
+mpv="${2:-}"
 workdir="$(mktemp -d)"
 trap 'rm -rf "$workdir"' EXIT
 
@@ -17,6 +20,10 @@ if [[ -z "$source_dir" ]]; then
     # and applies the resolved ffmpeg/android series (series.common first,
     # which is where the palette patch lives).
     (cd "$root" && python3 scripts/patches.py fetch-pinned ffmpeg android "$source_dir")
+fi
+if [[ -z "$mpv" ]]; then
+    mpv="$workdir/mpv"
+    (cd "$root" && python3 scripts/patches.py fetch-pinned mpv android "$mpv")
 fi
 
 inc="$workdir/pgs_palette.inc"
@@ -33,6 +40,7 @@ python3 "$E" define "$source_dir/libavutil/colorspace.h" "$inc" --append --name 
 python3 "$E" define "$source_dir/libavutil/colorspace.h" "$inc" --append --name ONE_HALF
 python3 "$E" define "$source_dir/libavutil/colorspace.h" "$inc" --append --name FIX
 python3 "$E" define "$source_dir/libavutil/colorspace.h" "$inc" --append --name YUV_TO_RGB1_CCIR_BT709
+python3 "$E" define "$source_dir/libavutil/colorspace.h" "$inc" --append --name YUV_TO_RGB1_CCIR_BT2020_NCL
 python3 "$E" define "$source_dir/libavutil/colorspace.h" "$inc" --append --name YUV_TO_RGB1_CCIR
 python3 "$E" define "$source_dir/libavutil/colorspace.h" "$inc" --append --name YUV_TO_RGB2_CCIR
 # The epoch caches themselves: one range, because every PGS type closes with
@@ -49,3 +57,13 @@ python3 "$E" symbol "$source_dir/libavcodec/pgssubdec.c" "$inc" --append \
 cc -O2 -std=c11 -Wall -Wextra -Werror -Wno-unused-parameter \
     -I"$workdir" -o "$workdir/test" "$root/scripts/test_pgs_palette.c"
 "$workdir/test"
+
+srgb="$workdir/pgs_srgb.inc"
+python3 "$E" symbol "$mpv/sub/sd_lavc.c" "$srgb" --fn convert_pal_to_srgb --return void
+python3 "$E" symbol "$mpv/sub/sd_lavc.c" "$srgb" --append \
+    --fn get_pgs_matrix --return 'enum AVColorSpace'
+python3 "$E" symbol "$mpv/sub/sd_lavc.c" "$srgb" --append \
+    --fn get_conversion --return 'enum pl_color_transfer'
+cc -O2 -std=c11 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare \
+    -I"$workdir" -o "$workdir/test_srgb" "$root/scripts/test_pgs_srgb.c" -lm
+"$workdir/test_srgb"

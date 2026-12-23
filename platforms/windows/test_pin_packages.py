@@ -302,7 +302,7 @@ class PinPackagesTest(unittest.TestCase):
             '    UPDATE_COMMAND ""\n'
             "    GIT_REMOTE_NAME origin\n"
             f"    GIT_TAG {pins['commit']}\n"
-            f"    GIT_RESET {pins['commit']} # {pins['version']}\n",
+            f"    GIT_RESET {pins['commit']} # {pins['ref']} {pins['version']}\n",
             pinned,
         )
 
@@ -338,12 +338,16 @@ class PinPackagesTest(unittest.TestCase):
         # The gates main() applies on top of the rewrite: dropping one ships a
         # configure failure (ffmpeg aarch64 cuda), a silently disabled feature
         # (vapoursynth) or a DLL without its PDB (libmpv-2.pdb capture).
-        self.assertNotIn("-Dsubrandr=enabled", self.package_text("mpv"))
+        self.assertIn("-Dlibcurl=disabled", self.package_text("mpv"))
         self.assertIn("-Dvapoursynth=disabled", self.package_text("mpv"))
         self.assertIn(pin_packages.MPV_COPY_DEBUG + pin_packages.MPV_COPY_LIBMPV_PDB,
                       self.package_text("mpv"))
         self.assertNotIn(pin_packages.FFMPEG_CUDA_ORIGINAL, self.package_text("ffmpeg"))
         self.assertTrue(self.package_text("ffmpeg").startswith(pin_packages.FFMPEG_CUDA_GUARD))
+        configure = self.package_text("ffmpeg").split("BUILD_COMMAND")[0]
+        for line in (REPO / "platforms/ffmpeg-deny.txt").read_text(encoding="utf-8").splitlines():
+            if line and not line.startswith("#"):
+                self.assertEqual(configure.count(f"        --disable-{line}\n"), 1)
         steps = (self.winbuild / "cmake/custom_steps.cmake").read_text(encoding="utf-8")
         self.assertNotIn(pin_packages.CHECK_GIT_ORIGINAL, steps)
         self.assertIn(pin_packages.CHECK_GIT_NEUTRALIZED, steps)
@@ -522,25 +526,19 @@ class PinPackagesTest(unittest.TestCase):
             self.assertEqual(gated.count(flag), 1)
         self.assertEqual(pin_packages.gate_ffmpeg_cuda(gated), gated)
 
-    def test_mpv_master_only_options_are_stripped(self):
-        # meson hard-errors on unknown options; subrandr and libcurl landed
-        # after v0.41.0.
+    def test_mpv_features_the_hosts_must_not_get_are_off(self):
+        # Off by name, not left out: an absent option is meson's auto, which
+        # finds the libraries the DEPENDS entries still build.
         text = (TESTDATA / "mpv.cmake").read_text(encoding="utf-8")
-        self.assertIn("-Dsubrandr=enabled", text)
-        self.assertIn("-Dlibcurl=enabled", text)
-        self.assertIn("-Dvapoursynth=enabled", text)
         gated = pin_packages.gate_mpv_options(text)
-        self.assertNotIn("-Dsubrandr", gated)
-        self.assertNotIn("-Dlibcurl", gated)
-        # vapoursynth flips to disabled: its import library does not satisfy
-        # the pinned mpv's dllimport getVSScriptAPI reference.
-        self.assertIn("-Dvapoursynth=disabled", gated)
-        self.assertNotIn("-Dvapoursynth=enabled", gated)
-        # Only the two master-only option lines vanish; DEPENDS entries stay.
-        self.assertIn("subrandr\n", gated)
-        self.assertIn("vapoursynth\n", gated)
-        self.assertEqual(len(text.splitlines()) - 2, len(gated.splitlines()))
+        for feature in ("subrandr", "libcurl", "vapoursynth"):
+            self.assertIn(f"-D{feature}=enabled", text)
+            self.assertIn(f"-D{feature}=disabled", gated)
+            self.assertNotIn(f"-D{feature}=enabled", gated)
+        self.assertEqual(len(text.splitlines()), len(gated.splitlines()))
         self.assertEqual(pin_packages.gate_mpv_options(gated), gated)
+        with self.assertRaises(SystemExit):
+            pin_packages.gate_mpv_options(text.replace("        -Dlibcurl=enabled\n", ""))
 
     def test_libmpv_pdb_is_captured_into_mpv_debug(self):
         # lld writes libmpv-2.pdb beside the DLL in mpv's build dir, which
@@ -756,8 +754,7 @@ class PatchStateTest(unittest.TestCase):
         self.source.mkdir(parents=True)
         git(self.source, "init", "-q")
         (self.source / "a.c").write_text("old\n", encoding="utf-8")
-        # Like libass's m4/ax_pthread.m4: the series creates a file its
-        # source's .gitignore covers.
+        # The series creates a file its source's .gitignore covers.
         (self.source / ".gitignore").write_text("m4/\n", encoding="utf-8")
         git(self.source, "add", "a.c", ".gitignore")
         git(self.source, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "pin")

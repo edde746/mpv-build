@@ -1,5 +1,6 @@
 // Behavioral regression for pgssubdec's palette cache across a PGS epoch
-// boundary (patch 0022), extracted by test_pgs_palette.sh.
+// boundary (patch 0022) and for the matrix it decodes a palette with (patch
+// 0048), extracted by test_pgs_palette.sh.
 //
 // A palette segment is a delta only while its display set is Normal state; an
 // acquisition point or an epoch start replaces the palette, so every entry the
@@ -13,7 +14,8 @@
 //
 // What must hold: a palette slot handed out after a flush starts fully
 // transparent, while a delta update inside one epoch still inherits the
-// entries it omits.
+// entries it omits. The matrix is the one the caller sets, and without one (or
+// with one there is no conversion for) BT.601 up to 576 lines, else BT.709.
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,9 +31,15 @@ static uint8_t crop_table[256 + 2 * MAX_NEG_CROP];
 #define AV_LOG_ERROR 16
 typedef struct AVClass AVClass;
 
+enum AVColorSpace {
+    AVCOL_SPC_BT709 = 1, AVCOL_SPC_UNSPECIFIED = 2, AVCOL_SPC_BT470BG = 5,
+    AVCOL_SPC_SMPTE170M = 6, AVCOL_SPC_BT2020_NCL = 9, AVCOL_SPC_BT2020_CL = 10,
+};
+
 typedef struct AVCodecContext {
     void *priv_data;
     int height;
+    enum AVColorSpace colorspace;
 } AVCodecContext;
 
 static int logged_errors;
@@ -103,6 +111,25 @@ static uint32_t entry_of(PGSSubContext *ctx, int palette_id, int index)
     return palette->clut[index];
 }
 
+// Yellow in limited range Y'CbCr of each matrix must decode to yellow with it.
+static void check_matrix(enum AVColorSpace colorspace, int height, double kr, double kb,
+                         const char *what)
+{
+    PGSSubContext ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    AVCodecContext avctx = {.priv_data = &ctx, .height = height, .colorspace = colorspace};
+    double y = 1 - kb;
+    uint8_t yellow[] = {1, 16 + 219 * y + 0.5, 128 + 224 * (1 - y) / (2 * (1 - kr)) + 0.5,
+                        128 + 224 * (0 - y) / (2 * (1 - kb)) + 0.5, 255};
+    check(feed_palette(&avctx, 0, 0, yellow, 1) == 0, what);
+    uint32_t c = entry_of(&ctx, 0, 1);
+    int r = c >> 16 & 0xFF, g = c >> 8 & 0xFF, b = c & 0xFF;
+    if (r < 253 || g < 253 || b > 2) {
+        fprintf(stderr, "FAIL: %s: yellow decodes to %d,%d,%d\n", what, r, g, b);
+        failures++;
+    }
+}
+
 int main(void)
 {
     for (int i = 0; i < 256 + 2 * MAX_NEG_CROP; i++) {
@@ -154,12 +181,20 @@ int main(void)
     check_entry(entry_of(&ctx, 7, 0), 0u, "a fresh palette id starts transparent");
     check_entry(entry_of(&ctx, 7, 1), 0u, "a fresh palette id inherits no neighbour");
 
+    check_matrix(AVCOL_SPC_UNSPECIFIED, 1080, 0.2126, 0.0722, "HD without a matrix is BT.709");
+    check_matrix(AVCOL_SPC_UNSPECIFIED, 480, 0.299, 0.114, "SD without a matrix is BT.601");
+    check_matrix(AVCOL_SPC_BT2020_CL, 1080, 0.2126, 0.0722, "an unknown matrix is as none");
+    check_matrix(AVCOL_SPC_BT2020_NCL, 1080, 0.2627, 0.0593, "BT.2020");
+    check_matrix(AVCOL_SPC_BT2020_NCL, 480, 0.2627, 0.0593, "BT.2020 in SD graphics");
+    check_matrix(AVCOL_SPC_BT709, 480, 0.2126, 0.0722, "BT.709 in SD graphics");
+    check_matrix(AVCOL_SPC_SMPTE170M, 1080, 0.299, 0.114, "BT.601 in HD graphics");
+
     check(logged_errors == 0, "no decoder errors were logged");
 
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
     }
-    printf("PASS: pgs palette cache\n");
+    printf("PASS: pgs palette cache and matrix\n");
     return 0;
 }

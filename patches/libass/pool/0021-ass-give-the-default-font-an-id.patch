@@ -1,0 +1,29 @@
+ass: give the default font an id
+
+Where no provider has a font for a glyph, ass_font_select falls back to
+the file the application named (mpv's subfont.ttf) and leaves *uid unset.
+add_face compares that id with those of the faces the font already has, so
+what was on the stack decided whether the file was opened again for each
+missing glyph, up to ten faces of it, or taken for a face it is not. The
+missing-glyph boxes came from one font or another, by thread count and by
+build.
+
+Provider ids count up from 1, so -1 names the default font. With a track
+in a font that isn't installed, one and eight threads now render the same
+frames, run after run; before, eight runs with eight threads gave eight
+results.
+
+Upstream master (cd8fce7) has the bug. Drop this when it sets the id.
+
+diff --git a/libass/ass_fontselect.c b/libass/ass_fontselect.c
+index 2447439..6d7f5b3 100644
+--- a/libass/ass_fontselect.c
++++ b/libass/ass_fontselect.c
+@@ -965,6 +965,7 @@ char *ass_font_select(ASS_FontSelector *priv,
+     if (!res && priv->path_default) {
+         res = priv->path_default;
+         *index = priv->index_default;
++        *uid = -1;  // no provider's font: their ids count up from 1
+         ass_msg(priv->library, MSGL_WARN, "fontselect: Using default font: "
+                 "(%s, %d, %d) -> %s, %d, %s", family, bold, italic,
+                 priv->path_default, *index,

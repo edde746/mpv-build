@@ -7,7 +7,7 @@
 // The safety property under test is "never lose a frame anything later
 // references": H.264 by nal_ref_idc, HEVC by sub-layer non-reference type
 // at the highest temporal sub-layer, VP9 and AV1 by refresh_frame_flags,
-// with a VP9 superframe's hidden frames kept in place. AV1 sheds whole
+// with a VP9 superframe always kept whole. AV1 sheds whole
 // temporal units only: a unit that also carries a hidden frame keeps its
 // shown one, since every temporal unit has to show a frame. The AV1 corpus
 // is a real SVT-AV1 stream; the coded-bitstream reader is the oracle for what
@@ -75,6 +75,10 @@ static void test_h264(void)
     n += h264_nal(au + n, 0, 1);
     CHECK(ff_mediacodec_shed_h264_droppable(au, n) == 0, "h264: an AU carrying an SPS is kept");
 
+    n = h264_nal(au, 0, 1);
+    n += h264_nal(au + n, 0, 10);    // end of sequence
+    CHECK(ff_mediacodec_shed_h264_droppable(au, n) == 0, "h264: an AU ending the sequence is kept");
+
     n = h264_nal(au, 0, 14);         // SVC prefix NAL
     n += h264_nal(au + n, 0, 1);
     CHECK(ff_mediacodec_shed_h264_droppable(au, n) == 0, "h264: layered streams are kept");
@@ -110,53 +114,96 @@ static void test_hevc(void)
     int n, max = -1;
 
     n = hevc_nal(au, 0 /*TRAIL_N*/, 0, 0, 0);
-    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, &max) == 0, "hevc: unknown sub-layer count keeps the AU");
+    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, max) == 0, "hevc: unknown sub-layer count keeps the AU");
 
     n = hevc_nal(au, 33 /*SPS*/, 0, 0, 0);
-    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, &max) == 0 && max == 0,
-          "hevc: SPS is kept and records one sub-layer (max=%d)", max);
+    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, max) == 0, "hevc: SPS is kept");
+    ff_mediacodec_shed_hevc_follow_sps(au, n, &max);
+    CHECK(max == 0, "hevc: SPS records one sub-layer (max=%d)", max);
 
     n = hevc_nal(au, 0, 0, 0, 0);
-    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, &max) == 1, "hevc: TRAIL_N at the highest sub-layer is droppable");
+    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, max) == 1, "hevc: TRAIL_N at the highest sub-layer is droppable");
 
     n = hevc_nal(au, 1 /*TRAIL_R*/, 0, 0, 0);
-    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, &max) == 0, "hevc: TRAIL_R is kept");
+    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, max) == 0, "hevc: TRAIL_R is kept");
 
     n = hevc_nal(au, 0, 0, 0, 0);
     n += hevc_nal(au + n, 1, 0, 0, 0);
-    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, &max) == 0, "hevc: one reference slice keeps the AU");
+    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, max) == 0, "hevc: one reference slice keeps the AU");
 
     n = hevc_nal(au, 19 /*IDR_W_RADL*/, 0, 0, 0);
-    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, &max) == 0, "hevc: IDR is kept");
+    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, max) == 0, "hevc: IDR is kept");
+
+    n = hevc_nal(au, 0, 0, 0, 0);
+    n += hevc_nal(au + n, 36 /*EOS*/, 0, 0, 0);
+    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, max) == 0, "hevc: an AU ending the sequence is kept");
 
     // Two sub-layers: only the top one's non-reference pictures are safe.
+    // Beside an SPS with one, the higher count holds.
     n = hevc_nal(au, 33, 0, 0, 1);
-    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, &max) == 0 && max == 1, "hevc: SPS with two sub-layers (max=%d)", max);
+    n += hevc_nal(au + n, 33, 0, 0, 0);
+    ff_mediacodec_shed_hevc_follow_sps(au, n, &max);
+    CHECK(max == 1, "hevc: SPS with two sub-layers (max=%d)", max);
     n = hevc_nal(au, 0, 0, 0, 0);
-    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, &max) == 0, "hevc: TRAIL_N at tid 0 of 2 may be referenced by tid 1");
+    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, max) == 0, "hevc: TRAIL_N at tid 0 of 2 may be referenced by tid 1");
     n = hevc_nal(au, 0, 0, 1, 0);
-    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, &max) == 1, "hevc: TRAIL_N at the top sub-layer is droppable");
+    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, max) == 1, "hevc: TRAIL_N at the top sub-layer is droppable");
     n = hevc_nal(au, 2 /*TSA_N*/, 0, 1, 0);
-    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, &max) == 1, "hevc: TSA_N at the top sub-layer is droppable");
+    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, max) == 1, "hevc: TSA_N at the top sub-layer is droppable");
     n = hevc_nal(au, 8 /*RASL_N*/, 0, 1, 0);
-    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, &max) == 1, "hevc: RASL_N at the top sub-layer is droppable");
+    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, max) == 1, "hevc: RASL_N at the top sub-layer is droppable");
     n = hevc_nal(au, 9 /*RASL_R*/, 0, 1, 0);
-    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, &max) == 0, "hevc: RASL_R is kept");
+    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, max) == 0, "hevc: RASL_R is kept");
 
     n = hevc_nal(au, 0, 1, 1, 0);
-    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, &max) == 0, "hevc: a second layer is kept");
+    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, max) == 0, "hevc: a second layer is kept");
 
     n = hevc_nal(au, 34 /*PPS*/, 0, 0, 0);
     n += hevc_nal(au + n, 0, 0, 1, 0);
-    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, &max) == 0, "hevc: an AU carrying a PPS is kept");
+    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, max) == 0, "hevc: an AU carrying a PPS is kept");
 
     n = hevc_nal(au, 39 /*SEI prefix*/, 0, 1, 0);
     n += hevc_nal(au + n, 0, 0, 1, 0);
-    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, &max) == 1, "hevc: SEI rides along with a droppable picture");
+    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, max) == 1, "hevc: SEI rides along with a droppable picture");
 
     // temporal_id_plus1 == 0 is malformed: keep.
     n = hevc_nal(au, 0, 0, -1, 0);
-    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, &max) == 0, "hevc: malformed NAL header keeps the AU");
+    CHECK(ff_mediacodec_shed_hevc_droppable(au, n, max) == 0, "hevc: malformed NAL header keeps the AU");
+}
+
+// The sub-layer count follows the SPS in a key frame packet, whether or not
+// shedding is asked for when that packet passes.
+static void test_hevc_in_band_sps(void)
+{
+    AVCodecContext avctx = { .codec_id = AV_CODEC_ID_HEVC };
+    AVPacket *pkt = av_packet_alloc();
+
+    for (int observe = 0; observe < 2; observe++) {
+        MediaCodecShedContext sh;
+        ff_mediacodec_shed_init(&sh, &avctx);
+        sh.hevc_max_sub_layers_minus1 = 0; // what the extradata said
+
+        av_new_packet(pkt, 64);
+        pkt->size = hevc_nal(pkt->data, 33 /*SPS*/, 0, 0, 2);
+        pkt->size += hevc_nal(pkt->data + pkt->size, 19 /*IDR_W_RADL*/, 0, 0, 0);
+        pkt->flags = AV_PKT_FLAG_KEY;
+        if (observe)
+            ff_mediacodec_shed_observe(&sh, &avctx, pkt);
+        else
+            CHECK(ff_mediacodec_shed_packet(&sh, &avctx, pkt) == 0, "hevc: a key frame packet is kept");
+        av_packet_unref(pkt);
+
+        av_new_packet(pkt, 64);
+        pkt->size = hevc_nal(pkt->data, 0 /*TRAIL_N*/, 0, 0, 0);
+        CHECK(ff_mediacodec_shed_packet(&sh, &avctx, pkt) == 0,
+              "hevc: tid 0 is kept after an in-band SPS with three sub-layers (observe %d)", observe);
+        pkt->size = hevc_nal(pkt->data, 0, 0, 2, 0);
+        CHECK(ff_mediacodec_shed_packet(&sh, &avctx, pkt) == 1 && pkt->size == 0,
+              "hevc: the top sub-layer of the in-band SPS is shed (observe %d)", observe);
+        av_packet_unref(pkt);
+        ff_mediacodec_shed_uninit(&sh);
+    }
+    av_packet_free(&pkt);
 }
 
 // --- VP9 ---------------------------------------------------------------------
@@ -171,72 +218,45 @@ static const uint8_t vp9_hidden[]         = { 0x84, 0x00, 0x40, 0x00 }; // show_
 static const uint8_t vp9_er_nonref[]      = { 0x87, 0x00, 0x00, 0x00 }; // error_resilient=1: refresh at bits 8..15
 static const uint8_t vp9_er_ref[]         = { 0x87, 0x01, 0x00, 0x00 };
 
-static void vp9_packet(AVPacket *pkt, const uint8_t *data, int size)
-{
-    av_packet_unref(pkt);
-    av_new_packet(pkt, size);
-    memcpy(pkt->data, data, size);
-}
-
 static void test_vp9(void)
 {
+    AVCodecContext avctx = { .codec_id = AV_CODEC_ID_VP9 };
+    MediaCodecShedContext sh;
     AVPacket *pkt = av_packet_alloc();
     uint8_t sf[64];
     int n;
 
-    CHECK(ff_mediacodec_shed_vp9_frame_droppable(vp9_shown_nonref, 4) == 1, "vp9: shown inter frame refreshing nothing");
-    CHECK(ff_mediacodec_shed_vp9_frame_droppable(vp9_shown_ref, 4) == 0, "vp9: refresh_frame_flags != 0 is kept");
-    CHECK(ff_mediacodec_shed_vp9_frame_droppable(vp9_key, 4) == 0, "vp9: key frame is kept");
-    CHECK(ff_mediacodec_shed_vp9_frame_droppable(vp9_show_existing, 4) == 0, "vp9: show_existing_frame is kept");
-    CHECK(ff_mediacodec_shed_vp9_frame_droppable(vp9_hidden, 4) == 0, "vp9: hidden frame is kept");
-    CHECK(ff_mediacodec_shed_vp9_frame_droppable(vp9_er_nonref, 4) == 1, "vp9: error-resilient shown non-ref");
-    CHECK(ff_mediacodec_shed_vp9_frame_droppable(vp9_er_ref, 4) == 0, "vp9: error-resilient reference is kept");
-    CHECK(ff_mediacodec_shed_vp9_frame_droppable(vp9_shown_nonref, 1) == 0, "vp9: truncated header is kept");
+    CHECK(ff_mediacodec_shed_vp9_droppable(vp9_shown_nonref, 4) == 1, "vp9: shown inter frame refreshing nothing");
+    CHECK(ff_mediacodec_shed_vp9_droppable(vp9_shown_ref, 4) == 0, "vp9: refresh_frame_flags != 0 is kept");
+    CHECK(ff_mediacodec_shed_vp9_droppable(vp9_key, 4) == 0, "vp9: key frame is kept");
+    CHECK(ff_mediacodec_shed_vp9_droppable(vp9_show_existing, 4) == 0, "vp9: show_existing_frame is kept");
+    CHECK(ff_mediacodec_shed_vp9_droppable(vp9_hidden, 4) == 0, "vp9: hidden frame is kept");
+    CHECK(ff_mediacodec_shed_vp9_droppable(vp9_er_nonref, 4) == 1, "vp9: error-resilient shown non-ref");
+    CHECK(ff_mediacodec_shed_vp9_droppable(vp9_er_ref, 4) == 0, "vp9: error-resilient reference is kept");
+    CHECK(ff_mediacodec_shed_vp9_droppable(vp9_shown_nonref, 1) == 0, "vp9: truncated header is kept");
 
     // A plain frame packet is emptied.
-    vp9_packet(pkt, vp9_shown_nonref, 4);
-    CHECK(ff_mediacodec_shed_vp9_packet(pkt) == 1 && pkt->size == 0, "vp9: single non-ref frame packet emptied (size %d)", pkt->size);
-    vp9_packet(pkt, vp9_shown_ref, 4);
-    CHECK(ff_mediacodec_shed_vp9_packet(pkt) == 0 && pkt->size == 4, "vp9: reference frame packet untouched");
+    ff_mediacodec_shed_init(&sh, &avctx);
+    av_new_packet(pkt, 4);
+    memcpy(pkt->data, vp9_shown_nonref, 4);
+    CHECK(ff_mediacodec_shed_packet(&sh, &avctx, pkt) == 1 && pkt->size == 0, "vp9: single non-ref frame packet emptied (size %d)", pkt->size);
+    ff_mediacodec_shed_uninit(&sh);
 
-    // Superframe [hidden ref][shown non-ref] + index (c1 04 04 c1): the
-    // hidden frame stays, the index goes with the shed frame.
+    // A superframe is kept whatever its frames are.
     n = 0;
-    memcpy(sf + n, vp9_hidden, 4); n += 4;
     memcpy(sf + n, vp9_shown_nonref, 4); n += 4;
-    sf[n++] = 0xc1; sf[n++] = 4; sf[n++] = 4; sf[n++] = 0xc1;
-    vp9_packet(pkt, sf, n);
-    CHECK(ff_mediacodec_shed_vp9_packet(pkt) == 1 && pkt->size == 4 &&
-          !memcmp(pkt->data, vp9_hidden, 4),
-          "vp9: two-frame superframe keeps its hidden frame (size %d)", pkt->size);
-
-    // Three frames: the index is rewritten for two.
-    n = 0;
-    memcpy(sf + n, vp9_hidden, 4); n += 4;
-    memcpy(sf + n, vp9_hidden, 4); n += 4;
-    memcpy(sf + n, vp9_shown_nonref, 4); n += 4;
-    sf[n++] = 0xc2; sf[n++] = 4; sf[n++] = 4; sf[n++] = 4; sf[n++] = 0xc2;
-    vp9_packet(pkt, sf, n);
-    {
-        static const uint8_t index2[] = { 0xc1, 4, 4, 0xc1 };
-        CHECK(ff_mediacodec_shed_vp9_packet(pkt) == 1 && pkt->size == 12 &&
-              !memcmp(pkt->data, vp9_hidden, 4) && !memcmp(pkt->data + 4, vp9_hidden, 4) &&
-              !memcmp(pkt->data + 8, index2, 4),
-              "vp9: three-frame superframe keeps two and a rewritten index (size %d)", pkt->size);
-    }
-
-    // A superframe whose last frame is a reference is untouched.
-    n = 0;
-    memcpy(sf + n, vp9_hidden, 4); n += 4;
     memcpy(sf + n, vp9_shown_ref, 4); n += 4;
     sf[n++] = 0xc1; sf[n++] = 4; sf[n++] = 4; sf[n++] = 0xc1;
-    vp9_packet(pkt, sf, n);
-    CHECK(ff_mediacodec_shed_vp9_packet(pkt) == 0 && pkt->size == 12, "vp9: superframe ending in a reference is kept");
+    CHECK(ff_mediacodec_shed_vp9_droppable(sf, n) == 0, "vp9: a superframe is kept");
 
-    // A corrupt index (sizes past the packet) is kept.
-    sf[9] = 40;
-    vp9_packet(pkt, sf, n);
-    CHECK(ff_mediacodec_shed_vp9_packet(pkt) == 0 && pkt->size == 12, "vp9: inconsistent superframe index is kept");
+    // So is one whose 4-byte sizes only add up to the packet modulo 2^32.
+    {
+        static const uint8_t wrapping[] = {
+            0x86, 0x00, 0x00, 0x00,
+            0xd9, 0x00, 0x00, 0x00, 0xc0, 0x04, 0x00, 0x00, 0x40, 0xd9,
+        };
+        CHECK(ff_mediacodec_shed_vp9_droppable(wrapping, sizeof(wrapping)) == 0, "vp9: wrapping superframe sizes are kept");
+    }
 
     av_packet_free(&pkt);
 }
@@ -378,7 +398,7 @@ static void test_av1(void)
     av_new_packet(pkt, starts[1]);
     memcpy(pkt->data, av1_sample, starts[1]);
     pkt->flags = 0;
-    ff_mediacodec_shed_flush(&sh);
+    ff_mediacodec_shed_flush(&sh, &avctx);
     CHECK(ff_mediacodec_shed_packet(&sh, &avctx, pkt) == 0 && pkt->size == starts[1], "av1: key frame unit is kept");
 
     // Garbage is kept, and the reader survives it.
@@ -412,6 +432,54 @@ static void test_av1(void)
     av_packet_free(&pkt);
 }
 
+// A container that carries the sequence header in its av1C may leave it out of
+// the packets: shedding has to work without it there, after a seek as well.
+static void test_av1_sequence_header_in_extradata(void)
+{
+    static int starts[128];
+    int n = split_temporal_units(av1_sample, sizeof(av1_sample), starts, 128);
+    AVCodecContext avctx = { .codec_id = AV_CODEC_ID_AV1 };
+    MediaCodecShedContext sh;
+    AVPacket *pkt = av_packet_alloc();
+    int seq = 0, seq_size = 0, shed[2] = {0};
+
+    for (int pos = 0; pos < starts[1]; ) {
+        int hdr = 1 + ((av1_sample[pos] >> 2) & 1), len = 0;
+        int sz = obu_size(av1_sample + pos + hdr, starts[1] - pos - hdr, &len);
+        if (((av1_sample[pos] >> 3) & 0xf) == AV1_OBU_SEQUENCE_HEADER) {
+            seq = pos;
+            seq_size = hdr + len + sz;
+        }
+        pos += hdr + len + sz;
+    }
+    CHECK(seq_size > 0, "av1: the first unit carries a sequence header");
+    avctx.extradata = av_mallocz(seq_size + AV_INPUT_BUFFER_PADDING_SIZE);
+    memcpy(avctx.extradata, av1_sample + seq, seq_size);
+    avctx.extradata_size = seq_size;
+
+    ff_mediacodec_shed_init(&sh, &avctx);
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < n; i++) {
+            int start = starts[i], end = i + 1 < n ? starts[i + 1] : (int)sizeof(av1_sample);
+            av_new_packet(pkt, end - start);
+            memcpy(pkt->data, av1_sample + start, end - start);
+            if (!i) {
+                memmove(pkt->data + seq, pkt->data + seq + seq_size, end - seq - seq_size);
+                pkt->size -= seq_size;
+            }
+            shed[pass] += ff_mediacodec_shed_packet(&sh, &avctx, pkt);
+            av_packet_unref(pkt);
+        }
+        ff_mediacodec_shed_flush(&sh, &avctx);
+    }
+    CHECK(shed[0] > 0 && shed[0] == shed[1],
+          "av1: %d units shed before the seek, %d after it", shed[0], shed[1]);
+
+    ff_mediacodec_shed_uninit(&sh);
+    av_freep(&avctx.extradata);
+    av_packet_free(&pkt);
+}
+
 // Codecs the classifier does not know are never touched.
 static void test_other_codecs(void)
 {
@@ -430,8 +498,10 @@ int main(void)
 {
     test_h264();
     test_hevc();
+    test_hevc_in_band_sps();
     test_vp9();
     test_av1();
+    test_av1_sequence_header_in_extradata();
     test_other_codecs();
     if (failures) {
         fprintf(stderr, "%d failure(s)\n", failures);

@@ -96,7 +96,7 @@ of them moves the libmpv-windows key, as a winbuild bump does.
 winbuild itself names no `GIT_TAG` or `GIT_RESET` for most of these, or a
 branch, so before the lock each cold build cloned that day's heads: on
 2026-12-10 zstd's `dev` crashed clang 22 ("unknown codeview register R19") on
-x86_64 and Vulkan-Headers' `main` dropped a name ffmpeg n8.0.1 uses on
+x86_64 and Vulkan-Headers' `main` dropped a name ffmpeg 8.0 uses on
 aarch64, in a build of a key a tree cloned around 2026-12-01 had built. The
 lock holds that tree's commits (its provenance says how they were read).
 `pin_packages.py` fails when any package file at the winbuild pin is left on

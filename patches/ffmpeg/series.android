@@ -4,7 +4,8 @@
 0103-mediacodec-av1-refuse-non-main-profiles.patch
 0104-mediacodec-size-input-buffers-for-access-units.patch
 0006-mediacodec-select-decoder-despite-profile-mismatch.patch
-0007-mediacodec-read-output-crop-on-mediatek.patch
+# The player's MediaCodec extensions, on the Java wrapper only: the engine
+# selects it (ndk_codec=0), and on the NDK wrapper they answer ENOSYS.
 0108-mediacodec-frame-rendered-feedback.patch
 0109-mediacodec-eagain-for-polling-host.patch
 0110-mediacodec-live-output-surface.patch
@@ -22,3 +23,7 @@
 0032-mediacodec-keep-codec-errors-across-a-flush.patch
 0038-mediacodec-media3-rate-switch.patch
 0040-mediacodec-export-hdr-static-metadata.patch
+0112-mediacodec-pass-container-colour-as-a-hint.patch
+0113-mediacodec-packets-without-a-pts.patch
+0114-mediacodec-end-a-drain-the-codec-does-not.patch
+0115-mediacodec-stop-before-release-on-android-11-and-12.patch

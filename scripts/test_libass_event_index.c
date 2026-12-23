@@ -4,9 +4,10 @@
 // still be exactly the events with Start <= now < Start + Duration, however
 // they got into the track or changed since:
 // - through libass (ass_process_chunk, ass_flush_events, pruning);
-// - by the caller editing the public array, as mpv does: an event filled in
-//   after ass_alloc_event, the newest events' durations settled later, old
-//   events dropped by moving the array down and lowering n_events;
+// - by the caller editing the public array: an event filled in after
+//   ass_alloc_event and the newest events' durations settled later, as mpv
+//   does, or old events dropped by moving the array down and lowering
+//   n_events;
 // - by a write to an old event's times that nothing announces: a shorter
 //   span at once, a longer or moved one within 32 frames.
 // Every event draws a small square in a colour of its own, so the colours of
@@ -173,8 +174,9 @@ int main(void)
     t->events[eid].Text = strdup(text);
     failed |= check(r, t, 40LL * 3000 + 5, "event filled in by hand");
 
-    // Old events dropped the way mpv does it (mp_ass_flush_old_events): free,
-    // move the rest down, lower n_events; then new ones through libass, so
+    // Old events dropped by the caller (mpv's mp_ass_flush_old_events, which
+    // nothing calls today, does it like this): free, move the rest down,
+    // lower n_events; then new ones through libass, so
     // that the count is back where it was by the next frame.
     int drop = 7;
     for (int i = 0; i < drop; i++)

@@ -26,14 +26,35 @@ a box beside it is the open clip's image, cut, for every blur and
 distance; a line whose shadow is off the screen is the line without one;
 a line off the screen still casts its shadow onto it.
 
+diff --git a/libass/ass_bitmap.c b/libass/ass_bitmap.c
+index 4197116..bd20231 100644
+--- a/libass/ass_bitmap.c
++++ b/libass/ass_bitmap.c
+@@ -73,7 +73,7 @@ void ass_synth_blur(const BitmapEngine *engine, Bitmap *bm,
+         return;
+ 
+     // Apply gaussian blur
+-    if (blur_r2x > 0.001 || blur_r2y > 0.001)
++    if (ass_blur_is_gaussian(blur_r2x, blur_r2y))
+         ass_gaussian_blur(engine, bm, fast_blur, blur_r2x, blur_r2y, scratch);
+ 
+     if (!be)
 diff --git a/libass/ass_bitmap.h b/libass/ass_bitmap.h
-index 079733d..f14ad8b 100644
+index a44859d..27aa962 100644
 --- a/libass/ass_bitmap.h
 +++ b/libass/ass_bitmap.h
-@@ -92,6 +92,11 @@ static inline bool ass_blur_is_gaussian(double r2x, double r2y)
-  */
- bool ass_gaussian_blur(const BitmapEngine *engine, BitmapScratch *scratch, Bitmap *bm,
-                        bool keep_input, bool fast_blur, double r2x, double r2y);
+@@ -51,6 +51,19 @@ void ass_synth_blur(const BitmapEngine *engine, Bitmap *bm,
+ 
+ bool ass_gaussian_blur(const BitmapEngine *engine, Bitmap *bm, bool fast_blur,
+                        double r2x, double r2y, ASS_ScratchBuffer *scratch);
++
++/**
++ * \brief Whether ass_synth_blur() applies the gaussian blur for these values.
++ */
++static inline bool ass_blur_is_gaussian(double r2x, double r2y)
++{
++    return r2x > 0.001 || r2y > 0.001;
++}
 +
 +/**
 + * \brief How far ass_gaussian_blur() can spread a bitmap, in pixels a side
@@ -43,7 +64,7 @@ index 079733d..f14ad8b 100644
  void ass_fix_outline(Bitmap *bm_g, Bitmap *bm_o);
  
 diff --git a/libass/ass_blur.c b/libass/ass_blur.c
-index c663802..e649646 100644
+index 1864cbb..2efebaf 100644
 --- a/libass/ass_blur.c
 +++ b/libass/ass_blur.c
 @@ -191,6 +191,23 @@ static void find_best_method(BlurMethod *blur, double r2, bool fast)
@@ -71,30 +92,50 @@ index c663802..e649646 100644
   * \brief Perform approximate gaussian blur
   * \param r2x in: desired standard deviation along X axis squared
 diff --git a/libass/ass_render.c b/libass/ass_render.c
-index 4a66204..0b5b79d 100644
+index e983a86..32798bd 100644
 --- a/libass/ass_render.c
 +++ b/libass/ass_render.c
-@@ -2761,6 +2761,8 @@ static double restore_blur(int qblur)
+@@ -2716,6 +2716,9 @@ static double restore_blur(int qblur)
      return sigma * sigma;
  }
  
-+static void drop_clipped_layers(RenderContext *state, CombinedBitmapInfo *info);
++static void drop_clipped_layers(RenderContext *state, CombinedBitmapInfo *info,
++                                const BitmapRef *bitmaps);
 +
  // Convert glyphs to bitmaps, combine them, apply blur, generate shadows.
  static void render_and_combine_glyphs(RenderContext *state,
                                        double device_x, double device_y)
-@@ -2928,6 +2930,10 @@ static void render_and_combine_glyphs(RenderContext *state,
-             info->bitmaps[j].pos_o.y -= info->y;
-         }
+@@ -2867,16 +2870,22 @@ static void render_and_combine_glyphs(RenderContext *state,
+             info->effect_timing = lround(d6_to_double(info->leftmost_x) +
+                 d6_to_double(info->effect_timing) * render_priv->par_scale_x);
  
-+        drop_clipped_layers(state, info);
++        BitmapRef *bitmaps = text_info->bitmap_refs + info->bitmap_offset;
++        for (int j = 0; j < info->bitmap_count; j++) {
++            bitmaps[j].pos.x -= info->x;
++            bitmaps[j].pos.y -= info->y;
++            bitmaps[j].pos_o.x -= info->x;
++            bitmaps[j].pos_o.y -= info->y;
++        }
++
++        drop_clipped_layers(state, info, bitmaps);
 +        if (!info->bitmap_count)
 +            continue;
 +
          CompositeHashKey key;
          key.filter = info->filter;
          key.bitmap_count = info->bitmap_count;
-@@ -2997,6 +3003,84 @@ int ass_be_padding(int be)
+-        key.bitmaps = text_info->bitmap_refs + info->bitmap_offset;
+-        for (int j = 0; j < key.bitmap_count; j++) {
+-            key.bitmaps[j].pos.x -= info->x;
+-            key.bitmaps[j].pos.y -= info->y;
+-            key.bitmaps[j].pos_o.x -= info->x;
+-            key.bitmaps[j].pos_o.y -= info->y;
+-        }
++        key.bitmaps = bitmaps;
+ 
+         CompositeHashValue *val = ass_cache_get(render_priv->cache.composite_cache,
+                                                 state->cache_client, &key, state);
+@@ -2933,6 +2942,85 @@ int ass_be_padding(int be)
  }
  
  
@@ -117,7 +158,8 @@ index 4a66204..0b5b79d 100644
 + * bitmap_count is set to 0), with only its shadow outside none of that:
 + * fill and border are the same bitmaps with a shadow and without.
 + */
-+static void drop_clipped_layers(RenderContext *state, CombinedBitmapInfo *info)
++static void drop_clipped_layers(RenderContext *state, CombinedBitmapInfo *info,
++                                const BitmapRef *bitmaps)
 +{
 +    ASS_Renderer *render_priv = state->renderer;
 +    FilterDesc *filter = &info->filter;
@@ -134,7 +176,7 @@ index 4a66204..0b5b79d 100644
 +    ASS_Rect rect;
 +    rectangle_reset(&rect);
 +    for (int i = 0; i < info->bitmap_count; i++) {
-+        BitmapRef *ref = &info->bitmaps[i];
++        const BitmapRef *ref = &bitmaps[i];
 +        if (ref->bm)
 +            rectangle_combine(&rect, ref->bm, ref->pos);
 +        if (ref->bm_o)
@@ -176,6 +218,6 @@ index 4a66204..0b5b79d 100644
 +    }
 +}
 +
- // One of a composite's two bitmaps (the glyphs or their outlines): the key's
- // bitmaps of that kind added up, then blurred if `blur` is set.
- //
+ size_t ass_composite_construct(void *key, void *value, void *priv)
+ {
+     RenderContext *state = priv;

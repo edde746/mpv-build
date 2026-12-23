@@ -1,3 +1,14 @@
+ass: add ASS_FEATURE_FAST_BLUR
+
+libass blurs with a kernel of radius 4 or more, which is far wider than
+the small \blur values of ordinary signs need. With this track feature the
+kernel is sized to the blur's standard deviation (2.5 sigma, down to
+radius 1) and its coefficients are fitted to that radius: at most 2/255
+per pixel off the full kernel. Off by default; mpv patch 0206
+turns it on.
+
+Ours to keep: it trades exactness for time, which upstream does not.
+
 diff --git a/checkasm/blur.c b/checkasm/blur.c
 index bd5a9f3..574270a 100644
 --- a/checkasm/blur.c
@@ -40,10 +51,10 @@ index 292ee84..8ac55fc 100644
  blur_vert 5
  blur_vert 6
 diff --git a/libass/ass.c b/libass/ass.c
-index b9ce811..3805a3d 100644
+index 4162dce..a60c968 100644
 --- a/libass/ass.c
 +++ b/libass/ass.c
-@@ -1824,6 +1824,11 @@ int ass_track_set_feature(ASS_Track *track, ASS_Feature feature, int enable)
+@@ -1831,6 +1831,11 @@ int ass_track_set_feature(ASS_Track *track, ASS_Feature feature, int enable)
      case ASS_FEATURE_INCOMPATIBLE_EXTENSIONS:
          requested = supported;
          break;
@@ -56,7 +67,7 @@ index b9ce811..3805a3d 100644
          if (!(FEATURE_MASK(feature) & supported))
              return -1;
 diff --git a/libass/ass.h b/libass/ass.h
-index 851ca7c..13fae57 100644
+index 851ca7c..cc31461 100644
 --- a/libass/ass.h
 +++ b/libass/ass.h
 @@ -286,6 +286,22 @@ typedef enum {
@@ -73,7 +84,7 @@ index 851ca7c..13fae57 100644
 +     * filter coefficients to the smaller radius. This is noticeably faster for
 +     * blur-heavy content (e.g. per-frame re-blurred motion-tracked signs) at
 +     * the cost of a small, sub-perceptual change to the blurred output
-+     * (bounded well within the renderer's own blur precision budget).
++     * (at most 2/255 per pixel).
 +     *
 +     * This is incompatible with VSFilter and disabled by default.
 +     */
@@ -83,43 +94,44 @@ index 851ca7c..13fae57 100644
  } ASS_Feature;
  
 diff --git a/libass/ass_bitmap.c b/libass/ass_bitmap.c
-index 41df5e1..f8c7cb5 100644
+index ec213f1..a3d9320 100644
 --- a/libass/ass_bitmap.c
 +++ b/libass/ass_bitmap.c
-@@ -66,14 +66,14 @@ static void be_blur_post(uint8_t *buf, intptr_t stride, intptr_t width, intptr_t
+@@ -66,14 +66,15 @@ static void be_blur_post(uint8_t *buf, intptr_t stride, intptr_t width, intptr_t
  }
  
  void ass_synth_blur(const BitmapEngine *engine, Bitmap *bm,
--                    int be, double blur_r2x, double blur_r2y)
-+                    int be, bool fast_blur, double blur_r2x, double blur_r2y)
+-                    int be, double blur_r2x, double blur_r2y, ASS_ScratchBuffer *scratch)
++                    int be, bool fast_blur, double blur_r2x, double blur_r2y,
++                    ASS_ScratchBuffer *scratch)
  {
      if (!bm->buffer)
          return;
  
      // Apply gaussian blur
      if (blur_r2x > 0.001 || blur_r2y > 0.001)
--        ass_gaussian_blur(engine, bm, blur_r2x, blur_r2y);
-+        ass_gaussian_blur(engine, bm, fast_blur, blur_r2x, blur_r2y);
+-        ass_gaussian_blur(engine, bm, blur_r2x, blur_r2y, scratch);
++        ass_gaussian_blur(engine, bm, fast_blur, blur_r2x, blur_r2y, scratch);
  
      if (!be)
          return;
 diff --git a/libass/ass_bitmap.h b/libass/ass_bitmap.h
-index c337bf1..ae7017e 100644
+index 93ba0ed..a44859d 100644
 --- a/libass/ass_bitmap.h
 +++ b/libass/ass_bitmap.h
-@@ -45,9 +45,10 @@ bool ass_outline_to_bitmap(struct render_context *state, Bitmap *bm,
+@@ -46,9 +46,10 @@ bool ass_outline_to_bitmap(struct render_context *state, Bitmap *bm,
                             ASS_Outline *outline1, ASS_Outline *outline2);
  
  void ass_synth_blur(const BitmapEngine *engine, Bitmap *bm,
--                    int be, double blur_r2x, double blur_r2y);
-+                    int be, bool fast_blur, double blur_r2x, double blur_r2y);
+-                    int be, double blur_r2x, double blur_r2y, ASS_ScratchBuffer *scratch);
++                    int be, bool fast_blur, double blur_r2x, double blur_r2y,
++                    ASS_ScratchBuffer *scratch);
  
--bool ass_gaussian_blur(const BitmapEngine *engine, Bitmap *bm, double r2x, double r2y);
-+bool ass_gaussian_blur(const BitmapEngine *engine, Bitmap *bm,
-+                       bool fast_blur, double r2x, double r2y);
+-bool ass_gaussian_blur(const BitmapEngine *engine, Bitmap *bm,
++bool ass_gaussian_blur(const BitmapEngine *engine, Bitmap *bm, bool fast_blur,
+                        double r2x, double r2y, ASS_ScratchBuffer *scratch);
  void ass_shift_bitmap(Bitmap *bm, int shift_x, int shift_y);
  void ass_fix_outline(Bitmap *bm_g, Bitmap *bm_o);
- 
 diff --git a/libass/ass_bitmap_engine.c b/libass/ass_bitmap_engine.c
 index 847adc4..10961f9 100644
 --- a/libass/ass_bitmap_engine.c
@@ -201,7 +213,7 @@ index 68d7aa8..b3b75b8 100644
  
  enum {
 diff --git a/libass/ass_blur.c b/libass/ass_blur.c
-index ec91a92..8af6138 100644
+index ca169ec..1864cbb 100644
 --- a/libass/ass_blur.c
 +++ b/libass/ass_blur.c
 @@ -145,24 +145,50 @@ typedef struct {
@@ -216,13 +228,13 @@ index ec91a92..8af6138 100644
 +    // The cascade blur always uses at least a radius-4 (9-tap) kernel, but for
 +    // small sigma the gaussian's support is far below that, so most of those
 +    // taps are near-zero.  In "fast blur" mode (ASS_FEATURE_FAST_BLUR) pick a
-+    // kernel radius matched to the actual support (max_radius = ceil(2*sigma));
++    // kernel radius matched to the actual support (max_radius = ceil(2.5*sigma));
 +    // this only applies at level 0, where the kernel radius maps directly to
-+    // output pixels.  The dropped tail stays well within the renderer's blur
-+    // precision budget (measured <= 2/255 on real content).
++    // output pixels.  With the coefficients refitted, pixels measure at most 2/255
++    // off the default kernel's (with a cap of 2*sigma it would be up to 10/255).
 +    int max_radius = 8;
 +    if (fast)
-+        max_radius = FFMINMAX((int) ceil(2.0 * sqrt(r2)), 1, 8);
++        max_radius = FFMINMAX((int) ceil(2.5 * sqrt(r2)), 1, 8);
 +
      if (r2 < 0.5) {
          blur->level = 0;
@@ -256,13 +268,13 @@ index ec91a92..8af6138 100644
  }
  
  /**
-@@ -170,13 +196,14 @@ static void find_best_method(BlurMethod *blur, double r2)
-  * \param r2x in: desired standard deviation along X axis squared
+@@ -171,13 +197,14 @@ static void find_best_method(BlurMethod *blur, double r2)
   * \param r2y in: desired standard deviation along Y axis squared
   */
--bool ass_gaussian_blur(const BitmapEngine *engine, Bitmap *bm, double r2x, double r2y)
-+bool ass_gaussian_blur(const BitmapEngine *engine, Bitmap *bm,
-+                       bool fast_blur, double r2x, double r2y)
+ bool ass_gaussian_blur(const BitmapEngine *engine, Bitmap *bm,
+-                       double r2x, double r2y, ASS_ScratchBuffer *scratch)
++                       bool fast_blur, double r2x, double r2y,
++                       ASS_ScratchBuffer *scratch)
  {
      BlurMethod blur_x, blur_y;
 -    find_best_method(&blur_x, r2x);
@@ -274,7 +286,7 @@ index ec91a92..8af6138 100644
  
      uint32_t w = bm->w, h = bm->h;
      int offset_x = ((2 * blur_x.radius + 9) << blur_x.level) - 5;
-@@ -207,12 +234,12 @@ bool ass_gaussian_blur(const BitmapEngine *engine, Bitmap *bm, double r2x, doubl
+@@ -208,12 +235,12 @@ bool ass_gaussian_blur(const BitmapEngine *engine, Bitmap *bm,
          w = (w + 5) >> 1;
          index ^= 1;
      }
@@ -292,7 +304,7 @@ index ec91a92..8af6138 100644
      index ^= 1;
      for (int i = 0; i < blur_x.level; i++) {
 diff --git a/libass/ass_cache.h b/libass/ass_cache.h
-index 53eac20..244f540 100644
+index 2b2717d..0a85393 100644
 --- a/libass/ass_cache.h
 +++ b/libass/ass_cache.h
 @@ -76,6 +76,7 @@ enum {
@@ -302,12 +314,12 @@ index 53eac20..244f540 100644
 +    FILTER_FAST_BLUR      = 0x20,
  };
  
- // ass_cache_get() takes ownership of the bitmaps array and either frees it
+ // On calls to ass_cache_get(), bitmaps is a non-owning view; the array is
 diff --git a/libass/ass_render.c b/libass/ass_render.c
-index 18f856a..b80ed87 100644
+index eff704e..268cf67 100644
 --- a/libass/ass_render.c
 +++ b/libass/ass_render.c
-@@ -2464,6 +2464,9 @@ static void render_and_combine_glyphs(RenderContext *state,
+@@ -2470,6 +2470,9 @@ static void render_and_combine_glyphs(RenderContext *state,
  
          for (; info; info = info->next) {
              int flags = 0;
@@ -317,7 +329,7 @@ index 18f856a..b80ed87 100644
              if (info->border_style == 3)
                  flags |= FILTER_BORDER_STYLE_3;
              if (info->border_x || info->border_y)
-@@ -2720,11 +2723,12 @@ size_t ass_composite_construct(void *key, void *value, void *priv)
+@@ -2722,13 +2725,14 @@ size_t ass_composite_construct(void *key, void *value, void *priv)
      }
  
      int flags = k->filter.flags;
@@ -325,10 +337,14 @@ index 18f856a..b80ed87 100644
      double r2x = restore_blur(k->filter.blur_x);
      double r2y = restore_blur(k->filter.blur_y);
      if (!(flags & FILTER_NONZERO_BORDER) || (flags & FILTER_BORDER_STYLE_3))
--        ass_synth_blur(&render_priv->engine, &v->bm, k->filter.be, r2x, r2y);
--    ass_synth_blur(&render_priv->engine, &v->bm_o, k->filter.be, r2x, r2y);
-+        ass_synth_blur(&render_priv->engine, &v->bm, k->filter.be, fast_blur, r2x, r2y);
-+    ass_synth_blur(&render_priv->engine, &v->bm_o, k->filter.be, fast_blur, r2x, r2y);
+-        ass_synth_blur(&render_priv->engine, &v->bm,
+-                       k->filter.be, r2x, r2y, &state->scratch_buffer);
+-    ass_synth_blur(&render_priv->engine, &v->bm_o,
+-                   k->filter.be, r2x, r2y, &state->scratch_buffer);
++        ass_synth_blur(&render_priv->engine, &v->bm, k->filter.be, fast_blur,
++                       r2x, r2y, &state->scratch_buffer);
++    ass_synth_blur(&render_priv->engine, &v->bm_o, k->filter.be, fast_blur,
++                   r2x, r2y, &state->scratch_buffer);
  
      if (!(flags & FILTER_FILL_IN_BORDER) && !(flags & FILTER_FILL_IN_SHADOW))
          ass_fix_outline(&v->bm, &v->bm_o);

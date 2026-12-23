@@ -1,0 +1,148 @@
+Subject: [PATCH] av_common: hand a decoder the container's colour and static HDR metadata
+
+mp_codec_params_to_av() copied the size of a video and nothing about its
+colour. demux_mkv builds its codec parameters with it, so for a Matroska or
+WebM file FFmpeg's decoders never learned the range, primaries, transfer,
+matrix, mastering display and light levels its Colour element gives; other
+containers come through libavformat's own parameters, which have them. mpv
+filled them in on the decoded frames, where the decoder left them unknown.
+
+MediaCodec leaves nothing unknown: it takes what the decoder is configured
+with (FFmpeg patches 0040 and 0112), then what the bitstream signals, and
+else a default for SDR of the video's size. VP9 has no field for the primaries
+and the transfer, so VP9 HDR10 and HLG in Matroska played as SMPTE 170M or
+BT.709. A Pixel 7's AV1 decoder reports the bitstream's colour only on the
+frames that carry a sequence header: HDR10 turned BT.709 on all the others
+within the first second, and the Android engine moved such a file to software
+decode (GpuVoPolicy.hardwareDroppedHdr). With the container's colour to start
+from, both decode in hardware as what they are.
+
+Every other decoder starts from the same values and replaces them with what
+the bitstream signals, as it already did for MP4; what the bitstream leaves
+open reaches the frame from the container, as before, only earlier. Two
+fields can change more than a label. A decoder that picks an RGB format by the
+matrix (H.264 4:4:4) now does so for a stream that only its container calls
+RGB. And VideoToolbox converts to the range its session asks for: for H.264
+that does not signal its range in a file that says full, FFmpeg would ask for
+full and get the limited range the stream implies stretched to it (0x47 came
+out as 0x40). The container's range is therefore kept from VideoToolbox and
+reaches its frames through the decoder wrapper, as it did.
+
+scripts/test_codec_params_color.sh covers it.
+
+diff --git a/common/av_common.c b/common/av_common.c
+index defb1c6..320e503 100644
+--- a/common/av_common.c
++++ b/common/av_common.c
+@@ -25,8 +25,10 @@
+ #include <libavutil/opt.h>
+ #include <libavutil/error.h>
+ #include <libavutil/cpu.h>
++#include <libavutil/mastering_display_metadata.h>
+ #include <libavcodec/avcodec.h>
+ #include <libavformat/avformat.h>
++#include <libplacebo/utils/libav.h>
+ 
+ #include "config.h"
+ 
+@@ -50,6 +52,72 @@ enum AVMediaType mp_to_av_stream_type(int type)
+     }
+ }
+ 
++// The container's colour and static HDR metadata. A decoder starts from them
++// and replaces what the bitstream signals itself; what neither says stays
++// unspecified. Returns false if out of memory.
++static bool set_av_color(AVCodecParameters *avp, const struct mp_codec_params *c)
++{
++    const struct pl_hdr_metadata *hdr = &c->color.hdr;
++    const struct pl_raw_primaries *prim = &hdr->prim;
++
++    avp->color_range = pl_levels_to_av(c->repr.levels);
++    avp->color_space = pl_system_to_av(c->repr.sys);
++    avp->color_primaries = pl_primaries_to_av(c->color.primaries);
++    avp->color_trc = pl_transfer_to_av(c->color.transfer);
++
++    // A chromaticity of 0 is one the container leaves out.
++    bool has_primaries = prim->red.x > 0 && prim->red.y > 0 &&
++                         prim->green.x > 0 && prim->green.y > 0 &&
++                         prim->blue.x > 0 && prim->blue.y > 0 &&
++                         prim->white.x > 0 && prim->white.y > 0;
++    bool has_luminance = hdr->max_luma > hdr->min_luma;
++    if (has_primaries || has_luminance) {
++        size_t size;
++        AVMasteringDisplayMetadata *mdm = av_mastering_display_metadata_alloc_size(&size);
++        if (!mdm)
++            return false;
++        if (!av_packet_side_data_add(&avp->coded_side_data, &avp->nb_coded_side_data,
++                                     AV_PKT_DATA_MASTERING_DISPLAY_METADATA,
++                                     mdm, size, 0))
++        {
++            av_free(mdm);
++            return false;
++        }
++        if (has_primaries) {
++            const struct pl_cie_xy *rgb[3] = {&prim->red, &prim->green, &prim->blue};
++            for (int n = 0; n < 3; n++) {
++                mdm->display_primaries[n][0] = av_d2q(rgb[n]->x, 1000000);
++                mdm->display_primaries[n][1] = av_d2q(rgb[n]->y, 1000000);
++            }
++            mdm->white_point[0] = av_d2q(prim->white.x, 1000000);
++            mdm->white_point[1] = av_d2q(prim->white.y, 1000000);
++            mdm->has_primaries = 1;
++        }
++        if (has_luminance) {
++            mdm->max_luminance = av_d2q(hdr->max_luma, 1000000);
++            mdm->min_luminance = av_d2q(hdr->min_luma, 1000000);
++            mdm->has_luminance = 1;
++        }
++    }
++
++    if (hdr->max_cll > 0 || hdr->max_fall > 0) {
++        size_t size;
++        AVContentLightMetadata *clm = av_content_light_metadata_alloc(&size);
++        if (!clm)
++            return false;
++        if (!av_packet_side_data_add(&avp->coded_side_data, &avp->nb_coded_side_data,
++                                     AV_PKT_DATA_CONTENT_LIGHT_LEVEL, clm, size, 0))
++        {
++            av_free(clm);
++            return false;
++        }
++        clm->MaxCLL = hdr->max_cll;
++        clm->MaxFALL = hdr->max_fall;
++    }
++
++    return true;
++}
++
+ AVCodecParameters *mp_codec_params_to_av(const struct mp_codec_params *c)
+ {
+     AVCodecParameters *avp = avcodec_parameters_alloc();
+@@ -90,6 +158,8 @@ AVCodecParameters *mp_codec_params_to_av(const struct mp_codec_params *c)
+     // Video only
+     avp->width = c->disp_w;
+     avp->height = c->disp_h;
++    if (c->type == STREAM_VIDEO && !set_av_color(avp, c))
++        goto error;
+ 
+     // Audio only
+     avp->sample_rate = c->samplerate;
+diff --git a/video/decode/vd_lavc.c b/video/decode/vd_lavc.c
+index 4593abb..7f7edc9 100644
+--- a/video/decode/vd_lavc.c
++++ b/video/decode/vd_lavc.c
+@@ -875,6 +875,14 @@ static void init_avctx(struct mp_filter *vd)
+         goto error;
+     }
+ 
++    // VideoToolbox converts its output to the range asked for from the one the
++    // bitstream signals, limited if none: asked for a full range only the
++    // container knows, it stretches the picture. Its frames get the
++    // container's range from the decoder wrapper instead.
++    if (ctx->use_hwdec && c->repr.levels != PL_COLOR_LEVELS_UNKNOWN &&
++        ctx->hwdec.lavc_device == AV_HWDEVICE_TYPE_VIDEOTOOLBOX)
++        avctx->color_range = AVCOL_RANGE_UNSPECIFIED;
++
+ #ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
+     if (avctx->width > 8192 || avctx->height > 8192) {
+         MP_ERR(vd, "Frame size too big %" PRIu32 "x%" PRIu32 ".\n", avctx->width, avctx->height);

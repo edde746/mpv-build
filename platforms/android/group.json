@@ -16,6 +16,7 @@
     "platforms/android/scripts/lua.sh",
     "platforms/android/scripts/meson.sh",
     "platforms/android/scripts/openssl.sh",
+    "platforms/ffmpeg-deny.txt",
     "scripts/licenses.py"
   ],
   "artifacts": {

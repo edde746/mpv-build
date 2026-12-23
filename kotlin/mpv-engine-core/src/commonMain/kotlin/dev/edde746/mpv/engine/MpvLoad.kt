@@ -14,7 +14,7 @@ import kotlin.math.roundToLong
  *   every load, ahead of the loadfile that replaces the playing file.
  *
  * `http-header-fields` is a string list (`,`-separated). mpv unescapes only a backslash directly before the separator,
- * so each item escapes its separators and nothing else (verified against mpv 0.41's parser).
+ * so each item escapes its separators and nothing else (verified against mpv's parser).
  */
 public object MpvLoad {
     /**
@@ -97,12 +97,19 @@ public object MpvLoad {
     /**
      * How [request]'s file is read over the network, every value on every load so no file's carries into the next:
      * - A media server's stream ([LoadRequest.server]): FFmpeg reconnects a dropped stream (`stream-lavf-o`), on a 503
-     *   too, which a server answers while it restarts (without it the cut body plays as the file's end); its waits
-     *   between attempts double up to about eight and a half minutes in all, which outlasts a restart. Any other HTTP
-     *   error still fails at once, so the server's error shows.
-     * - A transcode's segments are read by lavf's hls demuxer, past mpv's stream layer and its reconnects: each stalled
-     *   read gives up after 20 seconds (`network-timeout`) and the demuxer re-requests the segment (`demuxer-lavf-o`,
-     *   in [fileProperties]). Any other file has mpv's 60.
+     *   too, which a server answers while it restarts (without it the cut body plays as the file's end). It asks again
+     *   after 0, 1, 3 and then every 5 seconds (`reconnect_delay_cap`), so a server that is back is heard soon, and
+     *   gives up 500 seconds after the connection was lost (`reconnect_delay_total_max`), which outlasts a restart. On
+     *   opening the file, any other HTTP error fails at once, so the server's error shows. After a drop, 408, 429 and
+     *   the other 5xx are asked again too, and a 404 for a minute, which a reverse proxy (Traefik) answers until the
+     *   restarted server is registered again; any other 4xx ends the file at once. The cap and the rules after a drop
+     *   are those of mpv-build's FFmpeg patch 0084.
+     * - A media server's stream gives a stalled read or an unanswered request up after 20 seconds (`network-timeout`)
+     *   and asks again, a dead connection's cost while the cache drains. The reconnects above make it a retry, never a
+     *   failed load: a server waiting for its disk to spin up answers a later request, the disk having gone on
+     *   meanwhile. A transcode's segments are read by lavf's hls demuxer, past mpv's stream layer and its reconnects,
+     *   and the demuxer asks for the segment again by its own (`demuxer-lavf-o`, in [fileProperties]). Any other file
+     *   has mpv's 60, and no such reconnects.
      * - The stream ring (`stream-buffer-size`): for direct play of a server's stream as [streamBufferBytes] sizes it
      *   from the container and bitrate the server gives; for any other file over HTTP whose path ends `.mp4`, `.m4v`
      *   or `.mov` as for a QuickTime file of unknown bitrate; else mpv's own 128 KiB.
@@ -116,7 +123,7 @@ public object MpvLoad {
         }
         return linkedMapOf(
             "stream-lavf-o" to if (server != null) STREAM_RECONNECT else "",
-            "network-timeout" to if (server?.transcode == true) "20" else "60",
+            "network-timeout" to if (server != null) "20" else "60",
             "stream-buffer-size" to (ring ?: DEFAULT_STREAM_BUFFER_BYTES).toString(),
         )
     }
@@ -159,8 +166,10 @@ public object MpvLoad {
     private val QUICKTIME_CONTAINERS = setOf("mp4", "mov", "m4v", "3gp", "3g2")
     private val MATROSKA_CONTAINERS = setOf("mkv", "matroska", "webm")
     private const val STREAM_RECONNECT =
-        "reconnect=1,reconnect_on_network_error=1,reconnect_on_http_error=503,reconnect_streamed=1,reconnect_delay_max=600"
-    private const val TRANSCODE_RECONNECT = "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1"
+        "reconnect=1,reconnect_on_network_error=1,reconnect_on_http_error=503,reconnect_streamed=1," +
+            "reconnect_delay_max=600,reconnect_delay_cap=5,reconnect_delay_total_max=500"
+    private const val TRANSCODE_RECONNECT =
+        "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_cap=5,reconnect_delay_total_max=247"
     private val QUICKTIME_EXTENSIONS = listOf(".mp4", ".m4v", ".mov")
 
     private fun quickTimeOverHttp(url: String): Boolean {

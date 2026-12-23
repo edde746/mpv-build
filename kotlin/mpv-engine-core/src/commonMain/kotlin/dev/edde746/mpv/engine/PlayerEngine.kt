@@ -74,7 +74,7 @@ public interface PlayerEngine {
      * Vulkan outputs) these are [VideoLayout.properties]. Where the platform scales it itself (Android's video plane,
      * the iOS and tvOS display layer) the view's geometry follows [layout] the same way, and mpv keeps the properties
      * that place its subtitles and OSD to match; a display layer zooms by its own transform and leaves `video-zoom` at
-     * 0 (vo_avfoundation would re-render every frame through Core Image, losing HDR). Subtitles stay on the surface:
+     * 0 (vo_avfoundation doesn't apply it, because a frame rendered again loses HDR). Subtitles stay on the surface:
      * an engine that places plain-text subtitles by the picture (`sub-use-margins=no`) places them by the surface while
      * the picture [VideoLayout.overflows] it, and lifts them for the controls in that frame ([setSubtitleLift]).
      */
@@ -243,7 +243,12 @@ public fun interface PlayerEngineListener {
  *   in a live window reopens the stream with it.
  * @param live the file is known to play live before it opens: the title is a live one, or an earlier open of the file
  *   played live. It goes on after a stall only with a few seconds buffered, and starts so too unless [liveStartIndex]
- *   joins its playlist with the hold-back in hand ([MpvLoad.fileProperties]).
+ *   joins its playlist with the hold-back in hand ([MpvLoad.fileProperties]). A stream without a length that isn't HLS
+ *   (MPEG-TS over HTTP) ends at any dropped connection: once it played, the engine loads it again 1 to 5 s after it
+ *   ended or failed, under the same load id, its position counting from the start of what comes then, and reports
+ *   buffering meanwhile. Only after 6 tries in a row that didn't play is that its end ([EngineState.eof]) or its
+ *   [EngineState.error]. A pause, the speed, the volume and the tracks picked stay as in mpv's playlist, external
+ *   subtitles don't.
  * @param server a media server's stream (a server's file, direct or transcoded, not a live one and not a download):
  *   how the engine reads it over the network ([MpvLoad.fileProperties]) and what the server says of its picture before
  *   it opens; null for any other file.
@@ -540,9 +545,10 @@ public data class EngineState(
     /**
      * The file waits for its picture rather than playing or holding: from [PlayerEngine.load] until its first frame
      * shows, while mpv waits for data (`paused-for-cache`), while a seek is under way (mpv's `seeking`, until its
-     * `playback-restart`; not the engine's own seek to where it plays, which a speed change may make) and while the
-     * platform holds playback (a display mode switch; Apple's start gate). Never with an [error] or at the end ([eof]),
-     * nor once a file failed to open. A pause by the caller doesn't end it (the player shows the pause first).
+     * `playback-restart`; not the engine's own seek to where it plays, which a speed change may make), while a live
+     * stream that ended is loaded again ([LoadRequest.live]) and while the platform holds playback (a display mode
+     * switch; Apple's start gate). Never with an [error] or at the end ([eof]), nor once a file failed to open. A pause
+     * by the caller doesn't end it (the player shows the pause first).
      * [dev.edde746.mpv.engine.MpvState.buffering] is the rule.
      */
     val buffering: Boolean = false,
@@ -606,7 +612,8 @@ public data class EngineState(
     val seekable: Boolean = false,
     /**
      * mpv's `playback-restart` events in the current file: the first once its first frame shows after the load (paused
-     * or not), then one after each seek. 0 until the first frame; back to 0 when another file starts loading.
+     * or not), then one after each seek. 0 until the first frame; back to 0 when another file starts loading, a live
+     * stream loaded again among them.
      */
     val playbackRestarts: Int = 0,
     /** The audio goes to the receiver undecoded (passthrough in effect): the speed can't be nudged without a glitch. */
@@ -615,8 +622,8 @@ public data class EngineState(
     val stats: PlaybackStats? = null,
     /**
      * The HTTP error status the engine's HTTP client last logged for the current file's stream ("HTTP error 403
-     * Forbidden": its open, a seek's or a reconnect's request); null while none. An external subtitle's isn't the
-     * stream's. FFmpeg ends a read that failed this way as the file's end, so an [eof] with it is the stream failing.
+     * Forbidden": its open, a seek's or a reconnect's request); null while none, and again once the stream was
+     * reconnected. An external subtitle's isn't the stream's. FFmpeg ends a read that failed this way as the file's end, so an [eof] with it is the stream failing.
      */
     val httpErrorStatus: Int? = null,
     /**

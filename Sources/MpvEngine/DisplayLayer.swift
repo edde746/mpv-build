@@ -24,8 +24,8 @@ public enum MpvDisplayLayer {
     /// `stretchX` and `stretchY` (a picture fitted to the layer and then scaled to fill it), and zoomed by `zoom` as a
     /// scale of the layer about its centre, `clip` clipping it to the view around only while zoomed. The layer's bounds
     /// stay, so the VO, which tracks them, sees no change; the transform sits on the display layer itself, as the video
-    /// plane ignores a container's sublayer transform. vo_avfoundation's own zoom would re-render every frame through
-    /// Core Image and lose HDR and Dolby Vision. Picture in picture shows the layer's frames, not its transform.
+    /// plane ignores a container's sublayer transform. vo_avfoundation doesn't apply `video-zoom`, because a frame
+    /// rendered again loses HDR and Dolby Vision. Picture in picture shows the layer's frames, not its transform.
     public static func show(
         _ layer: AVSampleBufferDisplayLayer,
         gravity: AVLayerVideoGravity,

@@ -86,6 +86,8 @@ class MpvAmbientLightingTest {
     fun theDisplayAspectIsThePicturesShownSize() {
         assertEquals(2.4, MpvState.displayAspect("""{"pixelformat":"yuv420p","w":1920,"h":800,"dw":1920,"dh":800}"""))
         assertEquals(16.0 / 9, MpvState.displayAspect("""{"w":1440,"h":1080,"dw":1920,"dh":1080}"""), "anamorphic: the display size")
+        assertEquals(9.0 / 16, MpvState.displayAspect("""{"w":1920,"h":1080,"dw":1920,"dh":1080,"rotate":90}"""), "a phone's upright clip")
+        assertEquals(16.0 / 9, MpvState.displayAspect("""{"w":1920,"h":1080,"dw":1920,"dh":1080,"rotate":180}"""), "upside down")
         assertTrue(MpvState.displayAspect(null) == null && MpvState.displayAspect("""{"w":1,"h":1}""") == null)
     }
 

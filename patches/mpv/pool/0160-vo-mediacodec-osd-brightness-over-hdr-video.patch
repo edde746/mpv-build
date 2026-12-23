@@ -1,0 +1,328 @@
+Subject: [PATCH] vo_mediacodec: option for the brightness of the OSD plane over HDR video
+
+The plane is SDR content: how bright its white is over HDR video is the TV's
+choice, and some show it near their peak, far above the picture (plezy#2899).
+--vo-mediacodec-osd-hdr-brightness scales the colours of everything on the
+plane while the video is PQ, HLG or Dolby Vision; opacity and SDR video stay
+as they are. The default, 100, changes nothing. The plane is drawn again when
+the option or the kind of video changes.
+
+The scale is one uniform of the fragment shader. Canvases composed ahead keep
+the full values, so a change needs no new composition, and every sprite is
+scaled exactly once, where it is drawn to the window.
+
+Dolby Vision profile 5 names its transfer in its own metadata only, and a
+hardware Dolby Vision decoder keeps that to itself: an Amlogic one calls its
+output BT.2020 with an SDR transfer. mp_image_params.dovi_hdr says what the
+video is. The VO uses it, and sd_lavc converts a PGS palette over such a video
+from PQ, as over any other HDR video (0258): it was shown unconverted, white as
+grey. The colour properties hosts read are unchanged.
+
+diff --git a/DOCS/man/vo.rst b/DOCS/man/vo.rst
+index 0d61c2d..96ea56d 100644
+--- a/DOCS/man/vo.rst
++++ b/DOCS/man/vo.rst
+@@ -773,6 +773,13 @@ Available video output drivers are:
+     Dolby Vision output, so the embedder chooses per device. Takes effect at
+     runtime.
+ 
++    ``--vo-mediacodec-osd-hdr-brightness=<0..100>`` (default 100) scales the
++    colours of the subtitles and the OSD to that percentage while the video is
++    PQ, HLG or Dolby Vision. The plane is SDR content, and some TVs show that
++    far too bright over HDR video. The percentage is of the sRGB values: 50
++    leaves about a fifth of the light. Opacity and SDR video are not affected.
++    Takes effect at runtime, also while paused.
++
+ ``mediacodec_embed`` (Android)
+     Renders ``IMGFMT_MEDIACODEC`` frames directly to an ``android.view.Surface``.
+     Requires ``--hwdec=mediacodec`` for hardware decoding, along with
+diff --git a/filters/f_decoder_wrapper.c b/filters/f_decoder_wrapper.c
+index 585e4bf..b90ef14 100644
+--- a/filters/f_decoder_wrapper.c
++++ b/filters/f_decoder_wrapper.c
+@@ -734,6 +734,8 @@ static void fix_image_params(struct priv *p,
+ 
+     pl_color_space_merge(&m.color, &c->color);
+     pl_color_repr_merge(&m.repr, &c->repr);
++    m.dovi_hdr = c->dovi && (c->color.transfer == PL_COLOR_TRC_UNKNOWN ||
++                             pl_color_transfer_is_hdr(c->color.transfer));
+ 
+     if (m.chroma_location == PL_CHROMA_UNKNOWN)
+         m.chroma_location = c->chroma_location;
+diff --git a/sub/sd_lavc.c b/sub/sd_lavc.c
+index f27ddae..c5b5b95 100644
+--- a/sub/sd_lavc.c
++++ b/sub/sd_lavc.c
+@@ -423,7 +423,8 @@ static void rerender_queued_subs(struct sd *sd)
+ static enum AVColorSpace get_pgs_matrix(const struct mp_image_params *video)
+ {
+     bool bt2020 = video->repr.sys == PL_COLOR_SYSTEM_BT_2020_NC ||
+-                  pl_color_transfer_is_hdr(video->color.transfer);
++                  pl_color_transfer_is_hdr(video->color.transfer) ||
++                  video->dovi_hdr;
+     return bt2020 ? AVCOL_SPC_BT2020_NCL : AVCOL_SPC_UNSPECIFIED;
+ }
+ 
+@@ -551,6 +552,8 @@ static enum pl_color_transfer get_conversion(struct sd_lavc_priv *priv,
+                                              struct mp_osd_res d)
+ {
+     enum pl_color_transfer transfer = priv->video_params.color.transfer;
++    if (priv->video_params.dovi_hdr && !pl_color_transfer_is_hdr(transfer))
++        transfer = PL_COLOR_TRC_PQ;
+     bool convert = d.srgb_plane && pl_color_transfer_is_hdr(transfer) &&
+                    priv->avctx->codec_id == AV_CODEC_ID_HDMV_PGS_SUBTITLE;
+     return convert ? transfer : PL_COLOR_TRC_UNKNOWN;
+diff --git a/video/mp_image.c b/video/mp_image.c
+index a90c127..38fbd9b 100644
+--- a/video/mp_image.c
++++ b/video/mp_image.c
+@@ -893,6 +893,7 @@ bool mp_image_params_equal(const struct mp_image_params *p1,
+            p1->vflip == p2->vflip &&
+            p1->rotate == p2->rotate &&
+            p1->stereo3d == p2->stereo3d &&
++           p1->dovi_hdr == p2->dovi_hdr &&
+            mp_rect_equals(&p1->crop, &p2->crop);
+ }
+ 
+diff --git a/video/mp_image.h b/video/mp_image.h
+index f5c1562..828b4a7 100644
+--- a/video/mp_image.h
++++ b/video/mp_image.h
+@@ -66,6 +66,10 @@ struct mp_image_params {
+     // Flags for f_enhancement_pair.c to not inherit flags from EL.
+     bool no_dovi;
+     bool no_enhancement_layer;
++    // Dolby Vision, unless the container declares an SDR base layer. A hardware
++    // decoder that applies the metadata itself can call profile 5, whose
++    // transfer only the metadata names, SDR.
++    bool dovi_hdr;
+ };
+ 
+ /* Memory management:
+diff --git a/video/out/vo_mediacodec.c b/video/out/vo_mediacodec.c
+index 8566784..ffe4e58 100644
+--- a/video/out/vo_mediacodec.c
++++ b/video/out/vo_mediacodec.c
+@@ -734,6 +734,7 @@ struct mediacodec_opts {
+     char *video_rect;
+     int osd_vsync_delay;
+     bool letterbox_fill;
++    int osd_hdr_brightness;
+     int64_t osd_surface;
+ };
+ 
+@@ -746,12 +747,15 @@ static const struct m_sub_options mediacodec_conf = {
+         {"vo-mediacodec-osd-vsync-delay", OPT_INT(osd_vsync_delay),
+             M_RANGE(0, 3)},
+         {"vo-mediacodec-letterbox-fill", OPT_BOOL(letterbox_fill)},
++        {"vo-mediacodec-osd-hdr-brightness", OPT_INT(osd_hdr_brightness),
++            M_RANGE(0, 100)},
+         {0},
+     },
+     .size = sizeof(struct mediacodec_opts),
+     .defaults = &(const struct mediacodec_opts){
+         .video_rect = "",
+         .letterbox_fill = true,
++        .osd_hdr_brightness = 100,
+     },
+ };
+ #undef OPT_BASE_STRUCT
+@@ -801,16 +805,18 @@ struct priv {
+     mp_thread osd_present_thread;
+     bool osd_threads_created;
+     struct osd_ahead osd;
+-    // Under osd.lock: the embedder's geometry, the presentation delay and
+-    // whether the presenter fills the letterbox.
++    // Under osd.lock: the embedder's geometry, the presentation delay, whether
++    // the presenter fills the letterbox and what it scales the colours by.
+     struct mediacodec_geometry osd_geometry;
+     int osd_vsync_delay;
+     bool letterbox_fill;
++    float osd_gain;
+     struct osd_plane_stats plane; // under osd.lock
+     // Render thread only: the geometry latched for the renders in flight.
+     struct mediacodec_geometry osd_render_geometry;
+ 
+     // VO thread only
++    bool video_hdr; // PQ, HLG or Dolby Vision, as of the last reconfig
+     struct osd_cadence cadence;
+     uint64_t frame_seq;
+     // Whether the prepared and the current frame filed an OSD request, and
+@@ -1341,7 +1347,7 @@ struct osd_gl {
+     // on it, so it must be a real talloc context, never an embedded field.
+     struct GL *gl;
+     GLuint program;
+-    GLint a_pos, a_uv, a_color, u_mode;
++    GLint a_pos, a_uv, a_color, u_mode, u_gain;
+     struct osd_tex texs[OSD_TEX_CACHE];
+     int max_tex;                    // GL_MAX_TEXTURE_SIZE
+     uint64_t tex_stamp;
+@@ -1390,7 +1396,8 @@ static const char *const osd_vertex_shader =
+ // Output is premultiplied, as the compositor expects the layer. mode 0:
+ // libass alpha atlas tinted by the blend color; mode 1: premultiplied BGRA
+ // image subtitles, uploaded as RGBA bytes hence the swizzle; mode 2: a
+-// composed premultiplied canvas.
++// composed premultiplied canvas. u_gain scales the colours, never the alpha;
++// a canvas is composed at 1, so it stays good when the gain changes.
+ // The texture coordinates are highp where the GPU has it: a 16-bit float
+ // steps by more than a texel past half of a texture over 2048 pixels.
+ static const char *const osd_fragment_shader =
+@@ -1402,6 +1409,7 @@ static const char *const osd_fragment_shader =
+     "precision mediump float;\n"
+     "uniform sampler2D u_tex;\n"
+     "uniform int u_mode;\n"
++    "uniform float u_gain;\n"
+     "varying UV_PRECISION vec2 v_uv;\n"
+     "varying vec4 v_color;\n"
+     "void main() {\n"
+@@ -1414,6 +1422,7 @@ static const char *const osd_fragment_shader =
+     "  } else {\n"
+     "    gl_FragColor = t;\n"
+     "  }\n"
++    "  gl_FragColor.rgb *= u_gain;\n"
+     "}\n";
+ 
+ static GLuint osd_gl_compile(struct vo *vo, struct GL *gl, GLenum type,
+@@ -1549,6 +1558,7 @@ static bool osd_gl_init(struct vo *vo, struct osd_gl *g)
+     g->a_uv = gl->GetAttribLocation(g->program, "a_uv");
+     g->a_color = gl->GetAttribLocation(g->program, "a_color");
+     g->u_mode = gl->GetUniformLocation(g->program, "u_mode");
++    g->u_gain = gl->GetUniformLocation(g->program, "u_gain");
+     gl->Uniform1i(gl->GetUniformLocation(g->program, "u_tex"), 0);
+     gl->GetIntegerv(GL_MAX_TEXTURE_SIZE, &g->max_tex);
+     if (g->max_tex <= 0)
+@@ -2184,6 +2194,7 @@ static bool osd_comp_batch(struct osd_gl *g, struct osd_comp *c, bool wait)
+         }
+     }
+     gl->Viewport(0, 0, c->w, c->h);
++    gl->Uniform1f(g->u_gain, 1);
+     if (first)
+         gl->Clear(GL_COLOR_BUFFER_BIT);
+ 
+@@ -2357,7 +2368,7 @@ static void osd_gl_fill_letterbox(struct osd_gl *g, const struct osd_slot *slot,
+ }
+ 
+ static void osd_gl_draw(struct vo *vo, struct osd_gl *g, const struct osd_slot *slot,
+-                        bool fill_letterbox)
++                        bool fill_letterbox, float gain)
+ {
+     struct priv *p = vo->priv;
+     struct GL *gl = g->gl;
+@@ -2385,6 +2396,7 @@ static void osd_gl_draw(struct vo *vo, struct osd_gl *g, const struct osd_slot *
+     osd_comp_pin_live(p, g);
+     mp_mutex_unlock(&p->osd.lock);
+ 
++    gl->Uniform1f(g->u_gain, gain);
+     struct osd_comp_key key = osd_comp_key_of(slot);
+     struct osd_comp *c = osd_comp_find(g, &key);
+     if (c && c->complete && c->w == sw && c->h == sh) {
+@@ -2485,7 +2497,7 @@ static bool osd_gl_needs_repaint(struct osd_gl *g, const struct osd_slot *slot,
+ }
+ 
+ static void osd_present(struct vo *vo, struct osd_gl *g, struct osd_result r,
+-                        struct osd_release release, bool fill_letterbox)
++                        struct osd_release release, bool fill_letterbox, float gain)
+ {
+     struct priv *p = vo->priv;
+     struct osd_ahead *s = &p->osd;
+@@ -2493,7 +2505,7 @@ static void osd_present(struct vo *vo, struct osd_gl *g, struct osd_result r,
+     int64_t t_taken = mp_time_ns();
+     osd_gl_resolve_probes(vo, g);
+     int64_t t_draw0 = mp_time_ns();
+-    osd_gl_draw(vo, g, &p->osd.slots[r.slot], fill_letterbox);
++    osd_gl_draw(vo, g, &p->osd.slots[r.slot], fill_letterbox, gain);
+     int64_t t_draw1 = mp_time_ns();
+ 
+     bool pinned = release.timestamp && g->presentation_time;
+@@ -2647,12 +2659,13 @@ static MP_THREAD_VOID osd_present_thread(void *arg)
+                 release.vsync += shift;
+         }
+         bool fill_letterbox = p->letterbox_fill;
++        float gain = p->osd_gain;
+         if (!current)
+             s->stats.stale++;
+         mp_mutex_unlock(&p->osd.lock);
+ 
+         if (current)
+-            osd_present(vo, &g, r, release, fill_letterbox);
++            osd_present(vo, &g, r, release, fill_letterbox, gain);
+ 
+         mp_mutex_lock(&p->osd.lock);
+         // The slot stays held: it is what is on screen, the reference the
+@@ -2799,6 +2812,13 @@ static void osd_set_vsync_delay(struct priv *p, int delay)
+     p->osd.repeat_unchanged = delay > 0;
+ }
+ 
++// What the OSD's colours are scaled by. The plane is SDR content; how bright
++// that is over HDR video is up to the TV, and some show it near their peak.
++static float osd_gain(const struct priv *p, const struct mediacodec_opts *opts)
++{
++    return p->video_hdr ? opts->osd_hdr_brightness / 100.0f : 1;
++}
++
+ static void osd_init(struct vo *vo)
+ {
+     struct priv *p = vo->priv;
+@@ -2817,8 +2837,8 @@ static void osd_init(struct vo *vo)
+     }
+ 
+     // A rebind starts fresh workers, not a new video decoder. Preserve only
+-    // the presentation policy (geometry, vsync delay, letterbox fill, pause);
+-    // no old request, slot or termination flag lives on.
++    // the presentation policy (geometry, vsync delay, letterbox fill, gain,
++    // pause); no old request, slot or termination flag lives on.
+     p->osd.log = vo->log;
+     p->osd.osd = vo->osd;
+     p->osd.formats = osd_gl_formats;
+@@ -2888,6 +2908,7 @@ static int preinit(struct vo *vo)
+         MP_WARN(vo, "Invalid --vo-mediacodec-video-rect; ignoring geometry.\n");
+     osd_set_vsync_delay(p, opts->osd_vsync_delay);
+     p->letterbox_fill = opts->letterbox_fill;
++    p->osd_gain = osd_gain(p, opts);
+     m_config_cache_set_wakeup_cb(p->opts_cache, opts_wakeup, vo);
+     vo->hwdec_devs = hwdec_devices_create();
+     p->hwctx = (struct mp_hwdec_ctx){
+@@ -3105,6 +3126,7 @@ static void update_opts(struct vo *vo)
+             p->osd_geometry = geometry;
+         osd_set_vsync_delay(p, opts->osd_vsync_delay);
+         p->letterbox_fill = opts->letterbox_fill;
++        p->osd_gain = osd_gain(p, opts);
+         osd_init(vo);
+         vo->want_redraw = true;
+     }
+@@ -3120,8 +3142,14 @@ static void update_opts(struct vo *vo)
+         p->letterbox_fill = opts->letterbox_fill;
+         changed = true;
+     }
++    float gain = osd_gain(p, opts);
++    if (p->osd_gain != gain) {
++        p->osd_gain = gain;
++        changed = true;
++    }
+     // Publish the new policy and invalidate in-flight work atomically: an
+-    // unchanged subtitle render would otherwise never repaint the margins.
++    // unchanged subtitle render would otherwise never repaint the margins,
++    // nor itself in other colours.
+     if (changed)
+         osd_ahead_invalidate(&p->osd, p->osd_pts);
+     mp_mutex_unlock(&p->osd.lock);
+@@ -3594,6 +3622,19 @@ static int control(struct vo *vo, uint32_t request, void *data)
+ 
+ static int reconfig(struct vo *vo, struct mp_image_params *params)
+ {
++    struct priv *p = vo->priv;
++    p->video_hdr = params->color.transfer == PL_COLOR_TRC_PQ ||
++                   params->color.transfer == PL_COLOR_TRC_HLG ||
++                   params->dovi_hdr;
++    float gain = osd_gain(p, p->opts_cache->opts);
++    if (p->osd_threads_created) {
++        mp_mutex_lock(&p->osd.lock);
++        p->osd_gain = gain;
++        mp_mutex_unlock(&p->osd.lock);
++    } else {
++        p->osd_gain = gain; // for the workers a later surface starts
++    }
++    // Starts a new epoch, so the next frame repaints the plane.
+     reset_video(vo);
+     return 0;
+ }

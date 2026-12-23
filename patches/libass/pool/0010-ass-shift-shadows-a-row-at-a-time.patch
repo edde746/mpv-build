@@ -18,10 +18,10 @@ vectorizes. Byte-identical with the old loops over 400000 random bitmaps
 of every size and shift.
 
 diff --git a/libass/ass_bitmap.c b/libass/ass_bitmap.c
-index fbad654..42d89cc 100644
+index a3d9320..4197116 100644
 --- a/libass/ass_bitmap.c
 +++ b/libass/ass_bitmap.c
-@@ -263,6 +263,16 @@ void ass_fix_outline(Bitmap *bm_g, Bitmap *bm_o)
+@@ -225,6 +225,16 @@ void ass_fix_outline(Bitmap *bm_g, Bitmap *bm_o)
  /**
   * \brief Shift a bitmap by the fraction of a pixel in x and y direction
   * expressed in 26.6 fixed point
@@ -38,7 +38,7 @@ index fbad654..42d89cc 100644
   */
  void ass_shift_bitmap(Bitmap *bm, int shift_x, int shift_y)
  {
-@@ -276,22 +286,30 @@ void ass_shift_bitmap(Bitmap *bm, int shift_x, int shift_y)
+@@ -238,22 +248,30 @@ void ass_shift_bitmap(Bitmap *bm, int shift_x, int shift_y)
      uint8_t *buf = bm->buffer;
  
      // Shift in x direction
