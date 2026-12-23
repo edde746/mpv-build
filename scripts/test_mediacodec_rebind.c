@@ -33,8 +33,11 @@ struct mediacodec_opts {
     char *video_rect;
     int osd_vsync_delay;
     bool letterbox_fill;
+    int osd_hdr_brightness;
     int64_t osd_surface;
 };
+enum { PL_COLOR_TRC_BT_1886, PL_COLOR_TRC_PQ, PL_COLOR_TRC_HLG };
+struct mp_image_params { struct { int transfer; } color; bool dovi_hdr; };
 struct m_config_cache { struct mediacodec_opts *opts; bool dirty; };
 struct mp_osd_res { int w, h; };
 struct osd_slot { void *sbs; };
@@ -67,7 +70,8 @@ struct priv {
     struct osd_ahead osd;
     struct mediacodec_geometry osd_geometry;
     int osd_vsync_delay;
-    bool letterbox_fill;
+    bool letterbox_fill, video_hdr;
+    float osd_gain;
     struct osd_plane_stats plane;
     double osd_pts;
     uint64_t prepared_frame_id, prepared_seq, prepared_epoch;
@@ -101,6 +105,8 @@ static bool mediacodec_geometry_parse(const char *s, struct mediacodec_geometry 
 static bool mediacodec_geometry_equal(struct mediacodec_geometry a, struct mediacodec_geometry b)
 { return a.width == b.width; }
 static void osd_ahead_invalidate(struct osd_ahead *s, double pts) { (void)pts; s->epoch++; }
+static void reset_video(struct vo *vo)
+{ if (vo->priv->osd_threads_created) osd_ahead_invalidate(&vo->priv->osd, 0); }
 static const bool osd_gl_formats[1];
 static void osd_render_thread_init(void *ctx) { (void)ctx; }
 static void osd_latch_canvas(void *ctx) { (void)ctx; }
@@ -173,11 +179,11 @@ int main(void)
 {
     ANativeWindow a = {0}, b = {0};
     struct mediacodec_opts opts = {.video_rect = "1920", .osd_vsync_delay = 2,
-                                   .letterbox_fill = true};
+                                   .letterbox_fill = true, .osd_hdr_brightness = 100};
     struct m_config_cache cache = {.opts = &opts};
     struct priv p = {.opts_cache = &cache, .osd_surface = (intptr_t)&a,
                      .osd = {.paused = true}, .osd_geometry = {.width = 1920},
-                     .osd_vsync_delay = 2, .letterbox_fill = true};
+                     .osd_vsync_delay = 2, .letterbox_fill = true, .osd_gain = 1};
     struct vo vo = {.priv = &p};
     osd_init(&vo);
     pthread_mutex_lock(&gate);
@@ -235,6 +241,28 @@ int main(void)
     update_opts(&vo);
     assert(!p.letterbox_fill && p.osd.epoch > before_fill && vo.want_redraw);
 
+    // The HDR brightness is nothing to SDR video, applies from the frames a
+    // HDR reconfig starts, repaints when it changes over them, and ends
+    // with them.
+    uint64_t before = p.osd.epoch;
+    vo.want_redraw = false;
+    opts.osd_hdr_brightness = 50;
+    cache.dirty = true;
+    update_opts(&vo);
+    assert(p.osd_gain == 1 && p.osd.epoch == before && !vo.want_redraw);
+    reconfig(&vo, &(struct mp_image_params){.color.transfer = PL_COLOR_TRC_PQ});
+    assert(p.osd_gain == 0.5f && p.osd.epoch > before);
+    before = p.osd.epoch;
+    opts.osd_hdr_brightness = 25;
+    cache.dirty = true;
+    update_opts(&vo);
+    assert(p.osd_gain == 0.25f && p.osd.epoch > before && vo.want_redraw);
+    reconfig(&vo, &(struct mp_image_params){.color.transfer = PL_COLOR_TRC_BT_1886});
+    assert(p.osd_gain == 1);
+    // A hardware decoder calls Dolby Vision profile 5 SDR.
+    reconfig(&vo, &(struct mp_image_params){.color.transfer = PL_COLOR_TRC_BT_1886, .dovi_hdr = true});
+    assert(p.osd_gain == 0.25f);
+
     osd_uninit(&vo);
     assert(b.refs == 0);
 
@@ -248,7 +276,15 @@ int main(void)
     set_paused(&vo, true);
     assert(p.osd.paused);
     osd_uninit(&vo);
+
+    // So does the transfer of a video that starts meanwhile.
+    b = (ANativeWindow){.release = true};
+    reconfig(&vo, &(struct mp_image_params){.color.transfer = PL_COLOR_TRC_HLG});
+    osd_init(&vo);
+    assert(p.osd_threads_created && p.osd_gain == 0.25f);
+    osd_uninit(&vo);
     puts("PASS: OSD rebind waits for producer retirement, releases once, and restarts without stale state; "
-         "a letterbox fill change repaints; a pause change without a surface reaches the next one");
+         "a letterbox fill change repaints; the HDR brightness follows the video's transfer; "
+         "a pause or transfer change without a surface reaches the next one");
     return 0;
 }

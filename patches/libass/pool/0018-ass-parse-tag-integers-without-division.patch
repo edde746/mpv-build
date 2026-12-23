@@ -4,9 +4,10 @@ Avoid __aeabi_uldivmod on each decimal and hexadecimal argument. Keep
 consuming digits past saturation and preserve the locale fallback.
 
 diff --git a/libass/ass_utils.h b/libass/ass_utils.h
+index 1fd2a9c..a4d0a43 100644
 --- a/libass/ass_utils.h
 +++ b/libass/ass_utils.h
-@@ -280,11 +280,8 @@
+@@ -329,11 +329,8 @@ static inline int mystrtoi32(char **p, int base, int32_t *res)
  {
      char *start = *p;
  
@@ -20,7 +21,7 @@ diff --git a/libass/ass_utils.h b/libass/ass_utils.h
      //
      // IMPORTANT: on macOS/BSD strtoll() skips *locale-dependent* leading
      // whitespace (LC_CTYPE isspace), so under a UTF-8 locale it skips high
-@@ -295,9 +292,10 @@
+@@ -344,9 +341,10 @@ static inline int mystrtoi32(char **p, int base, int32_t *res)
      // leading-whitespace region we delegate the whole call to strtoll. Normal
      // numeric arguments never start with a high byte, so the fast path is used
      // in practice.
@@ -34,19 +35,19 @@ diff --git a/libass/ass_utils.h b/libass/ass_utils.h
              long long v = strtoll(start, p, base);
              *res = FFMINMAX(v, INT32_MIN, INT32_MAX);
              return *p != start;
-@@ -306,11 +304,6 @@
-               c == '\v' || c == '\f' || c == '\r'))
+@@ -356,11 +354,6 @@ static inline int mystrtoi32(char **p, int base, int32_t *res)
              break;
      }
--
+ 
 -    char *s = start;
 -    while (*s == ' '  || *s == '\t' || *s == '\n' ||
 -           *s == '\v' || *s == '\f' || *s == '\r')
 -        ++s;
- 
+-
      bool neg = false;
      if (*s == '+') {
-@@ -327,13 +320,12 @@
+         ++s;
+@@ -376,13 +369,12 @@ static inline int mystrtoi32(char **p, int base, int32_t *res)
              s += 2;
      }
  
@@ -66,7 +67,7 @@ diff --git a/libass/ass_utils.h b/libass/ass_utils.h
      for (;; ++s) {
          unsigned char c = (unsigned char) *s;
          int dig;
-@@ -347,26 +339,14 @@
+@@ -396,26 +388,14 @@ static inline int mystrtoi32(char **p, int base, int32_t *res)
              break;
          if (dig >= base)
              break;

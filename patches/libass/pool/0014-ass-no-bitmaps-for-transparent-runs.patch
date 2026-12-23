@@ -16,18 +16,18 @@ thread of a Fire TV Stick 4K Max renders that episode in 13.1 s instead
 of 14.5 s.
 
 diff --git a/libass/ass_render.c b/libass/ass_render.c
-index 8522136..4a66204 100644
+index 566e8d2..e983a86 100644
 --- a/libass/ass_render.c
 +++ b/libass/ass_render.c
-@@ -2772,6 +2772,7 @@ static void render_and_combine_glyphs(RenderContext *state,
-     state->alloc_error = false;
+@@ -2728,6 +2728,7 @@ static void render_and_combine_glyphs(RenderContext *state,
      unsigned nb_bitmaps = 0;
+     size_t used_refs = 0;
      bool new_run = true;
 +    bool invisible = false;
      CombinedBitmapInfo *combined_info = text_info->combined_bitmaps;
      CombinedBitmapInfo *current_info = NULL;
      ASS_DVector offset;
-@@ -2868,12 +2869,23 @@ static void render_and_combine_glyphs(RenderContext *state,
+@@ -2813,12 +2814,23 @@ static void render_and_combine_glyphs(RenderContext *state,
  
                  nb_bitmaps++;
                  new_run = false;

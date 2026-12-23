@@ -44,10 +44,10 @@ index 2a33e36..4a8eefe 100644
   * \param threads number of threads
   *
 diff --git a/libass/ass_render.c b/libass/ass_render.c
-index 63d8233..76290aa 100644
+index 303d2b9..62ccfea 100644
 --- a/libass/ass_render.c
 +++ b/libass/ass_render.c
-@@ -249,6 +249,7 @@ ASS_Renderer *ass_renderer_init(ASS_Library *library)
+@@ -252,6 +252,7 @@ ASS_Renderer *ass_renderer_init(ASS_Library *library)
      atomic_init(&priv->processing_eimgs, 0);
      atomic_init(&priv->sent_eimgs, 0);
      atomic_init(&priv->next_eimg, 0);
@@ -55,7 +55,7 @@ index 63d8233..76290aa 100644
  
  thread_fail:
      if (!priv->pool_cond_inited) {
-@@ -4140,7 +4141,10 @@ static void *run_thread(void *ptr)
+@@ -3996,7 +3997,10 @@ static void *run_thread(void *ptr)
              // event). Done before rendering so the sibling wakes during this
              // render. Frames the main thread can handle alone never reach here
              // (no slot grabbed -> no cascade), so they don't wake the pool.
@@ -67,7 +67,7 @@ index 63d8233..76290aa 100644
                  cascaded = true;
                  pthread_mutex_lock(&priv->mutex);
                  pthread_cond_signal(&priv->pool_cond);
-@@ -4278,6 +4282,16 @@ ass_start_frame(ASS_Renderer *render_priv, ASS_Track *track,
+@@ -4139,6 +4143,16 @@ ass_start_frame(ASS_Renderer *render_priv, ASS_Track *track,
      return true;
  }
  
@@ -84,7 +84,7 @@ index 63d8233..76290aa 100644
  static int cmp_event_layer(const void *p1, const void *p2)
  {
      ASS_Event *e1 = ((EventImages *) p1)->event;
-@@ -4673,7 +4687,15 @@ ASS_Image *ass_render_frame(ASS_Renderer *priv, ASS_Track *track,
+@@ -4508,7 +4522,15 @@ ASS_Image *ass_render_frame(ASS_Renderer *priv, ASS_Track *track,
      }
  
  #if ENABLE_THREADS
@@ -101,7 +101,7 @@ index 63d8233..76290aa 100644
  
      // Do not allocate and initialize the worker pool until a frame can actually
      // use it. Once a pool exists, still run start_threads on light frames so a
-@@ -4696,13 +4718,17 @@ ASS_Image *ass_render_frame(ASS_Renderer *priv, ASS_Track *track,
+@@ -4531,13 +4553,17 @@ ASS_Image *ass_render_frame(ASS_Renderer *priv, ASS_Track *track,
          while (priv->active_threads)
              pthread_cond_wait(&priv->main_cond, &priv->mutex);
  
@@ -122,12 +122,12 @@ index 63d8233..76290aa 100644
          // Wake ONE worker (not all of them). Workers cascade: each one that
          // actually grabs an event wakes one more, but only while work remains,
 diff --git a/libass/ass_render.h b/libass/ass_render.h
-index b3d007e..e3be646 100644
+index 201ac9c..d7bb521 100644
 --- a/libass/ass_render.h
 +++ b/libass/ass_render.h
-@@ -528,6 +528,8 @@ struct ass_renderer {
+@@ -509,6 +509,8 @@ struct ass_renderer {
+ 
      int shutting_down;
-     unsigned scratch_sweep;     // under mutex: bumped for the workers to sweep theirs
      _Atomic AtomicInt processing_eimgs, sent_eimgs, next_eimg;
 +    // workers one more worker may still wake for the frame
 +    _Atomic AtomicInt wake_budget;

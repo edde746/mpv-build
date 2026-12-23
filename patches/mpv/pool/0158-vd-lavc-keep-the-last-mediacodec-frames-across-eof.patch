@@ -19,10 +19,10 @@ GL VO had drawn it. Give such frames the length the container's frame rate
 says, and the last one stays up for its own time.
 
 diff --git a/video/decode/vd_lavc.c b/video/decode/vd_lavc.c
-index 20b2702..186d4c6 100644
+index a975f93020..bfaa68bb36 100644
 --- a/video/decode/vd_lavc.c
 +++ b/video/decode/vd_lavc.c
-@@ -220,6 +220,7 @@ typedef struct lavc_ctx {
+@@ -224,6 +224,7 @@ typedef struct lavc_ctx {
      bool flushing;
      struct lavc_state state;
      bool requeue_progress; // decode_frame: send_queued_packet consumed one
@@ -30,15 +30,15 @@ index 20b2702..186d4c6 100644
      const char *decoder;
      bool hwdec_failed;
      bool hwdec_notified;
-@@ -929,6 +930,7 @@ static void reset_avctx(struct mp_filter *vd)
+@@ -956,6 +957,7 @@ static void reset_avctx(struct mp_filter *vd)
  
      if (ctx->avctx && avcodec_is_open(ctx->avctx))
          avcodec_flush_buffers(ctx->avctx);
 +    ctx->eof_reset_pending = false;
      ctx->flushing = false;
      ctx->hwdec_request_reinit = false;
- }
-@@ -1255,6 +1257,9 @@ static int send_packet(struct mp_filter *vd, struct demux_packet *pkt)
+     // Wait for the first keyframe after reset to ensure the decoder state is
+@@ -1311,6 +1313,9 @@ static int send_packet(struct mp_filter *vd, struct demux_packet *pkt)
      if (!ctx->avctx)
          return AVERROR_EOF;
  
@@ -47,8 +47,8 @@ index 20b2702..186d4c6 100644
 +
      prepare_decoding(vd);
  
-     if (avctx->skip_frame == AVDISCARD_ALL)
-@@ -1306,6 +1311,9 @@ static int decode_frame(struct mp_filter *vd)
+     if (ctx->wait_for_keyframe > 0 && pkt) {
+@@ -1371,6 +1376,9 @@ static int decode_frame(struct mp_filter *vd)
      // Re-send old packets (typically after a hwdec fallback during init).
      ctx->requeue_progress = ctx->num_requeue_packets && send_queued_packet(vd);
  
@@ -58,7 +58,7 @@ index 20b2702..186d4c6 100644
      int ret = avcodec_receive_frame(avctx, ctx->pic);
      if (ret < 0) {
          if (ret == AVERROR_EOF) {
-@@ -1313,8 +1321,17 @@ static int decode_frame(struct mp_filter *vd)
+@@ -1378,8 +1386,17 @@ static int decode_frame(struct mp_filter *vd)
              // start over in case we get new packets at some point in the future.
              // This must take the delay queue into account, so avctx returns EOF
              // until the delay queue has been drained.
@@ -78,7 +78,7 @@ index 20b2702..186d4c6 100644
          } else if (ret == AVERROR(EAGAIN)) {
              // just retry after caller writes a packet
          } else {
-@@ -1348,6 +1365,13 @@ static int decode_frame(struct mp_filter *vd)
+@@ -1413,6 +1430,13 @@ static int decode_frame(struct mp_filter *vd)
      mpi->dts = mp_pts_from_av(ctx->pic->pkt_dts, &ctx->codec_timebase);
      mpi->pkt_duration = mp_pts_from_av(ctx->pic->duration, &ctx->codec_timebase);
  

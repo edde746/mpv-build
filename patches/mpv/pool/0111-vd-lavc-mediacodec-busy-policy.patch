@@ -1,8 +1,8 @@
 diff --git a/filters/f_decoder_wrapper.c b/filters/f_decoder_wrapper.c
-index 1e0c90c..05cbe98 100644
+index 09c14a46a9..a27bad8061 100644
 --- a/filters/f_decoder_wrapper.c
 +++ b/filters/f_decoder_wrapper.c
-@@ -1340,6 +1340,12 @@ void lavc_process(struct mp_filter *f, struct lavc_state *state,
+@@ -1524,6 +1524,12 @@ void lavc_process(struct mp_filter *f, struct lavc_state *state,
          }
          int ret_send = send(f, pkt);
          if (ret_send == AVERROR(EAGAIN)) {
@@ -16,12 +16,12 @@ index 1e0c90c..05cbe98 100644
              MP_WARN(f, "could not consume packet\n");
              mp_pin_out_unread(f->ppins[0], frame);
 diff --git a/filters/f_decoder_wrapper.h b/filters/f_decoder_wrapper.h
-index a352dc0..2dda025 100644
+index b39d3f5f2a..d799f45767 100644
 --- a/filters/f_decoder_wrapper.h
 +++ b/filters/f_decoder_wrapper.h
-@@ -107,11 +107,23 @@ extern const struct mp_decoder_fns vd_lavc;
- extern const struct mp_decoder_fns ad_lavc;
+@@ -114,11 +114,23 @@ extern const struct mp_decoder_fns ad_lavc;
  extern const struct mp_decoder_fns ad_spdif;
+ extern const struct mp_decoder_fns ad_dsd;
  
 +// How a decoder that answers EAGAIN on both send and receive is to be
 +// treated. libavcodec's contract forbids that answer, so by default it is a
@@ -45,7 +45,7 @@ index a352dc0..2dda025 100644
  void lavc_process(struct mp_filter *f, struct lavc_state *state,
                    int (*send)(struct mp_filter *f, struct demux_packet *pkt),
 diff --git a/video/decode/vd_lavc.c b/video/decode/vd_lavc.c
-index e5b4852..31070e7 100644
+index 6da707922d..2466c03e47 100644
 --- a/video/decode/vd_lavc.c
 +++ b/video/decode/vd_lavc.c
 @@ -22,6 +22,7 @@
@@ -64,7 +64,7 @@ index e5b4852..31070e7 100644
  static void uninit_avctx(struct mp_filter *vd);
  
  static int get_buffer2_direct(AVCodecContext *avctx, AVFrame *pic, int flags);
-@@ -209,6 +211,7 @@ typedef struct lavc_ctx {
+@@ -213,6 +215,7 @@ typedef struct lavc_ctx {
      enum AVDiscard skip_frame;
      bool flushing;
      struct lavc_state state;
@@ -72,7 +72,7 @@ index e5b4852..31070e7 100644
      const char *decoder;
      bool hwdec_failed;
      bool hwdec_notified;
-@@ -855,6 +858,17 @@ static void init_avctx(struct mp_filter *vd)
+@@ -882,6 +885,17 @@ static void init_avctx(struct mp_filter *vd)
      if (avcodec_open2(avctx, lavc_codec, NULL) < 0)
          goto error;
  
@@ -90,7 +90,7 @@ index e5b4852..31070e7 100644
      // Sometimes, the first packet contains information required for correct
      // decoding of the rest of the stream. The only currently known case is the
      // x264 build number (encoded in a SEI element), needed to enable a
-@@ -879,6 +893,13 @@ error:
+@@ -906,6 +920,13 @@ error:
      uninit_avctx(vd);
  }
  
@@ -104,7 +104,7 @@ index e5b4852..31070e7 100644
  static void reset_avctx(struct mp_filter *vd)
  {
      vd_ffmpeg_ctx *ctx = vd->priv;
-@@ -917,6 +938,10 @@ static void uninit_avctx(struct mp_filter *vd)
+@@ -947,6 +968,10 @@ static void uninit_avctx(struct mp_filter *vd)
      mp_free_av_packet(&ctx->avpkt);
      av_buffer_unref(&ctx->cached_hw_frames_ctx);
  
@@ -115,7 +115,7 @@ index e5b4852..31070e7 100644
      avcodec_free_context(&ctx->avctx);
  
      av_buffer_unref(&ctx->hwdec_dev);
-@@ -1206,16 +1231,18 @@ static int send_packet(struct mp_filter *vd, struct demux_packet *pkt)
+@@ -1271,16 +1296,18 @@ static int send_packet(struct mp_filter *vd, struct demux_packet *pkt)
      return ret;
  }
  
@@ -139,7 +139,7 @@ index e5b4852..31070e7 100644
  }
  
  // Returns whether decoder is still active (!EOF state).
-@@ -1230,8 +1257,7 @@ static int decode_frame(struct mp_filter *vd)
+@@ -1295,8 +1322,7 @@ static int decode_frame(struct mp_filter *vd)
      prepare_decoding(vd);
  
      // Re-send old packets (typically after a hwdec fallback during init).
@@ -149,7 +149,7 @@ index e5b4852..31070e7 100644
  
      int ret = avcodec_receive_frame(avctx, ctx->pic);
      if (ret < 0) {
-@@ -1314,8 +1340,18 @@ static int receive_frame(struct mp_filter *vd, struct mp_frame *out_frame)
+@@ -1379,8 +1405,18 @@ static int receive_frame(struct mp_filter *vd, struct mp_frame *out_frame)
          return 0; // force retry
      }
  
@@ -170,7 +170,7 @@ index e5b4852..31070e7 100644
  
      if (ctx->num_delay_queue <= ctx->max_delay_queue && ret != AVERROR_EOF)
          return ret;
-@@ -1413,7 +1449,7 @@ static void vd_lavc_reset(struct mp_filter *vd)
+@@ -1481,7 +1517,7 @@ static void vd_lavc_reset(struct mp_filter *vd)
  
      flush_all(vd);
  

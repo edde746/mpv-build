@@ -56,10 +56,10 @@ the present thread starts a new epoch too, when it repaints a resize, and
 a frame prepared just before that is prepared again.
 
 diff --git a/DOCS/man/vo.rst b/DOCS/man/vo.rst
-index 3d7d4c2..85fc17c 100644
+index f0c8b897cb..0d61c2d53c 100644
 --- a/DOCS/man/vo.rst
 +++ b/DOCS/man/vo.rst
-@@ -798,7 +798,8 @@ Available video output drivers are:
+@@ -762,7 +762,8 @@ Available video output drivers are:
      presentation time is shifted, the rendered pts is not. A delayed plane
      is presented on every video frame, its unchanged content again, rather
      than only when the content changes; on Amlogic, updates that arrived
@@ -70,10 +70,10 @@ index 3d7d4c2..85fc17c 100644
      ``--vo-mediacodec-letterbox-fill=<yes|no>`` (default yes) fills the OSD
      plane outside the video rectangle opaque black. The OSD Surface spans
 diff --git a/sub/osd.c b/sub/osd.c
-index be248f1..3a5c61d 100644
+index b5b27ca4fa..7dd599c256 100644
 --- a/sub/osd.c
 +++ b/sub/osd.c
-@@ -221,7 +221,7 @@ void osd_set_text(struct osd_state *osd, const char *text)
+@@ -223,7 +223,7 @@ void osd_set_text(struct osd_state *osd, const char *text)
          talloc_free(osd_obj->text);
          osd_obj->text = talloc_strdup(osd_obj, text);
          osd_obj->osd_changed = true;
@@ -82,7 +82,7 @@ index be248f1..3a5c61d 100644
      }
      mp_mutex_unlock(&osd->lock);
  }
-@@ -237,7 +237,7 @@ void osd_set_sub(struct osd_state *osd, int index, struct dec_sub *dec_sub)
+@@ -239,7 +239,7 @@ void osd_set_sub(struct osd_state *osd, int index, struct dec_sub *dec_sub)
          obj->sub = dec_sub;
          obj->vo_change_id += 1;
      }
@@ -91,7 +91,7 @@ index be248f1..3a5c61d 100644
      mp_mutex_unlock(&osd->lock);
  }
  
-@@ -328,6 +328,20 @@ void osd_get_sub_schedule(struct osd_state *osd, double pts, double after,
+@@ -330,6 +330,20 @@ void osd_get_sub_schedule(struct osd_state *osd, double pts, double after,
      mp_mutex_unlock(&osd->lock);
  }
  
@@ -112,7 +112,7 @@ index be248f1..3a5c61d 100644
  void osd_set_progbar(struct osd_state *osd, struct osd_progbar_state *s)
  {
      mp_mutex_lock(&osd->lock);
-@@ -341,7 +355,7 @@ void osd_set_progbar(struct osd_state *osd, struct osd_progbar_state *s)
+@@ -343,7 +357,7 @@ void osd_set_progbar(struct osd_state *osd, struct osd_progbar_state *s)
                 sizeof(osd_obj->progbar_state.stops[0]) * s->num_stops);
      }
      osd_obj->osd_changed = true;
@@ -121,16 +121,16 @@ index be248f1..3a5c61d 100644
      mp_mutex_unlock(&osd->lock);
  }
  
-@@ -352,7 +366,7 @@ void osd_set_external2(struct osd_state *osd, struct sub_bitmaps *imgs)
-     talloc_free(obj->external2);
-     obj->external2 = sub_bitmaps_copy(NULL, imgs);
+@@ -354,7 +368,7 @@ void osd_set_bitmaps(struct osd_state *osd, int type, struct sub_bitmaps *imgs)
+     talloc_free(obj->image_overlay);
+     obj->image_overlay = sub_bitmaps_copy(NULL, imgs);
      obj->vo_change_id += 1;
 -    osd->want_redraw_notification = true;
 +    osd_note_change(osd);
      mp_mutex_unlock(&osd->lock);
  }
  
-@@ -599,7 +613,7 @@ void osd_changed(struct osd_state *osd)
+@@ -603,7 +617,7 @@ void osd_changed(struct osd_state *osd)
  {
      mp_mutex_lock(&osd->lock);
      osd->objs[OSDTYPE_OSD]->osd_changed = true;
@@ -140,10 +140,10 @@ index be248f1..3a5c61d 100644
      m_config_cache_update(osd->opts_cache);
      mp_mutex_unlock(&osd->lock);
 diff --git a/sub/osd.h b/sub/osd.h
-index df69c10..d6ba840 100644
+index 17a3a8e72f..8d10c6bba0 100644
 --- a/sub/osd.h
 +++ b/sub/osd.h
-@@ -206,6 +206,7 @@ double osd_get_sub_render_horizon(struct osd_state *osd);
+@@ -220,6 +220,7 @@ double osd_get_sub_render_horizon(struct osd_state *osd);
  void osd_get_sub_schedule(struct osd_state *osd, double pts, double after,
                            double *next_start, int *next_events,
                            double *visible_end);
@@ -152,10 +152,10 @@ index df69c10..d6ba840 100644
  struct osd_progbar_state {
      int type;           // <0: disabled, 1-255: symbol, else: no symbol
 diff --git a/sub/osd_libass.c b/sub/osd_libass.c
-index 58af5a7..d0b381d 100644
+index c84b17641b..9fd98a6b9e 100644
 --- a/sub/osd_libass.c
 +++ b/sub/osd_libass.c
-@@ -587,7 +587,7 @@ void osd_set_external(struct osd_state *osd, struct osd_external_ass *ov)
+@@ -588,7 +588,7 @@ void osd_set_external(struct osd_state *osd, struct osd_external_ass *ov)
      if (!ov->format) {
          if (!entry->ov.hidden) {
              obj->changed = true;
@@ -164,7 +164,7 @@ index 58af5a7..d0b381d 100644
          }
          destroy_external(entry);
          MP_TARRAY_REMOVE_AT(obj->externals, obj->num_externals, index);
-@@ -596,7 +596,7 @@ void osd_set_external(struct osd_state *osd, struct osd_external_ass *ov)
+@@ -597,7 +597,7 @@ void osd_set_external(struct osd_state *osd, struct osd_external_ass *ov)
  
      if (!entry->ov.hidden || !ov->hidden) {
          obj->changed = true;
@@ -173,7 +173,7 @@ index 58af5a7..d0b381d 100644
      }
  
      entry->ov.format = ov->format;
-@@ -653,7 +653,7 @@ void osd_set_external_remove_owner(struct osd_state *osd, void *owner)
+@@ -654,7 +654,7 @@ void osd_set_external_remove_owner(struct osd_state *osd, void *owner)
              destroy_external(e);
              MP_TARRAY_REMOVE_AT(obj->externals, obj->num_externals, n);
              obj->changed = true;
@@ -183,10 +183,10 @@ index 58af5a7..d0b381d 100644
      }
      mp_mutex_unlock(&osd->lock);
 diff --git a/sub/osd_state.h b/sub/osd_state.h
-index 1f8a8f9..c403d00 100644
+index 44ed1aa73e..4aeb519ff5 100644
 --- a/sub/osd_state.h
 +++ b/sub/osd_state.h
-@@ -80,6 +80,8 @@ struct osd_state {
+@@ -82,6 +82,8 @@ struct osd_state {
  
      bool want_redraw;
      bool want_redraw_notification;
@@ -195,7 +195,7 @@ index 1f8a8f9..c403d00 100644
  
      struct m_config_cache *opts_cache;
      struct mp_osd_render_opts *opts;
-@@ -90,6 +92,14 @@ struct osd_state {
+@@ -92,6 +94,14 @@ struct osd_state {
      struct mp_draw_sub_cache *draw_cache;
  };
  
@@ -211,7 +211,7 @@ index 1f8a8f9..c403d00 100644
  struct sub_bitmaps *osd_object_get_bitmaps(struct osd_state *osd,
                                             struct osd_object *obj, int format);
 diff --git a/video/out/osd_ahead.c b/video/out/osd_ahead.c
-index 3bce386..8a365c0 100644
+index 3bce386022..8a365c0a99 100644
 --- a/video/out/osd_ahead.c
 +++ b/video/out/osd_ahead.c
 @@ -300,6 +300,7 @@ static struct osd_release osd_find_release(struct osd_ahead *s, uint64_t seq)
@@ -335,7 +335,7 @@ index 3bce386..8a365c0 100644
  void osd_ahead_publish_release(struct osd_ahead *s, struct osd_release release)
  {
 diff --git a/video/out/osd_ahead.h b/video/out/osd_ahead.h
-index cc9614a..0c70c66 100644
+index cc9614a286..0c70c660f7 100644
 --- a/video/out/osd_ahead.h
 +++ b/video/out/osd_ahead.h
 @@ -138,6 +138,10 @@ struct osd_request {
@@ -378,7 +378,7 @@ index cc9614a..0c70c66 100644
  void osd_ahead_publish_release(struct osd_ahead *s, struct osd_release release);
  
 diff --git a/video/out/vo_mediacodec.c b/video/out/vo_mediacodec.c
-index 113edcb..829691c 100644
+index 113edcb319..829691c29b 100644
 --- a/video/out/vo_mediacodec.c
 +++ b/video/out/vo_mediacodec.c
 @@ -813,6 +813,11 @@ struct priv {

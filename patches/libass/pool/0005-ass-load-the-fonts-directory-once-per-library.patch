@@ -20,7 +20,7 @@ under pressure. Windows keeps the copy. A file that can't be mapped falls
 back to the copy.
 
 diff --git a/libass/ass_fontselect.c b/libass/ass_fontselect.c
-index 57f6c49..653314d 100644
+index b688a0c..2447439 100644
 --- a/libass/ass_fontselect.c
 +++ b/libass/ass_fontselect.c
 @@ -35,6 +35,11 @@

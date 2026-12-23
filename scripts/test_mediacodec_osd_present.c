@@ -31,6 +31,7 @@ struct GL {
     void (*Clear)(unsigned);
     void (*Flush)(void);
     void (*Finish)(void);
+    void (*Uniform1f)(int, float);
 };
 
 struct sub_bitmap { int dw, dh; };
@@ -51,6 +52,7 @@ struct osd_slot { int canvas_w, canvas_h; };
 struct osd_gl {
     int display, surface;
     struct GL *gl;
+    int u_gain;
     int64_t band_ns;
     struct osd_comp *composing;
     bool comp_failed;
@@ -100,8 +102,9 @@ static GLenum gl_status(GLenum t) { (void)t; return out_of_memory ? 0 : GL_FRAME
 static void gl_viewport(int x, int y, GLsizei w, GLsizei h) { (void)x; (void)y; (void)w; (void)h; }
 static void gl_clear(unsigned m) { (void)m; }
 static void gl_nop(void) {}
+static void gl_uniform(int location, float v) { (void)location; (void)v; }
 static struct GL gl = {gl_gen, gl_bind, gl_image, gl_bind, gl_attach, gl_status, gl_viewport,
-                       gl_clear, gl_nop, gl_nop};
+                       gl_clear, gl_nop, gl_nop, gl_uniform};
 
 // One frame to compose, its atlas on the GPU, and one cache entry for it.
 static int osd_ahead_slots(const struct osd_ahead *s, int slots[3])

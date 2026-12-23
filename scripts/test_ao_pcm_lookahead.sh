@@ -29,7 +29,7 @@ hunks = json.load(open(sys.argv[1], encoding="utf-8"))
 
 def added_in(func_name):
     return "\n".join("\n".join(h["added"])
-                     for h in hunks if h["func"] == func_name)
+                     for h in hunks if h["func"] in func_name)
 
 failures = []
 
@@ -55,7 +55,8 @@ for h in hunks:
 # 2. The timer handler dereferences the AO, which ao_uninit() frees as soon as
 #    uninit() returns, so teardown has to cancel it rather than leave a delayed
 #    firing to land in freed memory. init()'s error path owns the same duty.
-for func, what in (("uninit", "uninit()"), ("init", "init()'s error path")):
+#    (Its hunk header names the `error:` label, which is no function.)
+for func, what in ((("uninit",), "uninit()"), (("init", ""), "init()'s error path")):
     if "dispatch_source_cancel" not in added_in(func):
         failures.append(f"{what} does not cancel feed_timer; a pending fire would "
                         "dereference the freed AO")
@@ -63,7 +64,7 @@ for func, what in (("uninit", "uninit()"), ("init", "init()'s error path")):
 # 3. --audio-buffer is documented as a minimum the device may exceed, so it may
 #    only raise the bound, never define it.
 allsrc = "\n".join("\n".join(h["post"]) for h in hunks)
-if not re.search(r"MPMAX\(\s*p->opt_max_lookahead,\s*ao->def_buffer\s*\)", allsrc):
+if not re.search(r"MPMAX\(\s*PCM_LOOKAHEAD_S,\s*ao->def_buffer\s*\)", allsrc):
     failures.append("def_buffer is no longer a floor under the bound; it is "
                     "documented as a minimum and cannot be used as the maximum")
 
@@ -82,9 +83,8 @@ elif "feed_enabled" not in handler.group(0):
 #    mpv's software gain in the first place. Every line that touches the
 #    feature must sit inside a TARGET_OS_OSX region, so those platforms
 #    preprocess to exactly the source they had before.
-sentinels = ("pcm_lookahead_ns", "feed_timer", "feed_enabled", "opt_max_lookahead",
-             "pcm_set_feeding", "pcm_pause_feeding", "pcm_request_media_data",
-             "pcm_cancel_pending_feed")
+sentinels = ("pcm_lookahead_ns", "feed_timer", "feed_enabled",
+             "pcm_set_feeding", "pcm_pause_feeding", "pcm_cancel_pending_feed")
 for h in hunks:
     depth, osx = 0, None  # osx = depth at which a TARGET_OS_OSX gate opened
     for line in h["post"]:

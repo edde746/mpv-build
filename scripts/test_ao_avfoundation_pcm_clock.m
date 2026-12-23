@@ -2,8 +2,9 @@
 // (patches/mpv/pool/0058-avfoundation-start-the-pcm-clock-over-audio-it-holds.patch,
 // 0059-avfoundation-log-the-pcm-clock-and-fence-its-observer.patch):
 // start() puts the first audio in the renderer before the synchronizer runs,
-// an automatic flush of a playing sink feeds the renderer again without
-// touching the synchronizer's rate, a clock stopped from outside is left to
+// an automatic flush gives the renderer the audio it had not played again, each
+// sample once and at its old time, playing, paused or at the end of the stream,
+// without touching the synchronizer's rate, a clock stopped from outside is left to
 // the player, a reset after EOF still stops the clock, and a notification
 // that reaches the observer after uninit() finds no AO. It drives the driver the way mpv does,
 // against a real, muted AVSampleBufferAudioRenderer. The renderer takes audio
@@ -12,6 +13,8 @@
 // against the patched mpv source.
 
 #include <dispatch/dispatch.h>
+#include <math.h>
+#include <objc/runtime.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -45,7 +48,6 @@ bool af_fmt_is_planar(int format) { return false; }
 void *(ta_alloc_size)(void *ta_parent, size_t size) { return calloc(1, size); }
 void *ta_dbg_set_loc(void *ptr, const char *name) { return ptr; }
 void ta_free(void *ptr) { free(ptr); }
-const m_option_type_t m_option_type_bool = {0}, m_option_type_double = {0};
 void ca_get_device_list(struct ao *ao, struct ao_device_list *list) { abort(); }
 CFStringRef cfstr_from_cstr(const char *str) { abort(); }
 char *cfstr_get_cstr(const CFStringRef cfstr) { return strdup("notification"); }
@@ -74,12 +76,17 @@ AudioChannelLayout *ca_get_acl(struct ao *ao, size_t *out_layout_size)
     return layout;
 }
 
-// Silence, as much as asked for, unless the core is dry.
+// As much as asked for, unless the core is dry: every sample is its own number
+// in the stream, so audio that is lost, repeated or moved shows.
+static int32_t next_sample;
 int ao_read_data(struct ao *ao, void **data, int samples, int64_t out_time_ns,
                  bool *eof, bool pad_silence, bool blocking)
 {
     struct priv *p = ao->priv;
-    memset(data[0], 0, samples * ao->sstride);
+    for (int i = 0; !dry && i < samples; i++) {
+        int32_t *frame = (int32_t *)data[0] + 2 * i;
+        frame[0] = frame[1] = next_sample++;
+    }
     int n = reads;
     if (n < MP_ARRAY_SIZE(read_rate)) {
         read_rate[n] = p->synchronizer.rate;
@@ -104,17 +111,104 @@ static void late_handler(struct ao *ao, NSNotification *notification)
     late_calls++;
 }
 
+// What the renderer holds: the buffers it was given since its last flush.
+static struct held {
+    double pts;
+    int32_t first, samples;
+} held[4096];
+static int num_held, flushes;
+static IMP real_enqueue, real_flush;
+
+static void record_enqueue(id self, SEL cmd, CMSampleBufferRef buffer)
+{
+    struct held *h = &held[num_held < MP_ARRAY_SIZE(held) ? num_held++ : 0];
+    h->pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(buffer));
+    h->samples = CMSampleBufferGetNumSamples(buffer);
+    CMBlockBufferCopyDataBytes(CMSampleBufferGetDataBuffer(buffer), 0, sizeof(h->first), &h->first);
+    ((void (*)(id, SEL, CMSampleBufferRef))real_enqueue)(self, cmd, buffer);
+}
+
+static void record_flush(id self, SEL cmd)
+{
+    num_held = 0;
+    flushes++;
+    ((void (*)(id, SEL))real_flush)(self, cmd);
+}
+
 static int failures;
 #define CHECK(cond, ...) do { \
     if (!(cond)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } \
 } while (0)
+
+// The system flushes the renderer without the driver, which then queues more
+// audio (more) before it hears of it. Afterwards the renderer must hold every
+// sample from the clock's time to the end of what was queued, once, at the time
+// it had, and the driver may only have read audio past that end.
+static void check_automatic_flush(struct ao *ao, const char *what, bool more)
+{
+    struct priv *p = ao->priv;
+    __block double was_pts, was_end, before;
+    __block int32_t was_first, was_next;
+    __block int was_flushes;
+    dispatch_sync(p->queue, ^{
+        struct held *last = &held[num_held - 1];
+        was_pts = held[0].pts;
+        was_first = held[0].first;
+        ((void (*)(id, SEL))real_flush)(p->renderer, @selector(flush));
+        if (more) {
+            p->end_time_av = llrint((last->pts + last->samples / 48000.0) * 1e9);
+#if TARGET_OS_OSX
+            int64_t lookahead = p->pcm_lookahead_ns;
+            p->pcm_lookahead_ns = INT64_MAX;
+            feed(ao);
+            p->pcm_lookahead_ns = lookahead;
+#else
+            feed(ao);
+#endif
+            last = &held[num_held - 1];
+        }
+        was_end = last->pts + last->samples / 48000.0;
+        was_next = last->first + last->samples;
+        was_flushes = flushes;
+        before = CMTimeGetSeconds([p->synchronizer currentTime]);
+        NSValue *from = [NSValue valueWithCMTime:[p->synchronizer currentTime]];
+        [[NSNotificationCenter defaultCenter]
+            postNotificationName:AVSampleBufferAudioRendererWasFlushedAutomaticallyNotification
+                          object:p->renderer
+                        userInfo:@{AVSampleBufferAudioRendererFlushTimeKey: from}];
+    });
+    drain(p);
+    dispatch_sync(p->queue, ^{
+        double after = CMTimeGetSeconds([p->synchronizer currentTime]);
+        CHECK(flushes == was_flushes + 1, "%s: the renderer is emptied once (%d times)",
+              what, flushes - was_flushes);
+        CHECK(num_held > 0, "%s: the renderer gets its audio again", what);
+        if (!num_held)
+            return;
+        // Whole if the clock had not reached it, else cut at the clock.
+        CHECK(held[0].pts >= MPMAX(before, was_pts) - 1e-4 && held[0].pts <= MPMAX(after, was_pts) + 1e-4,
+              "%s: from the clock's time on (%.4f s, the clock went %.4f to %.4f s)",
+              what, held[0].pts, before, after);
+        int32_t next = held[0].first;
+        for (int i = 0; i < num_held; i++) {
+            double pts = was_pts + (held[i].first - was_first) / 48000.0;
+            CHECK(held[i].first == next, "%s: buffer %d goes on at sample %d (at %d)",
+                  what, i, next, held[i].first);
+            CHECK(fabs(held[i].pts - pts) < 1e-4, "%s: buffer %d has its old time %.4f s (%.4f s)",
+                  what, i, pts, held[i].pts);
+            next = held[i].first + held[i].samples;
+        }
+        CHECK(next >= was_next, "%s: to the end of what was queued (%d of %d samples)", what, next, was_next);
+        CHECK(p->end_time_av >= llrint(was_end * 1e9) - 100000,
+              "%s: and mpv is told of no gap (%.4f s, had %.4f s)", what, p->end_time_av / 1e9, was_end);
+    });
+}
 
 // A muted stereo output, as ao_init() opens one.
 static struct ao *open_ao(void)
 {
     struct ao *ao = calloc(1, sizeof(*ao));
     struct priv *p = calloc(1, sizeof(*p));
-    *p = *(const struct priv *)audio_out_avfoundation.priv_defaults;
     ao->priv = p;
     ao->format = AF_FORMAT_S32;
     ao->samplerate = 48000;
@@ -148,6 +242,11 @@ static void *run(void *unused)
 {
     @autoreleasepool {
         read_signal = dispatch_semaphore_create(0);
+        real_enqueue = method_setImplementation(
+            class_getInstanceMethod(AVSampleBufferAudioRenderer.class, @selector(enqueueSampleBuffer:)),
+            (IMP)record_enqueue);
+        real_flush = method_setImplementation(
+            class_getInstanceMethod(AVSampleBufferAudioRenderer.class, @selector(flush)), (IMP)record_flush);
         struct ao *ao = open_ao();
         CHECK(ao, "a PCM output opens");
         if (!ao)
@@ -172,33 +271,41 @@ static void *run(void *unused)
         CHECK(p->synchronizer.rate == 1, "then the clock runs");
         CHECK(read_after(1, INT64_MAX), "and the renderer asks for more");
 
-        // An automatic flush of the playing sink: it is fed again from the
-        // clock's current time, and the clock keeps running.
+        // An automatic flush of the playing sink, with and without audio
+        // queued since: the clock runs on over the same audio.
         int changes = rate_changes;
-        int before = reads;
-        [[NSNotificationCenter defaultCenter]
-            postNotificationName:AVSampleBufferAudioRendererWasFlushedAutomaticallyNotification
-                          object:p->renderer];
-        drain(p);
+        check_automatic_flush(ao, "playing", false);
+        check_automatic_flush(ao, "playing, audio queued since", true);
         CHECK(rate_changes == changes, "an automatic flush leaves the clock's rate alone (%d changes)",
               rate_changes - changes);
         CHECK(p->synchronizer.rate == 1 && p->pcm_started, "the sink still runs");
-        CHECK(read_after(before, chunk_ns),
-              "and is fed again from now: mpv's clock no longer counts the audio the renderer dropped");
 
-        // A paused sink stops at an automatic flush and starts afresh on
-        // resume, its first audio again in before the clock runs.
+        // Audio that has played is let go: with the clock moved to the end of
+        // what is queued, only what was read since is kept.
+        int before = reads;
+        dispatch_sync(p->queue, ^{
+            [p->synchronizer setRate:1 time:CMTimeFromNanoseconds(p->end_time_av)];
+        });
+        CHECK(read_after(before + 1, INT64_MAX), "a renderer that ran out asks for more");
+        dispatch_sync(p->queue, ^{
+            double left = p->end_time_av / 1e9 - CMTimeGetSeconds([p->synchronizer currentTime]);
+            CHECK(p->pcm_queued.count <= left / 0.1 + 2, "%d buffers kept for %.1f s of audio",
+                  (int)p->pcm_queued.count, left);
+        });
+
+        // A paused sink gets its audio back too, reads none, and plays on from
+        // where it stood.
         audio_out_avfoundation.set_pause(ao, true);
-        [[NSNotificationCenter defaultCenter]
-            postNotificationName:AVSampleBufferAudioRendererWasFlushedAutomaticallyNotification
-                          object:p->renderer];
-        drain(p);
-        CHECK(!p->pcm_started && p->synchronizer.rate == 0, "a paused sink stops at an automatic flush");
         before = reads;
+        check_automatic_flush(ao, "paused", false);
+        usleep(100000);
+        CHECK(reads == before && p->synchronizer.rate == 0,
+              "a paused sink stays paused at an automatic flush (%d reads, rate %.1f)",
+              reads - before, p->synchronizer.rate);
+        int empties = flushes;
         audio_out_avfoundation.set_pause(ao, false);
-        CHECK(reads > before && read_rate[before] == 0,
-              "resuming it reads audio while the clock stands (rate %.1f)", read_rate[before]);
-        CHECK(p->pcm_started && p->synchronizer.rate == 1, "then runs the clock");
+        CHECK(p->pcm_started && p->synchronizer.rate == 1 && flushes == empties,
+              "resuming it runs the clock over the audio it holds");
 
         // A seek: reset stops the clock, and the next start fills the
         // renderer before the clock runs again.
@@ -245,6 +352,9 @@ static void *run(void *unused)
         dry = true;
         before = reads;
         CHECK(read_after(before, INT64_MAX), "the core reaches EOF");
+        [p->synchronizer setRate:0];
+        check_automatic_flush(ao, "past the last read", false);
+        [p->synchronizer setRate:1];
         dispatch_sync(p->queue, ^{
             p->end_time_av = CMTimeGetNanoseconds([p->synchronizer currentTime]) + MP_TIME_MS_TO_NS(300);
         });

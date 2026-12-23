@@ -1,0 +1,55 @@
+Subject: [PATCH] avcodec/mediacodec: stop the codec before releasing it on API 30 to 32
+
+On Android 11, 12 and 12L MediaCodec.release() returns before the codec is off
+its Surface, and the next decoder fails to configure on it
+(google/ExoPlayer#8696, b/191966399): the next file would play in software.
+MediaCodec.stop() waits, so Media3 calls it before every release on those
+versions.
+
+Closing a decoder stops the codec only when the caller holds none of its
+frames; otherwise the last frame's release deletes it. Stop it there too, on
+those versions. No output buffer is out at that point.
+
+scripts/test_mediacodec_surface.c covers it. Drop when the players' oldest
+Android is 13.
+
+diff --git a/libavcodec/mediacodecdec_common.c b/libavcodec/mediacodecdec_common.c
+index 18733d3..92bbc58 100644
+--- a/libavcodec/mediacodecdec_common.c
++++ b/libavcodec/mediacodecdec_common.c
+@@ -380,6 +380,15 @@ static void ff_mediacodec_dec_unref(MediaCodecDecContext *s)
+ 
+     if (atomic_fetch_sub(&s->refcount, 1) == 1) {
+         if (s->codec) {
++            // On API 30 to 32 MediaCodec.release() returns before the codec
++            // has let go of its Surface, and the next decoder then fails to
++            // configure on it. stop() waits. Closing with frames still held
++            // did not stop the codec; the last of them is gone now.
++            if (!s->stopped) {
++                int sdk = ff_Build_SDK_INT(NULL);
++                if (sdk >= 30 && sdk <= 32)
++                    ff_AMediaCodec_stop(s->codec);
++            }
+             ff_AMediaCodec_delete(s->codec);
+             s->codec = NULL;
+         }
+@@ -2171,6 +2180,7 @@ int ff_mediacodec_dec_close(AVCodecContext *avctx, MediaCodecDecContext *s)
+     if (s->codec) {
+         if (atomic_load(&s->hw_buffer_count) == 0) {
+             ff_AMediaCodec_stop(s->codec);
++            s->stopped = true;
+             av_log(avctx, AV_LOG_DEBUG, "MediaCodec %p stopped\n", s->codec);
+         } else {
+             av_log(avctx, AV_LOG_DEBUG, "Not stopping MediaCodec (there are buffers pending)\n");
+diff --git a/libavcodec/mediacodecdec_common.h b/libavcodec/mediacodecdec_common.h
+index 9558f5d..7ca20ef 100644
+--- a/libavcodec/mediacodecdec_common.h
++++ b/libavcodec/mediacodecdec_common.h
+@@ -79,6 +79,7 @@ typedef struct MediaCodecDecContext {
+ 
+     FFAMediaCodec *codec;
+     FFAMediaFormat *format;
++    bool stopped;  // the codec was stopped, on close
+ 
+     void *surface;
+ 

@@ -221,7 +221,14 @@ class BaseBuild {
 
         // pull code from git; without submodules: no source build compiles one
         // in, and OpenSSL's are test suites
-        try Utility.launch(path: "/usr/bin/git", arguments: ["-c", "advice.detachedHead=false", "clone", "--depth", "1", "--branch", library.ref, library.url, directoryURL.path])
+        if library.ref.range(of: "^[0-9a-f]{40}$", options: .regularExpression) != nil {
+            // A commit no tag names is fetched by itself; clone takes only names.
+            try Utility.launch(path: "/usr/bin/git", arguments: ["init", "--quiet", directoryURL.path])
+            try Utility.launch(path: "/usr/bin/git", arguments: ["fetch", "--depth", "1", library.url, library.ref], currentDirectoryURL: directoryURL)
+            try Utility.launch(path: "/usr/bin/git", arguments: ["-c", "advice.detachedHead=false", "checkout", "FETCH_HEAD"], currentDirectoryURL: directoryURL)
+        } else {
+            try Utility.launch(path: "/usr/bin/git", arguments: ["-c", "advice.detachedHead=false", "clone", "--depth", "1", "--branch", library.ref, library.url, directoryURL.path])
+        }
 
         for patchFile in patchFiles {
             try Utility.launch(path: "/usr/bin/git", arguments: ["apply", patchFile.path], currentDirectoryURL: directoryURL)

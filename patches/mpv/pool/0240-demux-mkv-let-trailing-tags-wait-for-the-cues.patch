@@ -10,9 +10,8 @@ connection (three before the first packet, four when playback resumes at
 a saved position), and the last one fetches the first cluster only to
 drop it for the resume seek.
 
-On a network stream the Tags now wait with the Cues
-(--demuxer-mkv-defer-tags, default yes): opening such a file reads
-nothing behind the clusters, and the first seek reads the Cues and, on
+On a network stream the Tags now wait with the Cues: opening such a file
+reads nothing behind the clusters, and the first seek reads the Cues and, on
 the way, the Tags that follow them. Tags are never fetched on their own,
 so a file that never seeks, or whose index sits in front, does not read
 them. Read that late, only the tags of the file itself can still be
@@ -21,9 +20,8 @@ dropped, because the player reads those structures without locking once
 the file is open. mkvmerge's Tags are its per-track statistics (BPS,
 DURATION, NUMBER_OF_FRAMES ...), which mpv only passes on as track
 metadata. Local files, files with their Tags in front (ffmpeg's muxer),
-anything else behind the clusters (chapters, attachments), --replaygain
-other than no (its values may live in the Tags), and
---demuxer-mkv-defer-tags=no read what they read before.
+anything else behind the clusters (chapters, attachments) and --replaygain
+other than no (its values may live in the Tags) read what they read before.
 
 Measured with netbench.py (real TCP and TLS 1.3 through a relay that
 delays each direction by RTT/2), a 2 h 10 Mbit/s mkvmerge file, time
@@ -60,35 +58,11 @@ in 12 of 12 resumes, and has the file's tags at the restart in 6 of 6 now).
 test_demux_mkv_defer_tags.sh replays what opening and the first seek
 read for each layout.
 
-diff --git a/DOCS/man/options.rst b/DOCS/man/options.rst
-index 97ad814..817290d 100644
---- a/DOCS/man/options.rst
-+++ b/DOCS/man/options.rst
-@@ -4143,6 +4143,19 @@ Demuxer
-     also reads the first timestamp, which may increase latency by one frame
-     (which may be relevant for live streams).
- 
-+``--demuxer-mkv-defer-tags=<yes|no>``
-+    On a network stream, do not read Tags stored after the clusters when
-+    opening the file (default: yes). mkvmerge writes its Tags there, behind the
-+    Cues, and reading them on opening costs a seek to the end of the file and
-+    one back before the first packet: over HTTP, two more connections. With
-+    this option they are read on the way when the first seek reads the Cues.
-+    Until then, and for good if nothing seeks, their values are missing from
-+    ``metadata``. Track, chapter and edition tags (such as mkvmerge's per-track
-+    statistics) read that late are not published at all, since those cannot
-+    change once the file is open. Local files, files whose Tags precede the
-+    clusters, and playback with ``--replaygain`` enabled always read them on
-+    opening.
-+
- ``--demuxer-mkv-probe-video-duration=<yes|no|full>``
-     When opening the file, seek to the end of it, and check what timestamp the
-     last video packet has, and report that as file duration. This is strictly
 diff --git a/demux/demux.c b/demux/demux.c
-index 86a233d..7032b87 100644
+index 7672f4b594..834c40c004 100644
 --- a/demux/demux.c
 +++ b/demux/demux.c
-@@ -3090,6 +3090,11 @@ void demux_metadata_changed(demuxer_t *demuxer)
+@@ -3295,6 +3295,11 @@ void demux_metadata_changed(demuxer_t *demuxer)
  
      mp_mutex_lock(&in->lock);
      add_timed_metadata(in, demuxer->metadata, NULL, MP_NOPTS_VALUE);
@@ -101,10 +75,10 @@ index 86a233d..7032b87 100644
  }
  
 diff --git a/demux/demux_mkv.c b/demux/demux_mkv.c
-index 6c2e773..f9930d3 100644
+index 87bd0ebead..f3337304bc 100644
 --- a/demux/demux_mkv.c
 +++ b/demux/demux_mkv.c
-@@ -192,6 +192,10 @@ typedef struct mkv_demuxer {
+@@ -201,6 +201,10 @@ typedef struct mkv_demuxer {
      int num_tracks;
  
      struct ebml_tags *tags;
@@ -115,31 +89,7 @@ index 6c2e773..f9930d3 100644
  
      int64_t tc_scale, cluster_tc;
  
-@@ -240,6 +244,7 @@ struct demux_mkv_opts {
-     int probe_duration;
-     bool probe_start_time;
-     bool crop_compat;
-+    bool defer_tags;
- };
- 
- const struct m_sub_options demux_mkv_conf = {
-@@ -254,6 +259,7 @@ const struct m_sub_options demux_mkv_conf = {
-             {"no", 0}, {"yes", 1}, {"full", 2})},
-         {"probe-start-time", OPT_BOOL(probe_start_time)},
-         {"crop-compat", OPT_BOOL(crop_compat)},
-+        {"defer-tags", OPT_BOOL(defer_tags)},
-         {0}
-     },
-     .size = sizeof(struct demux_mkv_opts),
-@@ -263,6 +269,7 @@ const struct m_sub_options demux_mkv_conf = {
-         .subtitle_preroll_secs_index = 10.0,
-         .probe_start_time = true,
-         .crop_compat = true,
-+        .defer_tags = true,
-     },
-     .change_flags = UPDATE_DEMUXER,
- };
-@@ -1291,6 +1298,14 @@ static void process_tags(demuxer_t *demuxer)
+@@ -1318,6 +1322,14 @@ static void process_tags(demuxer_t *demuxer)
      if (!tags)
          return;
  
@@ -154,7 +104,7 @@ index 6c2e773..f9930d3 100644
      for (int i = 0; i < tags->n_tag; i++) {
          struct ebml_tag tag = tags->tag[i];
          struct mp_tags *dst = NULL;
-@@ -1330,7 +1345,13 @@ static void process_tags(demuxer_t *demuxer)
+@@ -1357,7 +1369,13 @@ static void process_tags(demuxer_t *demuxer)
              dst = demuxer->metadata;
          }
  
@@ -168,7 +118,7 @@ index 6c2e773..f9930d3 100644
              for (int j = 0; j < tag.n_simple_tag; j++) {
                  if (tag.simple_tag[j].tag_name && tag.simple_tag[j].tag_string) {
                      char *name = tag.simple_tag[j].tag_name;
-@@ -1345,6 +1366,13 @@ static void process_tags(demuxer_t *demuxer)
+@@ -1372,6 +1390,13 @@ static void process_tags(demuxer_t *demuxer)
              }
          }
      }
@@ -182,7 +132,7 @@ index 6c2e773..f9930d3 100644
  }
  
  static int demux_mkv_read_attachments(demuxer_t *demuxer)
-@@ -1488,7 +1516,12 @@ static int read_deferred_element(struct demuxer *demuxer,
+@@ -1515,7 +1540,12 @@ static int read_deferred_element(struct demuxer *demuxer,
      MP_VERBOSE(demuxer, "Seeking to %"PRIu64" to read header element "
                 "0x%"PRIx32".\n",
                 elem->pos, elem->id);
@@ -196,7 +146,7 @@ index 6c2e773..f9930d3 100644
          MP_WARN(demuxer, "Failed to seek when reading header element.\n");
          return 0;
      }
-@@ -1501,6 +1534,28 @@ static int read_deferred_element(struct demuxer *demuxer,
+@@ -1528,6 +1558,28 @@ static int read_deferred_element(struct demuxer *demuxer,
      return read_header_element(demuxer, elem->id, elem->pos);
  }
  
@@ -225,7 +175,7 @@ index 6c2e773..f9930d3 100644
  static void read_deferred_cues(demuxer_t *demuxer)
  {
      mkv_demuxer_t *mkv_d = demuxer->priv;
-@@ -1508,12 +1563,107 @@ static void read_deferred_cues(demuxer_t *demuxer)
+@@ -1535,12 +1587,106 @@ static void read_deferred_cues(demuxer_t *demuxer)
      if (mkv_d->index_complete || demuxer->opts->index_mode != 1)
          return;
  
@@ -299,8 +249,7 @@ index 6c2e773..f9930d3 100644
 +
 +    // Tags may wait where leaving the clusters is expensive, unless replaygain
 +    // needs their values before the first sample plays.
-+    bool defer_tags = tags_waiting && mkv_d->opts->defer_tags &&
-+                      demuxer->is_network && !want_replaygain;
++    bool defer_tags = tags_waiting && demuxer->is_network && !want_replaygain;
 +
 +    if (trailing_headers_can_wait(mkv_d, defer_tags)) {
 +        // Read them when they are needed, to avoid seeking on opening.
@@ -335,7 +284,7 @@ index 6c2e773..f9930d3 100644
  }
  
  static void add_coverart(struct demuxer *demuxer)
-@@ -2506,6 +2656,7 @@ static int demux_mkv_open(demuxer_t *demuxer, enum demux_check check)
+@@ -2612,6 +2758,7 @@ static int demux_mkv_open(demuxer_t *demuxer, enum demux_check check)
  
      struct MPOpts *mp_opts = mp_get_config_group(mkv_d, demuxer->global, &mp_opt_root);
      mkv_d->edition_id = mp_opts->edition_id;
@@ -343,7 +292,7 @@ index 6c2e773..f9930d3 100644
      talloc_free(mp_opts);
  
      mkv_d->opts = mp_get_config_group(mkv_d, demuxer->global, &demux_mkv_conf);
-@@ -2531,58 +2682,8 @@ static int demux_mkv_open(demuxer_t *demuxer, enum demux_check check)
+@@ -2638,58 +2785,8 @@ static int demux_mkv_open(demuxer_t *demuxer, enum demux_check check)
              return -1;
      }
  
@@ -404,7 +353,7 @@ index 6c2e773..f9930d3 100644
  
      if (!stream_seek(s, start_pos)) {
          MP_ERR(demuxer, "Couldn't seek back after reading headers?\n");
-@@ -2602,6 +2703,7 @@ static int demux_mkv_open(demuxer_t *demuxer, enum demux_check check)
+@@ -2710,6 +2807,7 @@ static int demux_mkv_open(demuxer_t *demuxer, enum demux_check check)
      probe_dts_profile(demuxer);
      probe_if_image(demuxer);
  

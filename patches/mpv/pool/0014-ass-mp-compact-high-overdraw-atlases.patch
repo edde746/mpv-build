@@ -1,4 +1,4 @@
-ass_mp: compact high-overdraw atlases
+sub/packer: compact high-overdraw atlases
 
 A sign made of many large, overlapping libass masks can need an atlas far
 bigger than the frame it covers. The Ex2 sample's hold sign is 131 blurred
@@ -10,19 +10,60 @@ bytes, so ordinary dialogue and animation stay on the cheap mask path.
 The masks are blended by draw_bmp's mp_draw_ass_rgba (0008). Tracks that need
 per-mask VSFilter color correction keep their masks.
 
-diff --git a/sub/ass_mp.c b/sub/ass_mp.c
-index 16516b6..e54527a 100644
---- a/sub/ass_mp.c
-+++ b/sub/ass_mp.c
+diff --git a/sub/dec_sub.h b/sub/dec_sub.h
+index 63832cb68d..52f323dbd7 100644
+--- a/sub/dec_sub.h
++++ b/sub/dec_sub.h
+@@ -61,6 +61,7 @@ void sub_preload(struct dec_sub *sub);
+ void sub_redecode_cached_packets(struct dec_sub *sub);
+ void sub_read_packets(struct dec_sub *sub, double video_pts, bool force,
+                       bool *packets_read, bool *sub_updated);
++// format is a bitmask of supported (1 << SUBBITMAP_*) formats.
+ struct sub_bitmaps *sub_get_bitmaps(struct dec_sub *sub, struct mp_osd_res dim,
+                                     int format, double pts);
+ char *sub_get_text(struct dec_sub *sub, double pts, enum sd_text_type type);
+diff --git a/sub/osd.c b/sub/osd.c
+index c7800647b0..69dc0c976d 100644
+--- a/sub/osd.c
++++ b/sub/osd.c
+@@ -362,7 +362,10 @@ static struct sub_bitmaps *render_object(struct osd_state *osd,
+             osd->sub_render_busy = true;
+             mp_mutex_unlock(&osd->lock);
+ 
+-            res = sub_get_bitmaps(sub, vo_res, format, video_pts);
++            int formats = 1 << format;
++            if (format == SUBBITMAP_LIBASS && sub_formats[SUBBITMAP_BGRA])
++                formats |= 1 << SUBBITMAP_BGRA;
++            res = sub_get_bitmaps(sub, vo_res, formats, video_pts);
+ 
+             mp_mutex_lock(&osd->lock);
+             osd->sub_render_busy = false;
+diff --git a/sub/osd_libass.c b/sub/osd_libass.c
+index 7b0850954c..db894f5cc2 100644
+--- a/sub/osd_libass.c
++++ b/sub/osd_libass.c
+@@ -715,7 +715,7 @@ struct sub_bitmaps *osd_object_get_bitmaps(struct osd_state *osd,
+ done:;
+     struct sub_bitmaps out_imgs = {0};
+     mp_sub_packer_pack_ass(obj->sub_packer, obj->ass_imgs, obj->num_externals + 1,
+-                       obj->changed, false, format, &out_imgs);
++                       obj->changed, false, 1 << format, &out_imgs);
+ 
+     obj->changed = false;
+ 
+diff --git a/sub/packer.c b/sub/packer.c
+index 1d4af4cd51..419d3d258b 100644
+--- a/sub/packer.c
++++ b/sub/packer.c
 @@ -32,6 +32,7 @@
- #include "common/msg.h"
- #include "options/path.h"
- #include "ass_mp.h"
+ 
+ #include "common/common.h"
+ #include "packer.h"
 +#include "draw_bmp.h"
  #include "img_convert.h"
  #include "osd.h"
- #include "stream/stream.h"
-@@ -163,33 +164,8 @@ static void draw_ass_rgba(unsigned char *src, int src_w, int src_h,
+ #include "video/out/bitmap_packer.h"
+@@ -155,33 +156,8 @@ static void draw_ass_rgba(unsigned char *src, int src_w, int src_h,
                            int src_stride, unsigned char *dst, size_t dst_stride,
                            int dst_x, int dst_y, uint32_t color)
  {
@@ -57,16 +98,8 @@ index 16516b6..e54527a 100644
 +                     src, src_stride, src_w, src_h, color);
  }
  
- struct mp_ass_packer {
-@@ -337,6 +313,7 @@ static bool pack_rgba(struct mp_ass_packer *p, struct sub_bitmaps *res)
-         .format = SUBBITMAP_BGRA,
-         .parts = p->rgba_imgs,
-         .num_parts = num_bb,
-+        .video_color_space = res->video_color_space,
-     };
- 
-     for (int n = 0; n < imgs.num_parts; n++) {
-@@ -387,17 +364,15 @@ static bool pack_rgba(struct mp_ass_packer *p, struct sub_bitmaps *res)
+ static bool pack_libass(struct mp_sub_packer *p, struct sub_bitmaps *res)
+@@ -267,17 +243,15 @@ static bool pack_rgba(struct mp_sub_packer *p, struct sub_bitmaps *res)
  // Pack the contents of image_lists[0] to image_lists[num_image_lists-1] into
  // a single image, and make *out point to it. *out is completely overwritten.
  // If libass reported any change, image_lists_changed must be set (it then
@@ -75,7 +108,7 @@ index 16516b6..e54527a 100644
 +// repacks all images). preferred_osd_format is a bitmask of supported
 +// (1 << SUBBITMAP_*) formats. Prefer masks unless heavy overlap makes their
 +// upload substantially larger than a composited image.
- void mp_ass_packer_pack(struct mp_ass_packer *p, ASS_Image **image_lists,
+ void mp_sub_packer_pack_ass(struct mp_sub_packer *p, ASS_Image **image_lists,
                          int num_image_lists, bool image_lists_changed, bool video_color_space,
                          int preferred_osd_format, struct sub_bitmaps *out)
  {
@@ -88,7 +121,7 @@ index 16516b6..e54527a 100644
      {
          *out = p->cached_subs;
          return;
-@@ -407,7 +382,7 @@ void mp_ass_packer_pack(struct mp_ass_packer *p, ASS_Image **image_lists,
+@@ -287,7 +261,7 @@ void mp_sub_packer_pack_ass(struct mp_sub_packer *p, ASS_Image **image_lists,
      p->cached_subs_valid = false;
  
      struct sub_bitmaps res = {
@@ -97,7 +130,7 @@ index 16516b6..e54527a 100644
          .format = SUBBITMAP_LIBASS,
          .parts = p->cached_parts,
          .video_color_space = video_color_space,
-@@ -431,6 +406,24 @@ void mp_ass_packer_pack(struct mp_ass_packer *p, ASS_Image **image_lists,
+@@ -311,6 +285,24 @@ void mp_sub_packer_pack_ass(struct mp_sub_packer *p, ASS_Image **image_lists,
          }
      }
  
@@ -122,76 +155,35 @@ index 16516b6..e54527a 100644
      bool r = false;
      if (format == SUBBITMAP_BGRA) {
          r = pack_rgba(p, &res);
-diff --git a/sub/ass_mp.h b/sub/ass_mp.h
-index b4e16d6..a1f02ba 100644
---- a/sub/ass_mp.h
-+++ b/sub/ass_mp.h
-@@ -56,6 +56,7 @@ ASS_Library *mp_ass_init(struct mpv_global *global,
+diff --git a/sub/packer.h b/sub/packer.h
+index b5ef41d868..5164221cce 100644
+--- a/sub/packer.h
++++ b/sub/packer.h
+@@ -30,6 +30,7 @@
  struct sub_bitmaps;
- struct mp_ass_packer;
- struct mp_ass_packer *mp_ass_packer_alloc(void *ta_parent);
+ struct mp_sub_packer;
+ struct mp_sub_packer *mp_sub_packer_alloc(void *ta_parent);
 +// preferred_osd_format is a bitmask of supported (1 << SUBBITMAP_*) formats.
- void mp_ass_packer_pack(struct mp_ass_packer *p, ASS_Image **image_lists,
-                         int num_image_lists, bool changed, bool video_color_space,
-                         int preferred_osd_format, struct sub_bitmaps *out);
-diff --git a/sub/dec_sub.h b/sub/dec_sub.h
-index 0e43f20..a4b1df1 100644
---- a/sub/dec_sub.h
-+++ b/sub/dec_sub.h
-@@ -48,6 +48,7 @@ void sub_preload(struct dec_sub *sub);
- void sub_redecode_cached_packets(struct dec_sub *sub);
- void sub_read_packets(struct dec_sub *sub, double video_pts, bool force,
-                       bool *packets_read, bool *sub_updated);
-+// format is a bitmask of supported (1 << SUBBITMAP_*) formats.
- struct sub_bitmaps *sub_get_bitmaps(struct dec_sub *sub, struct mp_osd_res dim,
-                                     int format, double pts, bool prefetch);
- char *sub_get_text(struct dec_sub *sub, double pts, enum sd_text_type type);
-diff --git a/sub/osd.c b/sub/osd.c
-index 8df7a12..be248f1 100644
---- a/sub/osd.c
-+++ b/sub/osd.c
-@@ -415,7 +415,10 @@ static struct sub_bitmaps *render_object(struct osd_state *osd,
-             osd->sub_render_busy = true;
-             mp_mutex_unlock(&osd->lock);
- 
--            res = sub_get_bitmaps(sub, vo_res, format, video_pts, prefetch);
-+            int formats = 1 << format;
-+            if (format == SUBBITMAP_LIBASS && sub_formats[SUBBITMAP_BGRA])
-+                formats |= 1 << SUBBITMAP_BGRA;
-+            res = sub_get_bitmaps(sub, vo_res, formats, video_pts, prefetch);
- 
-             mp_mutex_lock(&osd->lock);
-             osd->sub_render_busy = false;
-diff --git a/sub/osd_libass.c b/sub/osd_libass.c
-index 8e79bd8..9507fa6 100644
---- a/sub/osd_libass.c
-+++ b/sub/osd_libass.c
-@@ -714,7 +714,7 @@ struct sub_bitmaps *osd_object_get_bitmaps(struct osd_state *osd,
- done:;
-     struct sub_bitmaps out_imgs = {0};
-     mp_ass_packer_pack(obj->ass_packer, obj->ass_imgs, obj->num_externals + 1,
--                       obj->changed, false, format, &out_imgs);
-+                       obj->changed, false, 1 << format, &out_imgs);
- 
-     obj->changed = false;
- 
+ void mp_sub_packer_pack_ass(struct mp_sub_packer *p, ASS_Image **image_lists,
+                             int num_image_lists, bool changed, bool video_color_space,
+                             int preferred_osd_format, struct sub_bitmaps *out);
 diff --git a/sub/sd.h b/sub/sd.h
-index 5541b4f..d6ee351 100644
+index d7cea26525..1a82b2aede 100644
 --- a/sub/sd.h
 +++ b/sub/sd.h
-@@ -47,6 +47,7 @@ struct sd_functions {
+@@ -48,6 +48,7 @@ struct sd_functions {
      bool (*accepts_packet)(struct sd *sd, double pts); // implicit default if NULL: true
      int (*control)(struct sd *sd, enum sd_ctrl cmd, void *arg);
  
 +    // format is a bitmask of supported (1 << SUBBITMAP_*) formats.
      struct sub_bitmaps *(*get_bitmaps)(struct sd *sd, struct mp_osd_res dim,
-                                        int format, double pts, bool prefetch);
+                                        int format, double pts);
      char *(*get_text)(struct sd *sd, double pts, enum sd_text_type type);
 diff --git a/sub/sd_ass.c b/sub/sd_ass.c
-index b8be3cf..c3023bf 100644
+index 448a33d01f..1b23f26924 100644
 --- a/sub/sd_ass.c
 +++ b/sub/sd_ass.c
-@@ -114,7 +114,7 @@ const struct m_sub_options mp_sub_filter_opts = {
+@@ -97,7 +97,7 @@ const struct m_sub_options mp_sub_filter_opts = {
      .change_flags = UPDATE_SUB_FILT,
  };
  
@@ -200,7 +192,7 @@ index b8be3cf..c3023bf 100644
  static void fill_plaintext(struct sd *sd, double pts);
  
  static const struct sd_filter_functions *const filters[] = {
-@@ -890,6 +890,10 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
+@@ -804,6 +804,10 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
  
      int changed;
      ASS_Image *imgs = ass_render_frame(renderer, track, ts, &changed);
@@ -208,10 +200,10 @@ index b8be3cf..c3023bf 100644
 +    // Keep those masks rather than flattening colors before that adjustment.
 +    if (!converted && (format & (1 << SUBBITMAP_LIBASS)) && mangle_colors(sd, NULL))
 +        format &= ~(1 << SUBBITMAP_BGRA);
-     mp_ass_packer_pack(r->packer, &imgs, 1, changed, !converted, format, res);
+     mp_sub_packer_pack_ass(ctx->packer, &imgs, 1, changed, !converted, format, res);
  
  done:
-@@ -1224,14 +1228,14 @@ const struct sd_functions sd_ass = {
+@@ -1142,14 +1146,14 @@ const struct sd_functions sd_ass = {
  };
  
  // Disgusting hack for (xy-)vsfilter color compatibility.
@@ -228,7 +220,7 @@ index b8be3cf..c3023bf 100644
      bool force_601 = opts->ass_vsfilter_color_compat == 3;
      ASS_Track *track = ctx->ass_track;
      static const int ass_csp[] = {
-@@ -1255,7 +1259,7 @@ static void mangle_colors(struct sd *sd, struct sub_bitmaps *parts)
+@@ -1173,7 +1177,7 @@ static void mangle_colors(struct sd *sd, struct sub_bitmaps *parts)
          trackcsp = YCBCR_BT601_TV;
      // NONE is a bit random, but the intention is: don't modify colors.
      if (trackcsp == YCBCR_NONE)
@@ -237,7 +229,7 @@ index b8be3cf..c3023bf 100644
      if (trackcsp < MP_ARRAY_SIZE(ass_csp))
          csp = ass_csp[trackcsp];
      if (trackcsp <  MP_ARRAY_SIZE(ass_levels))
-@@ -1266,7 +1270,7 @@ static void mangle_colors(struct sd *sd, struct sub_bitmaps *parts)
+@@ -1184,7 +1188,7 @@ static void mangle_colors(struct sd *sd, struct sub_bitmaps *parts)
      }
      // Unknown colorspace (either YCBCR_UNKNOWN, or a valid value unknown to us)
      if (!csp || !levels)
@@ -246,7 +238,7 @@ index b8be3cf..c3023bf 100644
  
      struct mp_image_params params = ctx->video_params;
  
-@@ -1279,7 +1283,7 @@ static void mangle_colors(struct sd *sd, struct sub_bitmaps *parts)
+@@ -1197,7 +1201,7 @@ static void mangle_colors(struct sd *sd, struct sub_bitmaps *parts)
  
      if ((csp == params.repr.sys && levels == params.repr.levels) ||
              params.repr.sys == PL_COLOR_SYSTEM_RGB) // Even VSFilter doesn't mangle on RGB video
@@ -255,7 +247,7 @@ index b8be3cf..c3023bf 100644
  
      bool basic_conv = params.repr.sys == PL_COLOR_SYSTEM_BT_709 &&
                        params.repr.levels == PL_COLOR_LEVELS_LIMITED &&
-@@ -1288,7 +1292,10 @@ static void mangle_colors(struct sd *sd, struct sub_bitmaps *parts)
+@@ -1206,7 +1210,10 @@ static void mangle_colors(struct sd *sd, struct sub_bitmaps *parts)
  
      // With "basic", only do as much as needed for basic compatibility.
      if (opts->ass_vsfilter_color_compat == 1 && !basic_conv)
@@ -267,7 +259,7 @@ index b8be3cf..c3023bf 100644
  
      if (params.repr.sys != ctx->last_params.repr.sys ||
          params.repr.levels != ctx->last_params.repr.levels)
-@@ -1330,6 +1337,7 @@ static void mangle_colors(struct sd *sd, struct sub_bitmaps *parts)
+@@ -1248,6 +1255,7 @@ static void mangle_colors(struct sd *sd, struct sub_bitmaps *parts)
          mp_map_fixp_color(&vs2rgb, 8, yuv, 8, rgb);
          sb->libass.color = MP_ASS_RGBA(rgb[0], rgb[1], rgb[2], a);
      }

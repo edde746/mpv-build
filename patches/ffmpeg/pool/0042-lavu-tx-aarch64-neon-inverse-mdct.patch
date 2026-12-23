@@ -2,9 +2,9 @@ Subject: [PATCH] lavu/tx: AArch64 NEON inverse MDCT (backport)
 
 Backport of FFmpeg master a122b3c3b66f ("lavu/tx: add AArch64 NEON
 inverse MDCT") and 31d17a6cac2b ("lavu/tx: contiguous fast path for the
-AArch64 inverse MDCT pre-rotation"), Lynne, 2026-06-04, onto 8.0.1:
+AArch64 inverse MDCT pre-rotation"), Lynne, 2026-06-04, onto release/8.0:
 the codelet, its init and the asm are master's, unchanged; the context
-differs (8.0.1 has no fft15/pfa codelets) and the init file gains the
+differs (8.0 has no fft15/pfa codelets) and the init file gains the
 libavutil/mem.h include master got with the pfa codelet.
 
 FFmpeg 8.0 runs every inverse MDCT on aarch64 through the C codelet

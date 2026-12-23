@@ -1,0 +1,44 @@
+From: edde746 <86283021+edde746@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 23:00:00 +0100
+Subject: [PATCH] sd_ass: a render without a time does not lose a change of size
+
+get_bitmaps() stores the OSD's size and margins, then returns early if there is
+no time to render for yet. The next render compared against the stored ones,
+found no change and left libass on the previous canvas: subtitles too large or
+too small and in the wrong place, until a seek or the next change of size.
+
+A VO that is replaced while a file opens does that. After a clip its container
+turns, played on a GL output, the next file's subtitles were drawn for the
+turned picture on the video plane: three times too large, partly outside it.
+
+A change now marks the renderer for configuration, which lasts until a render
+does it.
+
+test_sd_ass_resize.sh covers it. Not upstream (master of 2026-12-23).
+
+diff --git a/sub/sd_ass.c b/sub/sd_ass.c
+index 2ee35b2e8f..fb535863f1 100644
+--- a/sub/sd_ass.c
++++ b/sub/sd_ass.c
+@@ -764,8 +764,10 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
+     ASS_Renderer *renderer = ctx->ass_renderer;
+     struct sub_bitmaps *res = &(struct sub_bitmaps){0};
+ 
+-    // Always update the osd_res
+-    struct mp_osd_res old_osd = ctx->osd;
++    // Always update the osd_res. If nothing is rendered below, the renderer
++    // still has to be configured for it the next time.
++    if (!osd_res_equals(ctx->osd, dim))
++        ctx->ass_configured = false;
+     ctx->osd = dim;
+ 
+     if (pts == MP_NOPTS_VALUE || !renderer)
+@@ -788,7 +790,7 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
+         if (isnormal(par))
+             scale *= par;
+     }
+-    if (!ctx->ass_configured || !osd_res_equals(old_osd, ctx->osd)) {
++    if (!ctx->ass_configured) {
+         configure_ass(sd, &dim, converted, track);
+         ctx->ass_configured = true;
+     }

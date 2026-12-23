@@ -99,10 +99,10 @@ Folded in, in series order:
     (its vo_mediacodec.c side; the rest, and its write-up, stay in that patch)
 
 diff --git a/DOCS/man/vo.rst b/DOCS/man/vo.rst
-index 814e1e4..2206d5d 100644
+index 06413021c9..d32cb555f5 100644
 --- a/DOCS/man/vo.rst
 +++ b/DOCS/man/vo.rst
-@@ -723,6 +723,77 @@ Available video output drivers are:
+@@ -687,6 +687,77 @@ Available video output drivers are:
          :yes:   Attempt to enable VRR, whether the capability is reported or not.
          :auto:  Attempt to enable VRR if support is reported.
  
@@ -181,10 +181,10 @@ index 814e1e4..2206d5d 100644
      Renders ``IMGFMT_MEDIACODEC`` frames directly to an ``android.view.Surface``.
      Requires ``--hwdec=mediacodec`` for hardware decoding, along with
 diff --git a/meson.build b/meson.build
-index f53ce48..b5929ab 100644
+index 619eacbd04..88e6e70792 100644
 --- a/meson.build
 +++ b/meson.build
-@@ -475,6 +475,7 @@ if features['android']
+@@ -504,6 +504,7 @@ if features['android']
      sources += files('misc/jni.c',
                       'osdep/android/strnlen.c',
                       'video/out/android_common.c',
@@ -193,7 +193,7 @@ index f53ce48..b5929ab 100644
  endif
  
 diff --git a/video/out/vo.c b/video/out/vo.c
-index 36db5a6..2913f0d 100644
+index e19186c08d..c5f603d522 100644
 --- a/video/out/vo.c
 +++ b/video/out/vo.c
 @@ -47,6 +47,7 @@
@@ -204,7 +204,7 @@ index 36db5a6..2913f0d 100644
  extern const struct vo_driver video_out_mediacodec_embed;
  extern const struct vo_driver video_out_x11;
  extern const struct vo_driver video_out_vdpau;
-@@ -87,6 +88,7 @@ static const struct vo_driver *const video_out_drivers[] =
+@@ -90,6 +91,7 @@ static const struct vo_driver *const video_out_drivers[] =
      &video_out_xv,
  #endif
  #if HAVE_ANDROID
@@ -214,7 +214,7 @@ index 36db5a6..2913f0d 100644
  #if HAVE_SDL2_VIDEO
 diff --git a/video/out/vo_mediacodec.c b/video/out/vo_mediacodec.c
 new file mode 100644
-index 0000000..8c110b8
+index 0000000000..55d1d26702
 --- /dev/null
 +++ b/video/out/vo_mediacodec.c
 @@ -0,0 +1,3461 @@
@@ -807,7 +807,7 @@ index 0000000..8c110b8
 +static struct mp_osd_res mediacodec_osd_geometry(
 +    struct mediacodec_geometry geometry, int w, int h)
 +{
-+    struct mp_osd_res res = {.w = w, .h = h, .display_par = 1};
++    struct mp_osd_res res = {.w = w, .h = h, .display_par = 1, .srgb_plane = true};
 +    if (!geometry.viewport_w || !geometry.viewport_h || w <= 0 || h <= 0)
 +        return res;
 +
@@ -3009,7 +3009,7 @@ index 0000000..8c110b8
 +
 +    // Initial preparation horizon, independent of the codec submission lead.
 +    p->queue_offset = MP_TIME_MS_TO_NS(50);
-+    vo_set_queue_params(vo, p->queue_offset, 1);
++    vo_set_queue_params(vo, p->queue_offset, 1, 2);
 +
 +    return 0;
 +}
@@ -3140,7 +3140,7 @@ index 0000000..8c110b8
 +        return;
 +
 +    p->queue_offset = offset;
-+    vo_set_queue_params(vo, offset, 1);
++    vo_set_queue_params(vo, offset, 1, 2);
 +    if (period) {
 +        MP_VERBOSE(vo, "Timed release: %.3f Hz, prepare %.1f ms, codec %.1f ms ahead.\n",
 +                   1e9 / period, offset / 1e6, MEDIACODEC_CODEC_LEAD_NS / 1e6);

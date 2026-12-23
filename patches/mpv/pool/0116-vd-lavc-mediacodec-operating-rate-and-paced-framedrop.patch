@@ -1,8 +1,8 @@
 diff --git a/filters/f_decoder_wrapper.c b/filters/f_decoder_wrapper.c
-index 05cbe98..defaa73 100644
+index a27bad8061..585e4bf264 100644
 --- a/filters/f_decoder_wrapper.c
 +++ b/filters/f_decoder_wrapper.c
-@@ -149,6 +149,10 @@ const struct m_sub_options dec_wrapper_conf = {
+@@ -150,6 +150,10 @@ const struct m_sub_options dec_wrapper_conf = {
      },
  };
  
@@ -13,7 +13,7 @@ index 05cbe98..defaa73 100644
  struct priv {
      struct mp_log *log;
      struct sh_stream *header;
-@@ -190,6 +194,16 @@ struct priv {
+@@ -191,6 +195,16 @@ struct priv {
      int has_broken_decoded_pts;
  
      int packets_without_output; // number packets sent without frame received
@@ -30,17 +30,17 @@ index 05cbe98..defaa73 100644
  
      // Final PTS of previously decoded frame
      double pts;
-@@ -232,7 +246,8 @@ struct priv {
+@@ -234,7 +248,8 @@ struct priv {
      bool attached_picture;
      bool pts_reset;
      int attempt_framedrops; // try dropping this many frames
 -    int dropped_frames; // total frames _probably_ dropped
 +    int dropped_frames; // total frames dropped: exact from a decoder that
 +                        // counts its own, else probably
- };
+     int extra_hw_frames; // extra surfaces retained outside the decoder
  
- static int decoder_list_help(struct mp_log *log, const m_option_t *opt,
-@@ -332,6 +347,7 @@ static void decf_reset(struct mp_filter *f)
+     // --- Decoder group.
+@@ -345,6 +360,7 @@ static void decf_reset(struct mp_filter *f)
      p->pts_reset = false;
      p->attempt_framedrops = 0;
      p->dropped_frames = 0;
@@ -48,7 +48,7 @@ index 05cbe98..defaa73 100644
      mp_mutex_unlock(&p->cache_lock);
  
      p->coverart_returned = 0;
-@@ -923,10 +939,28 @@ static void feed_packet(struct priv *p)
+@@ -1013,10 +1029,28 @@ static void feed_packet(struct priv *p)
          int framedrop_type = 0;
  
          mp_mutex_lock(&p->cache_lock);
@@ -79,7 +79,7 @@ index 05cbe98..defaa73 100644
          if (start_pts != MP_NOPTS_VALUE && packet && p->play_dir > 0 &&
              packet->pts < start_pts - .005 && !p->has_broken_packet_pts)
              framedrop_type = 2;
-@@ -1027,7 +1061,29 @@ static void read_frame(struct priv *p)
+@@ -1122,7 +1156,29 @@ static void read_frame(struct priv *p)
      if (p->attached_picture && frame.type == MP_FRAME_VIDEO)
          p->decoded_coverart = frame;
      if (p->attempt_framedrops) {
@@ -111,7 +111,7 @@ index 05cbe98..defaa73 100644
          p->dropped_frames += dropped;
      }
 diff --git a/filters/f_decoder_wrapper.h b/filters/f_decoder_wrapper.h
-index 2dda025..216dc52 100644
+index d799f45767..ba3dbf234d 100644
 --- a/filters/f_decoder_wrapper.h
 +++ b/filters/f_decoder_wrapper.h
 @@ -19,6 +19,7 @@
@@ -122,7 +122,7 @@ index 2dda025..216dc52 100644
  
  #include "filter.h"
  
-@@ -67,6 +68,15 @@ struct mp_decoder_list *audio_decoder_list(void);
+@@ -71,6 +72,15 @@ struct mp_decoder_list *audio_decoder_list(void);
  // This is automatically unset if the target is reached, or on reset.
  void mp_decoder_wrapper_set_start_pts(struct mp_decoder_wrapper *d, double pts);
  
@@ -138,9 +138,9 @@ index 2dda025..216dc52 100644
  enum dec_ctrl {
      VDCTRL_FORCE_HWDEC_FALLBACK, // force software decoding fallback
      VDCTRL_GET_HWDEC,
-@@ -75,6 +85,10 @@ enum dec_ctrl {
-     // framedrop mode: 0=none, 1=standard, 2=hrseek
-     VDCTRL_SET_FRAMEDROP,
+@@ -81,6 +91,10 @@ enum dec_ctrl {
+     // int*: extra hw surfaces retained
+     VDCTRL_SET_EXTRA_HW_FRAMES,
      VDCTRL_CHECK_FORCED_EOF,
 +    // arg: struct vd_framedrop_stats*. CONTROL_TRUE only from a decoder that
 +    // counts its own drops; everything else keeps the packet-counting
@@ -150,10 +150,10 @@ index 2dda025..216dc52 100644
  
  int mp_decoder_wrapper_control(struct mp_decoder_wrapper *d,
 diff --git a/video/decode/vd_lavc.c b/video/decode/vd_lavc.c
-index 31070e7..20b2702 100644
+index 2466c03e47..a975f93020 100644
 --- a/video/decode/vd_lavc.c
 +++ b/video/decode/vd_lavc.c
-@@ -143,6 +143,7 @@ struct hwdec_opts {
+@@ -151,6 +151,7 @@ struct hwdec_opts {
      int hwdec_image_format;
      int hwdec_extra_frames;
      int hwdec_threads;
@@ -161,7 +161,7 @@ index 31070e7..20b2702 100644
  };
  
  const struct m_sub_options hwdec_conf = {
-@@ -160,6 +161,13 @@ const struct m_sub_options hwdec_conf = {
+@@ -168,6 +169,13 @@ const struct m_sub_options hwdec_conf = {
              {"no", INT_MAX}, {"yes", 1}), M_RANGE(1, INT_MAX),
              .flags = UPDATE_HWDEC},
          {"hwdec-threads", OPT_INT(hwdec_threads), M_RANGE(0, DBL_MAX)},
@@ -175,16 +175,16 @@ index 31070e7..20b2702 100644
          {"vd-lavc-software-fallback", OPT_REPLACED("hwdec-software-fallback")},
          {0}
      },
-@@ -219,6 +227,8 @@ typedef struct lavc_ctx {
- 
+@@ -225,6 +233,8 @@ typedef struct lavc_ctx {
      bool intra_only;
      int framedrop_flags;
+     int extra_hw_frames_hint; // VDCTRL_SET_EXTRA_HW_FRAMES
 +    // --hwdec-mediacodec-operating-rate as last handed to the decoder.
 +    int applied_operating_rate;
  
      bool hw_probing;
      struct demux_packet **sent_packets;
-@@ -839,6 +849,19 @@ static void init_avctx(struct mp_filter *vd)
+@@ -865,6 +875,19 @@ static void init_avctx(struct mp_filter *vd)
  
      mp_set_avopts(vd->log, avctx, lavc_param->avopts);
  
@@ -204,7 +204,7 @@ index 31070e7..20b2702 100644
      // Do this after the above avopt handling in case it changes values
      ctx->skip_frame = avctx->skip_frame;
  
-@@ -1154,6 +1177,27 @@ fallback:
+@@ -1210,6 +1233,27 @@ fallback:
      return avcodec_default_get_buffer2(avctx, pic, flags);
  }
  
@@ -232,7 +232,7 @@ index 31070e7..20b2702 100644
  static void prepare_decoding(struct mp_filter *vd)
  {
      vd_ffmpeg_ctx *ctx = vd->priv;
-@@ -1163,6 +1207,9 @@ static void prepare_decoding(struct mp_filter *vd)
+@@ -1219,6 +1263,9 @@ static void prepare_decoding(struct mp_filter *vd)
      if (!avctx)
          return;
  
@@ -242,7 +242,7 @@ index 31070e7..20b2702 100644
      int drop = ctx->framedrop_flags;
      if (drop == 1) {
          avctx->skip_frame = opts->framedrop;    // normal framedrop
-@@ -1410,6 +1457,17 @@ static int control(struct mp_filter *vd, enum dec_ctrl cmd, void *arg)
+@@ -1478,6 +1525,17 @@ static int control(struct mp_filter *vd, enum dec_ctrl cmd, void *arg)
          *(bool *)arg = ctx->force_eof;
          return CONTROL_TRUE;
      }

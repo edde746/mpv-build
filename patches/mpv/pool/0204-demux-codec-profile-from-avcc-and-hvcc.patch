@@ -15,7 +15,7 @@ named the way the decoder names the SPS they were written from, so the
 answer the decoder replaces it with once it runs is the same.
 
 diff --git a/common/av_common.c b/common/av_common.c
-index af72b54..623128a 100644
+index b3ca3d3..defb1c6 100644
 --- a/common/av_common.c
 +++ b/common/av_common.c
 @@ -411,6 +411,53 @@ void mp_free_av_packet(AVPacket **pkt)
@@ -73,25 +73,25 @@ index af72b54..623128a 100644
  {
      c->codec_profile = av_get_profile_name(avctx->codec, avctx->profile);
 diff --git a/common/av_common.h b/common/av_common.h
-index b019aa8..a5475c5 100644
+index 1947f68..f723496 100644
 --- a/common/av_common.h
 +++ b/common/av_common.h
-@@ -52,5 +52,8 @@ int mp_set_avopts(struct mp_log *log, void *avobj, char **kv);
- int mp_set_avopts_pos(struct mp_log *log, void *avobj, void *posargs, char **kv);
+@@ -53,5 +53,8 @@ int mp_set_avopts_pos(struct mp_log *log, void *avobj, void *posargs, char **kv)
  void mp_free_av_packet(AVPacket **pkt);
  void mp_codec_info_from_av(const AVCodecContext *avctx, struct mp_codec_params *c);
+ void mp_codec_info_from_avcodecpar(const AVCodecParameters *avcodecpar, struct mp_codec_params *c);
 +const char *mp_codec_profile_from_extradata(const char *codec,
 +                                            const unsigned char *extradata,
 +                                            int extradata_size);
  
  #endif
 diff --git a/demux/demux_lavf.c b/demux/demux_lavf.c
-index 7013dbd..b95bba9 100644
+index be8d551..675d280 100644
 --- a/demux/demux_lavf.c
 +++ b/demux/demux_lavf.c
-@@ -821,6 +821,14 @@ static void handle_new_stream(demuxer_t *demuxer, int i)
+@@ -888,6 +888,14 @@ static void handle_new_stream(demuxer_t *demuxer, int i)
          sh->ff_index = st->index;
-         sh->codec->codec = mp_codec_from_av_codec_id(codec->codec_id);
+         mp_codec_info_from_avcodecpar(codec, sh->codec);
          sh->codec->codec_tag = codec->codec_tag;
 +        if (codec->codec_type == AVMEDIA_TYPE_VIDEO) {
 +            // Known before decoding for containers that carry an avcC or
@@ -101,14 +101,14 @@ index 7013dbd..b95bba9 100644
 +                : mp_codec_profile_from_extradata(sh->codec->codec, codec->extradata,
 +                                                  codec->extradata_size);
 +        }
-         sh->codec->lav_codecpar = avcodec_parameters_alloc();
-         if (sh->codec->lav_codecpar)
-             avcodec_parameters_copy(sh->codec->lav_codecpar, codec);
+         AVCodecParameters **lavp = talloc_ptrtype(sh->codec, lavp);
+         talloc_set_destructor(lavp, avcodec_par_destructor);
+         *lavp = avcodec_parameters_alloc();
 diff --git a/demux/demux_mkv.c b/demux/demux_mkv.c
-index 501d20e..16aeda7 100644
+index 262f64f..87bd0eb 100644
 --- a/demux/demux_mkv.c
 +++ b/demux/demux_mkv.c
-@@ -1700,6 +1700,8 @@ static int demux_mkv_open_video(demuxer_t *demuxer, mkv_track_t *track)
+@@ -1738,6 +1738,8 @@ static int demux_mkv_open_video(demuxer_t *demuxer, mkv_track_t *track, int idx)
  
      sh_v->extradata = talloc_memdup(sh_v, extradata, extradata_size);
      sh_v->extradata_size = extradata_size;

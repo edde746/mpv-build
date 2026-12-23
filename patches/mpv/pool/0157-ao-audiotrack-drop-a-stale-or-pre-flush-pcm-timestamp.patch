@@ -24,9 +24,37 @@ initialize time), Kodi (m_flushTime) and VLC 3 (i_play_time) do. Without
 that, a HAL serving it could have it rejected as ahead of the head and
 hold the timestamp off for the whole backoff.
 
+A timestamp from before an underrun counts the gap the mixer inserted as
+played audio. It was kept, and only clamped once it passed the frames
+written, until the next fetch up to 3 s later: after 0.4-0.9 s without a
+write a Pixel 7 reported its audio 65-600 ms early for up to 2.9 s. It is
+now dropped as soon as the track's underrun count moves, or the timestamp
+passes the frames written, and requalified from fresh fetches; the head
+and the pipeline keep the clock meanwhile. media3 resets its poller on the
+second condition (bc0652cb54), which alone misses a gap that starts while
+the pipeline still plays or that the writer has refilled since. A
+timestamp ahead by more than a whole track keeps the backoff.
+
+A PCM track on a direct output, where Amlogic boxes play 5.1 and 7.1 in
+16 bits, starts its counters over when a route change has the framework
+replace the track under AudioTrack: written_frames went on counting what
+the old one held, and the delay stood at the 2 s cap until the next seek.
+A framePosition that goes back by more than 100 ms within an epoch now
+has the worker replace the track, and one that puts more in flight than
+the track holds is fetched again at once instead of within 3 s, which
+also covers the frames a mixed track loses to a route change. Only a
+counter that has advanced in the epoch can go back: one that a flush
+froze, and that starts over once it runs again, lost nothing.
+
 --- a/audio/out/ao_audiotrack.c
 +++ b/audio/out/ao_audiotrack.c
-@@ -194,21 +194,22 @@ struct priv {
+@@ -189,26 +189,29 @@ struct priv {
+     bool timestamp_set;
+     int timestamp_stable;
+     uint32_t timestamp_last_fpos;
++    bool ts_advanced; // it moved this epoch; a flush can leave one frozen
+     // Backoff after a distrusted timestamp: no fetch before this mp_raw_time.
+     int64_t timestamp_retry_ns;
  
      uint32_t written_frames; /* requires uint32_t rollover semantics */
  
@@ -50,13 +78,14 @@ hold the timestamp off for the whole backoff.
      uint32_t last_head_raw;    // previous raw head, for reset/wrap detection
 -    uint32_t ts_offset;        // a stale framePosition's bias, else 0
 +    int64_t ts_epoch_ns;       // CLOCK_MONOTONIC when this epoch began
++    int ts_underruns;          // the track's underrun count at the last PCM pass
      bool head_reset_pending;   // anchor the head counter on its next read
 -    bool ts_reset_pending;     // anchor the timestamp counter on its next fetch
 +    bool ts_reset_pending;     // check the timestamp against the head next fetch
      int64_t latency_warn_ns;   // rate limit for the delay tripwire
      int track_frames;          // the PCM track's frameCount, for getLatency()
  
-@@ -1164,6 +1165,16 @@ static void AudioTrack_thdReset(struct priv *p)
+@@ -813,6 +816,16 @@ static void AudioTrack_thdReset(struct priv *p)
      p->thd_group_units = 0;
  }
  
@@ -73,7 +102,7 @@ hold the timestamp off for the whole backoff.
  // Forget everything derived from the current track's buffer and clock: what
  // stop() needs after a flush, and what a replacement track needs from zero.
  static void AudioTrack_resetClock(struct priv *p)
-@@ -1172,7 +1183,7 @@ static void AudioTrack_resetClock(struct priv *p)
+@@ -821,11 +834,12 @@ static void AudioTrack_resetClock(struct priv *p)
      p->written_frames = 0;
      p->head_offset = 0;
      p->last_head_raw = 0;
@@ -82,7 +111,12 @@ hold the timestamp off for the whole backoff.
      p->timestamp_fetched = 0;
      p->timestamp_set = false;
      p->timestamp_stable = 0;
-@@ -1330,14 +1341,15 @@ static bool head_jump_is_wrap(struct ao *ao, uint32_t last_raw)
+     p->timestamp_last_fpos = 0;
++    p->ts_advanced = false;
+     p->timestamp_retry_ns = 0;
+     p->pcm_written = 0;
+     p->pcm_pending = 0;
+@@ -980,14 +994,22 @@ static bool head_jump_is_wrap(struct ao *ao, uint32_t last_raw)
      return last_raw >= UINT32_MAX - 2 * (uint32_t)head_rate(ao);
  }
  
@@ -90,22 +124,56 @@ hold the timestamp off for the whole backoff.
 -// mp_raw_time_ns() is CLOCK_MONOTONIC_RAW wherever that exists. NTP slews
 -// the one and not the other, so they drift apart over the uptime.
 -static int64_t monotonic_now_ns(void)
-+// Leave the timestamp unused for 3 s and check the next one against the
-+// head. The backoff keeps a HAL whose timestamps stay wrong from flapping the
-+// latency term between the two clocks.
-+static void AudioTrack_distrustTimestamp(struct priv *p, int64_t now)
++// Leave the timestamp unused until fresh fetches show it advancing.
++static void AudioTrack_requalifyTimestamp(struct priv *p)
  {
 -    struct timespec ts = {0};
 -    clock_gettime(CLOCK_MONOTONIC, &ts);
 -    return ts.tv_sec * INT64_C(1000000000) + ts.tv_nsec;
++    p->timestamp_fetched = 0;
++    p->timestamp_set = false;
++    p->timestamp_stable = 0;
++}
++
++// Leave the timestamp unused for 3 s. The backoff keeps a HAL whose
++// timestamps stay wrong from flapping the latency term between the two clocks.
++static void AudioTrack_distrustTimestamp(struct priv *p, int64_t now)
++{
++    p->ts_advanced = false;
 +    p->timestamp_set = false;
 +    p->timestamp_stable = 0;
 +    p->timestamp_retry_ns = now + MP_TIME_S_TO_NS(3);
-+    p->ts_reset_pending = true;
  }
  
  static uint32_t AudioTrack_getPlaybackHeadPosition(struct ao *ao,
-@@ -1364,7 +1376,11 @@ static uint32_t AudioTrack_getPlaybackHeadPosition(struct ao *ao,
+@@ -1002,38 +1024,59 @@ static uint32_t AudioTrack_getPlaybackHeadPosition(struct ao *ao,
+     int64_t mono_now = monotonic_now_ns(); // now, on the timestamp's clock
+     *sample_time = mp_time_ns_from_raw_time(now);
+     int state = MP_JNI_CALL_INT(p->audiotrack, AudioTrack.getPlayState);
++    const bool passthrough = p->format == AudioFormat.ENCODING_IEC61937 ||
++                             p->raw_passthrough;
++
++    // The mixer inserts a gap when it finds the track empty, and a timestamp
++    // from before it counts that gap as played audio. AudioFlinger notices
++    // while the pipeline below the track still plays, and the writer may
++    // have refilled the track by now, so the timestamp need not have passed
++    // written_frames (as below).
++    if (!passthrough && AudioTrack.getUnderrunCount) {
++        const int underruns = MP_JNI_CALL_INT(p->audiotrack, AudioTrack.getUnderrunCount);
++        if (underruns != p->ts_underruns)
++            AudioTrack_requalifyTimestamp(p);
++        p->ts_underruns = underruns;
++    }
+ 
+     int stable_count = 20;
+     int64_t wait = p->timestamp_stable < stable_count ? 50000000 : 3000000000;
+     bool fetched = false;
+ 
+-    if (state == AudioTrack.PLAYSTATE_PLAYING &&
+-        p->format != AudioFormat.ENCODING_IEC61937 && !p->raw_passthrough &&
++    if (state == AudioTrack.PLAYSTATE_PLAYING && !passthrough &&
+         now >= p->timestamp_retry_ns &&
+         (p->timestamp_fetched == 0 || now - p->timestamp_fetched >= wait)) {
          if (!p->timestamp_fetched)
              p->timestamp_stable = 0;
  
@@ -117,8 +185,21 @@ hold the timestamp off for the whole backoff.
 +            MP_JNI_GET_LONG(p->timestamp, AudioTimestamp.nanoTime) >= p->ts_epoch_ns) {
              uint32_t fpos = 0xFFFFFFFFL & MP_JNI_GET_LONG(p->timestamp, AudioTimestamp.framePosition);
              int64_t time2 = MP_JNI_GET_LONG(p->timestamp, AudioTimestamp.nanoTime);
++            // A counter that was good for this epoch starts over when a route
++            // change has the framework replace a direct output's track under
++            // this one: the frames the old one held are gone, how many is not
++            // told, and written_frames counts them for good. Start over too.
++            if (p->ts_advanced && fpos < p->timestamp_last_fpos &&
++                p->timestamp_last_fpos - fpos > (uint32_t)ao->samplerate / 10 &&
++                !head_jump_is_wrap(ao, p->timestamp_last_fpos))
++            {
++                MP_WARN(ao, "timestamp position %u -> %u: the output changed; "
++                        "recreating the AudioTrack\n", p->timestamp_last_fpos, fpos);
++                atomic_store(&p->recreate_requested, true);
++            }
              // Some HALs (Shield after a flush) keep a frozen framePosition
-@@ -1373,15 +1389,6 @@ static uint32_t AudioTrack_getPlaybackHeadPosition(struct ao *ao,
+             // under a fresh nanoTime; only an advancing timestamp is trusted.
+             bool advancing = time2 != 0 && fpos != 0 &&
                               p->timestamp_fetched != 0 && fpos != p->timestamp_last_fpos;
              p->timestamp_fetched = now;
              fetched = true;
@@ -133,8 +214,11 @@ hold the timestamp off for the whole backoff.
 -            }
              p->timestamp_last_fpos = fpos;
              if (advancing && !p->ts_reset_pending) {
++                p->ts_advanced = true;
                  p->timestamp_set = true;
-@@ -1404,7 +1411,6 @@ static uint32_t AudioTrack_getPlaybackHeadPosition(struct ao *ao,
+                 if (p->timestamp_stable < stable_count)
+                     p->timestamp_stable++;
+@@ -1054,7 +1097,6 @@ static uint32_t AudioTrack_getPlaybackHeadPosition(struct ao *ao,
          if (time == 0) {
              pos = 0;
          } else {
@@ -142,27 +226,53 @@ hold the timestamp off for the whole backoff.
              if (state == AudioTrack.PLAYSTATE_PLAYING) {
                  // Add the frames since the timestamp modulo 2^32, as the
                  // counter itself counts: a double sum converted back to
-@@ -1414,17 +1420,11 @@ static uint32_t AudioTrack_getPlaybackHeadPosition(struct ao *ao,
+@@ -1063,20 +1105,24 @@ static uint32_t AudioTrack_getPlaybackHeadPosition(struct ao *ao,
+                 int64_t elapsed = (int64_t)((double)(mono_now - time) / 1e9 * ao->samplerate);
                  pos += (uint32_t)elapsed;
              }
-             // A timestamp ahead of everything ever written is stale, not
+-            // A timestamp ahead of everything ever written is stale, not
 -            // fast: distrust it and fall back to the head. The retry backoff
 -            // keeps a permanently skewed HAL from flapping the latency term.
-+            // fast: distrust it and fall back to the head.
-             uint32_t slack = p->chunksize / ao->sstride +
-                              p->size / ao->sstride;
-             if ((int32_t)(pos - p->written_frames) > (int32_t)slack) {
+-            uint32_t slack = p->chunksize / ao->sstride +
+-                             p->size / ao->sstride;
+-            if ((int32_t)(pos - p->written_frames) > (int32_t)slack) {
 -                p->timestamp_set = false;
--                p->timestamp_stable = 0;
++            // Nothing past written_frames can have played. Within a track's
++            // worth of it the track ran dry, and the timestamp was carried
++            // on across the gap: kept, it would count that gap as played
++            // audio until the next fetch, up to 3 s away. Farther ahead it
++            // is stale, not fast. Fall back to the head either way.
++            const int32_t slack = p->chunksize / ao->sstride +
++                                  p->size / ao->sstride;
++            const int32_t over = (int32_t)(pos - p->written_frames);
++            if (over > slack) {
++                AudioTrack_distrustTimestamp(p, now);
++            } else if (over > 0) {
++                AudioTrack_requalifyTimestamp(p);
++            } else if (-over > p->track_frames + ao->samplerate / 5) {
++                // More than the track holds, with a common pipeline: the
++                // output may have changed since. Fetch the next ones soon.
+                 p->timestamp_stable = 0;
 -                p->timestamp_retry_ns = now + MP_TIME_S_TO_NS(3);
 -                // Re-anchor on the next fetch: a skewed timestamp recovers
 -                // against the head instead of flapping every retry.
 -                p->ts_reset_pending = true;
-+                AudioTrack_distrustTimestamp(p, now);
-                 use_timestamp = false;
+-                use_timestamp = false;
              }
++            use_timestamp = over <= 0;
          }
-@@ -1481,18 +1481,23 @@ static uint32_t AudioTrack_getPlaybackHeadPosition(struct ao *ao,
+         //MP_VERBOSE(ao, "position = %u via getTimestamp (state = %d / time= %"PRId64")\n", pos, state, time);
+     }
+@@ -1094,8 +1140,6 @@ static uint32_t AudioTrack_getPlaybackHeadPosition(struct ao *ao,
+         // keep it reads on every pass, as it always did: before the first
+         // one, and after each reset of the smoothing - a flush, a pause, a
+         // resume, a counter that restarted.
+-        const bool passthrough = p->format == AudioFormat.ENCODING_IEC61937 ||
+-                                 p->raw_passthrough;
+         p->head_fresh = !(passthrough && !p->head_reset_pending && p->smooth_count &&
+                           mp_time_ns() - p->smooth_sampled < HEAD_SAMPLE_NS);
+         uint32_t raw = p->last_head_raw;
+@@ -1134,18 +1178,23 @@ static uint32_t AudioTrack_getPlaybackHeadPosition(struct ao *ao,
              // consumed. A counter the flush restarted trails the head:
              // AudioTrack::getTimestamp counts it from the head's own zero
              // and withholds it, or holds it at 0, until the first frame is
@@ -197,3 +307,23 @@ hold the timestamp off for the whole backoff.
          }
          //MP_VERBOSE(ao, "playbackHeadPosition = %u (offset=%u)\n", raw, p->head_offset);
      }
+@@ -3315,6 +3364,8 @@ static MP_THREAD_VOID ao_thread(void *arg)
+             // JNI queries can block. Use the playhead's reference instant,
+             // not the time before the query (or after a later latency query).
+             double delay = AudioTrack_getLatency(ao, &ts);
++            if (atomic_load(&p->recreate_requested))
++                continue;
+             ts += MP_TIME_S_TO_NS(read_samples / (double)(ao->samplerate));
+             ts += MP_TIME_S_TO_NS(delay);
+             if (p->ka_enabled &&
+@@ -4250,9 +4301,7 @@ static bool set_pause(struct ao *ao, bool paused)
+     // from fresh fetches, as at a start, and restart the smoothing from the
+     // head after the resume. Nothing was flushed, so the epoch anchors stand.
+     mp_mutex_lock(&p->lock);
+-    p->timestamp_fetched = 0;
+-    p->timestamp_set = false;
+-    p->timestamp_stable = 0;
++    AudioTrack_requalifyTimestamp(p);
+     AudioTrack_resetPlayheadSmoothing(p);
+     p->step_anchored = false;
+     if (p->head_reuses) {

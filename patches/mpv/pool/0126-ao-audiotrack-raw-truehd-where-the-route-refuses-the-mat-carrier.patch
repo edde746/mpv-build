@@ -1,5 +1,5 @@
 diff --git a/audio/out/ao_audiotrack.c b/audio/out/ao_audiotrack.c
-index 8a469af..e4e098a 100644
+index ac171c621c..25b9e4fe1a 100644
 --- a/audio/out/ao_audiotrack.c
 +++ b/audio/out/ao_audiotrack.c
 @@ -131,6 +131,22 @@ struct priv {
@@ -25,7 +25,7 @@ index 8a469af..e4e098a 100644
      // Route polling for passthrough tracks (see AudioTrack_checkRouteChange)
      jint routed_device;      // 0 = none observed yet
      bool routing_lost;
-@@ -341,6 +357,7 @@ static struct JNIAudioFormat {
+@@ -339,6 +355,7 @@ static struct JNIAudioFormat {
      jint ENCODING_E_AC3;
      jint ENCODING_DTS;
      jint ENCODING_DTS_HD;
@@ -33,7 +33,7 @@ index 8a469af..e4e098a 100644
      jint CHANNEL_OUT_MONO;
      jint CHANNEL_OUT_STEREO;
      jint CHANNEL_OUT_FRONT_CENTER;
-@@ -360,6 +377,7 @@ static const struct MPJniField AudioFormat_mapping[] = {
+@@ -358,6 +375,7 @@ static const struct MPJniField AudioFormat_mapping[] = {
      {"ENCODING_E_AC3", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(ENCODING_E_AC3), 0},
      {"ENCODING_DTS", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(ENCODING_DTS), 0},
      {"ENCODING_DTS_HD", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(ENCODING_DTS_HD), 0},
@@ -41,7 +41,7 @@ index 8a469af..e4e098a 100644
      {"CHANNEL_OUT_MONO", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(CHANNEL_OUT_MONO), 1},
      {"CHANNEL_OUT_STEREO", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(CHANNEL_OUT_STEREO), 1},
      {"CHANNEL_OUT_FRONT_CENTER", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(CHANNEL_OUT_FRONT_CENTER), 1},
-@@ -393,14 +411,18 @@ static const struct MPJniField AudioFormatBuilder_mapping[] = {
+@@ -391,14 +409,18 @@ static const struct MPJniField AudioFormatBuilder_mapping[] = {
  
  static struct JNIAudioManager {
      jclass clazz;
@@ -60,7 +60,7 @@ index 8a469af..e4e098a 100644
      {0}
  };
  #undef OFFSET
-@@ -624,6 +646,21 @@ static void AudioTrack_resetPlayheadSmoothing(struct priv *p)
+@@ -622,6 +644,21 @@ static void AudioTrack_resetPlayheadSmoothing(struct priv *p)
      p->step_resets++;
  }
  
@@ -82,7 +82,7 @@ index 8a469af..e4e098a 100644
  // Forget everything derived from the current track's buffer and clock: what
  // stop() needs after a flush, and what a replacement track needs from zero.
  static void AudioTrack_resetClock(struct priv *p)
-@@ -644,6 +681,7 @@ static void AudioTrack_resetClock(struct priv *p)
+@@ -642,6 +679,7 @@ static void AudioTrack_resetClock(struct priv *p)
      p->raw_have_byte = false;
      p->raw_pending = 0;
      p->raw_input_len = 0;
@@ -90,7 +90,7 @@ index 8a469af..e4e098a 100644
      AudioTrack_resetPlayheadSmoothing(p);
      p->step_anchored = false;
      // The worker sets write_outstanding before the JNI call a stop/reset can
-@@ -1056,6 +1094,27 @@ static double AudioTrack_getLatency(struct ao *ao, int64_t *sample_time)
+@@ -1054,6 +1092,27 @@ static double AudioTrack_getLatency(struct ao *ao, int64_t *sample_time)
  #define IEC61937_DTS3  0x0d
  #define IEC61937_DTSHD 0x11
  #define IEC61937_EAC3  0x15
@@ -118,7 +118,7 @@ index 8a469af..e4e098a 100644
  
  // The DTS type IV burst payload: libavformat's 10-byte start code, the
  // packet size (big-endian), then the whole core+substream packet.
-@@ -1106,60 +1165,290 @@ static int raw_buffer_budget(int format)
+@@ -1104,60 +1163,289 @@ static int raw_buffer_budget(int format)
          // The 8-channel 192 kHz carrier bounds a 512-sample MA frame at 32 KiB
          // (spdifenc: pkt_offset - preamble); 1.4 s at HRA's 1.5 Mb/s floor.
          return 8 * 32768;
@@ -291,8 +291,7 @@ index 8a469af..e4e098a 100644
 +                "track failed earlier; decoding\n");
 +        return 0;
 +    }
-+    if (!p->cfg_raw_passthrough || !AudioFormat.ENCODING_DOLBY_TRUEHD ||
-+        !AudioTrack.writeBufferV21 ||
++    if (!AudioFormat.ENCODING_DOLBY_TRUEHD || !AudioTrack.writeBufferV21 ||
 +        AudioTrack_routeSupport(ao, AudioFormat.ENCODING_DOLBY_TRUEHD,
 +                                ao->samplerate, p->channel_config) <= ROUTE_NONE)
 +    {
@@ -446,7 +445,7 @@ index 8a469af..e4e098a 100644
  }
  
  // Unwraps IEC 61937 (LE words from libavformat's spdif muxer) back into the
-@@ -1167,7 +1456,8 @@ done:
+@@ -1165,7 +1453,8 @@ done:
  // arrives without a preamble, so the frame header supplies its length. A
  // DTS-HD burst carries its own header (DTSHD_BURST_HEADER) inside Pd, and
  // Pd is padded past the packet, so the header's size field bounds the copy.
@@ -456,7 +455,7 @@ index 8a469af..e4e098a 100644
  static int AudioTrack_unwrapIEC61937(struct ao *ao, uint8_t *dst,
                                       const uint8_t *src, int len)
  {
-@@ -1184,6 +1474,16 @@ static int AudioTrack_unwrapIEC61937(struct ao *ao, uint8_t *dst,
+@@ -1182,6 +1471,16 @@ static int AudioTrack_unwrapIEC61937(struct ao *ao, uint8_t *dst,
          const uint8_t lo = p->raw_byte, hi = src[i++];
          p->raw_have_byte = false;
  
@@ -473,7 +472,7 @@ index 8a469af..e4e098a 100644
          if (p->raw_state == RAW_PAYLOAD) {
              // Payload words are byte-swapped; a lone final byte rides high.
              dst[out++] = hi;
-@@ -1263,6 +1563,12 @@ static int AudioTrack_unwrapIEC61937(struct ao *ao, uint8_t *dst,
+@@ -1261,6 +1560,12 @@ static int AudioTrack_unwrapIEC61937(struct ao *ao, uint8_t *dst,
              p->raw_state = RAW_PD;
              break;
          case RAW_PD:
@@ -486,7 +485,7 @@ index 8a469af..e4e098a 100644
              switch (p->raw_data_type) {
              case IEC61937_AC3:
              case IEC61937_DTS1:
-@@ -1274,6 +1580,14 @@ static int AudioTrack_unwrapIEC61937(struct ao *ao, uint8_t *dst,
+@@ -1272,6 +1577,14 @@ static int AudioTrack_unwrapIEC61937(struct ao *ao, uint8_t *dst,
              case IEC61937_DTSHD:
                  p->raw_payload_left = word; // Pd in bytes
                  break;
@@ -501,7 +500,7 @@ index 8a469af..e4e098a 100644
              default:
                  MP_WARN(ao, "unexpected IEC 61937 data type 0x%x\n",
                          p->raw_data_type);
-@@ -1373,7 +1687,32 @@ static int AudioTrack_write(struct ao *ao, int len)
+@@ -1371,7 +1684,32 @@ static int AudioTrack_write(struct ao *ao, int len)
      jmethodID method;
      int count = len, sample_size = 1;
  
@@ -535,7 +534,7 @@ index 8a469af..e4e098a 100644
          if (!p->raw_pending) {
              p->raw_pending = AudioTrack_unwrapIEC61937(ao, p->rawbuf, buf, len);
              if (!p->raw_pending)
-@@ -1446,7 +1785,11 @@ static int AudioTrack_write(struct ao *ao, int len)
+@@ -1444,7 +1782,11 @@ static int AudioTrack_write(struct ao *ao, int len)
          return ret;
      if (p->raw_passthrough) {
          p->raw_pending -= ret;
@@ -548,7 +547,7 @@ index 8a469af..e4e098a 100644
      }
      return ret * sample_size;
  }
-@@ -1798,6 +2141,20 @@ static MP_THREAD_VOID monitor_thread(void *arg)
+@@ -1796,6 +2138,20 @@ static MP_THREAD_VOID monitor_thread(void *arg)
          char why[96];
          snprintf(why, sizeof(why), "AudioTrack accepted no audio for %d ms",
                   (int)(stalled_ns / 1000000));
@@ -569,10 +568,10 @@ index 8a469af..e4e098a 100644
          if (!AudioTrack_beginRecovery(ao, why))
              continue;
          atomic_store(&p->write_progress_ns, now);
-@@ -1955,10 +2312,18 @@ static int init(struct ao *ao)
+@@ -1952,10 +2308,18 @@ static int init(struct ao *ao)
+     if (spdif) {
          int rate_mult = 1;
-         jint raw_format = p->cfg_raw_passthrough
-                         ? raw_encoding_for_format(ao->format, &rate_mult) : 0;
+         jint raw_format = raw_encoding_for_format(ao->format, &rate_mult);
 +        if (ao->format == AF_FORMAT_S_TRUEHD) {
 +            const jint encoding = AudioTrack_trueHdEncoding(ao);
 +            if (!encoding)
@@ -591,7 +590,7 @@ index 8a469af..e4e098a 100644
              // The reverse of the lossy codecs' order. A route that takes the
              // 192 kHz carrier keeps it: Fire OS advertises ENCODING_DTS_HD,
              // opens the raw track, and renders it as silence (its DTS-HD is
-@@ -1970,10 +2335,9 @@ static int init(struct ao *ao)
+@@ -1967,10 +2331,9 @@ static int init(struct ao *ao)
                         af_fmt_to_str(ao->format));
              raw_format = 0;
          }
@@ -605,7 +604,7 @@ index 8a469af..e4e098a 100644
              MP_VERBOSE(ao, "route rejects a raw %s track, using IEC 61937\n",
                         af_fmt_to_str(ao->format));
              raw_format = 0;
-@@ -2026,6 +2390,13 @@ static int init(struct ao *ao)
+@@ -2023,6 +2386,13 @@ static int init(struct ao *ao)
          p->channel_config,
          p->format
      );
@@ -619,7 +618,7 @@ index 8a469af..e4e098a 100644
      if (p->raw_passthrough && (MP_JNI_EXCEPTION_LOG(ao) < 0 || buffer_size <= 0)) {
          MP_WARN(ao, "raw passthrough rejected (buffer size %d), trying IEC 61937\n",
                  buffer_size);
-@@ -2057,6 +2428,11 @@ static int init(struct ao *ao)
+@@ -2054,6 +2424,11 @@ static int init(struct ao *ao)
          // driver minimum of carrier data, as before.
          const int budget = raw_buffer_budget(ao->format);
          p->chunksize = MP_ALIGN_UP(buffer_size * 2, bps);
@@ -631,7 +630,7 @@ index 8a469af..e4e098a 100644
          p->size = MP_ALIGN_UP(MPMAX(buffer_size * 2, budget), bps);
          MP_VERBOSE(ao, "Setting raw bufferSize = %d (driver=%d, budget=%d, chunk=%d)\n",
                     p->size, buffer_size, budget, p->chunksize);
-@@ -2110,6 +2486,12 @@ static int init(struct ao *ao)
+@@ -2107,6 +2482,12 @@ static int init(struct ao *ao)
      if (p->raw_passthrough) {
          MP_VERBOSE(ao, "Using NIO ByteBuffer for raw passthrough\n");
          int capacity = p->chunksize + sizeof(p->raw_dts_header);

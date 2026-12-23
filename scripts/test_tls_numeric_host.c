@@ -1,20 +1,20 @@
-// Behavioral regression for ffmpeg patch 0044 (the OpenSSL TLS backend binds
-// a numeric host to the certificate's IP address, backported), linked by
-// test_tls_numeric_host.sh against a minimal host build of the patched FFmpeg
-// with OpenSSL: https:// URLs read through the real libavformat http, tls and
-// tcp protocols, with the test CA as ca_file, from TLS servers on 127.0.0.1
-// and ::1 that this file runs.
+// Behavioral regression for certificate checks and dropped connections in the
+// OpenSSL TLS backend, whose connection setup ffmpeg patch 0035 (read-ahead)
+// changes, linked by test_tls_numeric_host.sh against a minimal host build of
+// the patched FFmpeg with OpenSSL: https:// URLs read through the real
+// libavformat http, tls and tcp protocols, with the test CA as ca_file, from
+// TLS servers on 127.0.0.1 and ::1 that this file runs.
 //
-// n8.0.1 checked the peer's identity only for a host that is a name: for
-// https://<IP>/ it validated the chain and nothing else, so with tls_verify=1
-// any certificate the CA had signed was taken for any address. What must hold:
+// Before n8.0.4 upstream checked the peer's identity only for a host that is a
+// name: https://<IP>/ took any certificate the CA had signed. What must hold:
 //   - with verification on, an IPv4 or IPv6 literal matches only an IP
 //     address in the certificate's subjectAltName: a certificate for a name,
 //     or for another address, fails the handshake as a verification error;
 //   - a name still matches a DNS name and nothing else, as before;
 //   - verifyhost overrides the host checked, a name or an unbracketed IPv6
 //     literal alike, whatever the URL's host;
-//   - with verification off every certificate is still accepted.
+//   - with verification off every certificate is still accepted;
+//   - a body cut off without a close_notify goes on over a new connection.
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
@@ -22,6 +22,8 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stdatomic.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,11 +42,73 @@
 static const char *certs;
 static int failures;
 
+#define SIZE 400000
+#define CUT  100000     // where /cut drops the connection
+static atomic_int nb_conns, nb_cuts;
+
+static uint8_t resource_byte(uint32_t i)
+{
+    return (uint8_t)((i * 2654435761u) >> 13 ^ (i >> 16));
+}
+
 // ---------------------------------------------------------------- server
+
+static int send_range(SSL *ssl, uint32_t from, uint32_t to)
+{
+    uint8_t buf[8192];
+    while (from < to) {
+        int n = to - from < sizeof(buf) ? to - from : sizeof(buf);
+        for (int i = 0; i < n; i++)
+            buf[i] = resource_byte(from + i);
+        if (SSL_write(ssl, buf, n) <= 0)
+            return -1;
+        from += n;
+    }
+    return 0;
+}
+
+// The requests for /cut, a resource of SIZE bytes read by ranges
+// over a connection that stays open. Returns 1 to drop the connection.
+static int serve_ranges(SSL *ssl, char *head)
+{
+    do {
+        uint32_t start = 0, end = SIZE;
+        char *r = strstr(head, "\r\nRange: bytes="), reply[256];
+        if (r) {
+            char *p;
+            start = strtoul(r + 15, &p, 10);
+            if (*p == '-' && p[1] >= '0' && p[1] <= '9')
+                end = strtoul(p + 1, NULL, 10) + 1;
+            if (end > SIZE)
+                end = SIZE;
+        }
+        int cut = !nb_cuts;
+        int n = snprintf(reply, sizeof(reply), "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\n"
+                         "Content-Length: %u\r\nContent-Range: bytes %u-%u/%d\r\n\r\n",
+                         end - start, start, end - 1, SIZE);
+        if (SSL_write(ssl, reply, n) <= 0)
+            return 0;
+        if (cut) {
+            send_range(ssl, start, CUT);
+            nb_cuts++;
+            return 1;
+        }
+        if (send_range(ssl, start, end) < 0)
+            return 0;
+        int have = 0;
+        do {
+            n = SSL_read(ssl, head + have, 4095 - have);
+            if (n <= 0)
+                return 0;
+            have += n;
+            head[have] = 0;
+        } while (!strstr(head, "\r\n\r\n"));
+    } while (1);
+}
 
 // One server per leaf certificate, listening on 127.0.0.1 and ::1 at the same
 // port. It answers every request on a connection that completes the handshake
-// with a two-byte body.
+// with a two-byte body, but for /cut.
 struct server {
     const char *name;
     SSL_CTX *ctx;
@@ -70,6 +134,7 @@ static void *serve(void *arg)
             setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
             SSL *ssl = SSL_new(s->ctx);
             SSL_set_fd(ssl, fd);
+            nb_conns++;
             if (SSL_accept(ssl) == 1) {
                 char head[4096];
                 size_t have = 0;
@@ -79,6 +144,11 @@ static void *serve(void *arg)
                         break;
                     have += n;
                     head[have] = 0;
+                    if (strstr(head, "\r\n\r\n") && strncmp(head, "GET / ", 6)) {
+                        if (!serve_ranges(ssl, head))
+                            SSL_shutdown(ssl);
+                        break;
+                    }
                     if (strstr(head, "\r\n\r\n")) {
                         static const char reply[] = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
                                                     "Connection: close\r\n\r\nok";
@@ -249,6 +319,36 @@ static void run(const struct test_case *t)
     }
 }
 
+// The server closes the socket 100000 bytes into the body.
+static void test_dropped(const struct server *s)
+{
+    static uint8_t buf[SIZE];
+    char url[256];
+    AVDictionary *opts = NULL;
+    AVIOContext *io = NULL;
+    snprintf(url, sizeof(url), "https://127.0.0.1:%d/cut", s->port);
+    av_dict_set(&opts, "rw_timeout", "5000000", 0);
+    av_dict_set(&opts, "reconnect", "1", 0);
+    nb_conns = 0;
+    log_len = 0;
+    log_buf[0] = 0;
+    int ret = avio_open2(&io, url, AVIO_FLAG_READ, NULL, &opts), right = 0;
+    av_dict_free(&opts);
+    if (ret >= 0) {
+        ret = avio_read(io, buf, SIZE);
+        for (right = 0; right < ret && buf[right] == resource_byte(right);)
+            right++;
+        avio_closep(&io);
+    }
+    int ok = right == SIZE && nb_cuts == 1 && nb_conns == 2;
+    printf("%-4s  %-58s %d bytes, %d connections\n", ok ? "ok" : "FAIL", "a body cut off goes on over a new connection",
+           right, nb_conns);
+    if (!ok) {
+        failures++;
+        printf("      libavformat: %s", log_buf);
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -286,11 +386,12 @@ int main(int argc, char **argv)
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
         run(&cases[i]);
+    test_dropped(&ip);
 
     if (failures) {
-        printf("%d of %zu cases failed\n", failures, sizeof(cases) / sizeof(cases[0]));
+        printf("%d case(s) failed\n", failures);
         return 1;
     }
-    printf("all %zu cases passed\n", sizeof(cases) / sizeof(cases[0]));
+    printf("all cases passed\n");
     return 0;
 }

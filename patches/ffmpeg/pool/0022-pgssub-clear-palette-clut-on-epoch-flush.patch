@@ -26,7 +26,7 @@ returns the palette that already exists, so Normal-state delta updates keep
 inheriting entries exactly as before; only a slot re-issued after a flush
 starts transparent.
 
-Verified against the pinned n8.0.1: a retail 208-display-set forced PGS track
+Verified on n8.0.1: a retail 208-display-set forced PGS track
 renders byte-identically across 1500 frames before and after, while a stream
 whose second display set is an acquisition point or an epoch start loses the
 phantom box and a Normal-state delta keeps its authored one. Not upstream yet;

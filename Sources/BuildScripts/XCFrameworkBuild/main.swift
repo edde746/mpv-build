@@ -13,7 +13,7 @@ do {
     let builds: [BaseBuild] = [
         // libass
         ZipBaseBuild(library: .libunibreak),
-        ZipBaseBuild(library: .libfreetype),
+        BuildFreetype(),
         ZipBaseBuild(library: .libfribidi),
         ZipBaseBuild(library: .libharfbuzz),
         BuildASS(),
@@ -104,6 +104,8 @@ enum Library: String, CaseIterable {
             return "mpv"
         case .FFmpeg:
             return "ffmpeg"
+        case .libfreetype:
+            return "freetype"
         default:
             return rawValue.lowercased()
         }
@@ -309,6 +311,11 @@ private class BuildMPV: BaseBuild {
             "-Djpeg=disabled",
             "-Dvapoursynth=disabled",
             "-Drubberband=disabled",
+            // HTTP goes through FFmpeg, whose connection reuse and TLS the
+            // engines rely on, never through a libcurl or subrandr the build
+            // Mac happens to have.
+            "-Dlibcurl=disabled",
+            "-Dsubrandr=disabled",
         ]
         array.append("-Dgpl=true")
         array.append("-Dspatial-audio=\(spatialTarget(platform: platform, arch: arch) == nil ? "disabled" : "enabled")")
@@ -533,8 +540,14 @@ private class BuildFFMPEG: BaseBuild {
             }
         }
 
-        return arguments
+        // Last: configure honours the last option that names a component.
+        return arguments + denied
     }
+
+    /// What no platform's FFmpeg carries, and why: platforms/ffmpeg-deny.txt.
+    private lazy var denied: [String] =
+        try! String(contentsOf: URL.currentDirectory + "../platforms/ffmpeg-deny.txt", encoding: .utf8)
+        .split(separator: "\n").filter { !$0.hasPrefix("#") }.map { "--disable-\($0)" }
 
     override func frameworkExcludeHeaders(_ framework: String) -> [String] {
         if framework == "Libavcodec" {
@@ -567,7 +580,6 @@ private class BuildFFMPEG: BaseBuild {
         "--enable-swresample", "--enable-swscale",
         "--disable-securetransport", "--disable-gnutls",
         "--disable-libtls", "--disable-mbedtls",
-        "--disable-devices", "--disable-outdevs", "--disable-indevs",
         // ,"--disable-pthreads"
         // ,"--disable-w32threads"
         // ,"--disable-os2threads"
@@ -630,6 +642,27 @@ private class BuildFFMPEG: BaseBuild {
         "--enable-filter=vflip_vulkan", "--enable-filter=xfade_vulkan",
     ]
 
+}
+
+/// Built here only until libass-build ships FreeType 2.15.0 or later (its pin's
+/// provenance in versions.json says why), with that prebuilt's options.
+private class BuildFreetype: BaseBuild {
+    init() {
+        super.init(library: .libfreetype)
+    }
+
+    override func arguments(platform: PlatformType, arch: ArchType) -> [String] {
+        [
+            // The SDK's libz. No HarfBuzz: it serves the autohinter alone.
+            "-Dzlib=enabled",
+            "-Dharfbuzz=disabled",
+            "-Dbzip2=disabled",
+            "-Dmmap=disabled",
+            "-Dpng=disabled",
+            "-Dbrotli=disabled",
+            "-Dhvf=disabled",
+        ]
+    }
 }
 
 private class BuildASS: BaseBuild {

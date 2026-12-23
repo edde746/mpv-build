@@ -43,7 +43,7 @@ take well under 1.5 s. None of this is upstream; it should go there, and
 this patch goes when the pin has it.
 
 diff --git a/libavformat/http.c b/libavformat/http.c
-index 02c6bb5..a09ec0f 100644
+index bd29515e37..79385a2e18 100644
 --- a/libavformat/http.c
 +++ b/libavformat/http.c
 @@ -58,6 +58,9 @@
@@ -56,7 +56,7 @@ index 02c6bb5..a09ec0f 100644
  #define HTTP_SINGLE   1
  #define HTTP_MUTLI    2
  #define MAX_DATE_LEN  19
-@@ -157,6 +160,7 @@ typedef struct HTTPContext {
+@@ -158,6 +161,7 @@ typedef struct HTTPContext {
      int nb_redirects;
      int64_t sum_latency; /* divide by nb_requests */
      int64_t max_latency;
@@ -64,7 +64,7 @@ index 02c6bb5..a09ec0f 100644
      int max_redirects;
      uint64_t oc_filesize; /* Complete size (200 Content-Length or Content-Range total) */
      int end_of_resource; /* The end of an unknown-size resource was reached */
-@@ -1530,7 +1534,10 @@ static int http_read_header(URLContext *h)
+@@ -1654,7 +1658,10 @@ static int http_read_header(URLContext *h)
      if (s->seekable == -1 && s->is_mediagateway && s->filesize == 2000000000)
          h->is_streamed = 1; /* we can in fact _not_ seek */
  
@@ -76,7 +76,7 @@ index 02c6bb5..a09ec0f 100644
          s->initial_requests = 0; /* unable to use partial requests */
  
      // add any new cookies into the existing cookie string
-@@ -1746,6 +1753,7 @@ static int http_connect(URLContext *h, const char *path, const char *local_path,
+@@ -1870,6 +1877,7 @@ static int http_connect(URLContext *h, const char *path, const char *local_path,
      int64_t latency = av_gettime();
      err = http_read_header(h);
      latency = av_gettime() - latency;
@@ -84,7 +84,7 @@ index 02c6bb5..a09ec0f 100644
      if (err < 0)
          goto done;
  
-@@ -1846,6 +1854,8 @@ static int http_buf_read(URLContext *h, uint8_t *buf, int size)
+@@ -1970,6 +1978,8 @@ static int http_buf_read(URLContext *h, uint8_t *buf, int size)
          if (s->off == target_end && target_end < file_end)
              return AVERROR(EAGAIN); /* reached end of content range */
          len = ffurl_read(s->hd, buf, size);
@@ -93,7 +93,7 @@ index 02c6bb5..a09ec0f 100644
          if ((!len || len == AVERROR_EOF) &&
              (!s->willclose || s->chunksize == UINT64_MAX) && s->off < target_end) {
              av_log(h, AV_LOG_ERROR,
-@@ -1915,6 +1925,48 @@ static int http_end_of_resource(HTTPContext *s, int err)
+@@ -2039,6 +2049,48 @@ static int http_end_of_resource(HTTPContext *s, int err)
  
  static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int force_reconnect);
  
@@ -142,7 +142,7 @@ index 02c6bb5..a09ec0f 100644
  static int http_read_stream(URLContext *h, uint8_t *buf, int size)
  {
      HTTPContext *s = h->priv_data;
-@@ -1953,7 +2005,7 @@ retry:
+@@ -2077,7 +2129,7 @@ retry:
          else if (read_ret == AVERROR(EAGAIN)) {
              /* send new request for more data on existing connection */
              AVDictionary *options = NULL;
@@ -151,7 +151,7 @@ index 02c6bb5..a09ec0f 100644
                  ffurl_closep(&s->hd);
              s->initial_requests = 0; /* continue streaming uninterrupted from now on */
              read_ret = http_open_cnx(h, &options, 1);
-@@ -2211,7 +2263,6 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
+@@ -2336,7 +2388,6 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
      uint8_t old_buf[BUFFER_SIZE];
      int old_buf_size, ret;
      AVDictionary *options = NULL;
@@ -159,7 +159,7 @@ index 02c6bb5..a09ec0f 100644
  
      if (whence == AVSEEK_SIZE)
          return s->filesize == UINT64_MAX ? AVERROR(ENOSYS) : s->filesize;
-@@ -2258,8 +2309,13 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
+@@ -2383,8 +2434,13 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
      /* try to reuse existing connection for small seeks */
      int short_seek = ffurl_get_short_seek(h);
      uint64_t old_read_pos = old_off + old_buf_size;
@@ -174,7 +174,7 @@ index 02c6bb5..a09ec0f 100644
      {
          uint64_t remaining = s->range_end - old_read_pos;
          av_assert1(remaining <= short_seek);
-@@ -2267,14 +2323,9 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
+@@ -2392,14 +2448,9 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
          /* drain remaining data left on the wire from previous request */
          av_log(h, AV_LOG_DEBUG, "Soft-seeking to offset %"PRIu64" by draining "
                 "%"PRIu64" remaining byte(s)\n", s->off, remaining);

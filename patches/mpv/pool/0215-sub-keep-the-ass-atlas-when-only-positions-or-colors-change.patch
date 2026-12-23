@@ -1,6 +1,6 @@
 Subject: [PATCH] sub: keep the ASS atlas when only positions or colors change
 
-mp_ass_packer copied every libass bitmap into a fresh atlas on every frame
+mp_sub_packer (sub/packer.c) copied every libass bitmap into a fresh atlas on every frame
 libass reported as changed. libass reports a change for a new color as
 for new content, so a fade, a \move or a karaoke color step repacked (and
 a GPU VO re-uploaded) the whole atlas although every bitmap was the one
@@ -9,7 +9,7 @@ this libass, 523 of the 779 changed frames (67%) draw exactly the previous
 frame's bitmaps, and 94% of the bitmap bytes of all changed frames were in
 the previous frame.
 
-With --sub-ass-atlas-reuse (default yes), sd_ass' packer holds the image
+sd_ass' packer now holds the image
 list it packed last with ass_frame_ref (libass 0006), so none of its
 bitmaps can be freed and their memory taken by a bitmap of the next frame:
 equal pointer, size and stride then mean equal pixels. A frame whose parts
@@ -26,83 +26,34 @@ A new atlas is still needed for the other frames, and consumers hold the
 previous ones (osd_ahead slots, an upload in flight), so every such frame
 allocated afresh: on Android a scudo secondary allocation, which means an
 mmap, a page fault per page during the copy, and a munmap when the last
-consumer lets go. --sub-ass-atlas-pool keeps that many earlier atlases
-and reuses one nobody references any more. It defaults to 4 on Android
-and to 0 elsewhere: on an iPhone the spares saved no CPU and held 7 MB.
+consumer lets go. There the packer keeps up to four earlier atlases and
+reuses one nobody references any more. Elsewhere it keeps none: on an
+iPhone the spares saved no CPU and held 7 MB.
 
-diff --git a/DOCS/man/options.rst b/DOCS/man/options.rst
-index be1cf56..d08d5d6 100644
---- a/DOCS/man/options.rst
-+++ b/DOCS/man/options.rst
-@@ -2674,6 +2674,23 @@ Subtitles
+diff --git a/sub/osd.h b/sub/osd.h
+index b62836e517..4d630241af 100644
+--- a/sub/osd.h
++++ b/sub/osd.h
+@@ -91,6 +91,12 @@ struct sub_bitmaps {
+     // box. (The origin of the box is at (0,0).)
+     int packed_w, packed_h;
  
-     Default: 0.
++    // Nonzero: identifies the pixels of packed. Items with the same
++    // atlas_id have the same atlas contents (parts may sit at other screen
++    // positions or have other colors: change_id still says that), so a VO
++    // may keep an uploaded copy. 0: unknown, key on change_id.
++    uint64_t atlas_id;
++
+     int change_id;  // Incremented on each change (0 is never used)
  
-+``--sub-ass-atlas-reuse=<yes|no>``
-+    When a libass frame draws exactly the bitmaps of the previous frame, only
-+    at other positions or in other colors (a fade, a ``\move``, a karaoke
-+    color step), keep the previous frame's packed atlas instead of copying
-+    every bitmap into a new one. VOs that cache the atlas on the GPU
-+    (``vo_mediacodec``) then skip its upload as well. The output is the same.
-+
-+    Default: yes.
-+
-+``--sub-ass-atlas-pool=<0-8>``
-+    How many earlier subtitle atlases to keep, so that a new atlas can reuse
-+    one a VO has finished with instead of allocating (and page-faulting) a
-+    fresh one. Spares are at most the size the atlas has grown to. 0
-+    allocates every atlas anew.
-+
-+    Default: 4 on Android, 0 elsewhere.
-+
- ``--sub-ass-styles=<filename>``
-     Load all SSA/ASS styles found in the specified file and use them for
-     rendering text subtitles. The syntax of the file is exactly like the ``[V4
-diff --git a/options/options.c b/options/options.c
-index 84e0646..26b4723 100644
---- a/options/options.c
-+++ b/options/options.c
-@@ -348,6 +348,9 @@ const struct m_sub_options mp_subtitle_sub_opts = {
-         {"sub-lavc-o", OPT_KEYVALUELIST(sub_avopts), .flags = UPDATE_SUB_HARD},
-         {"sub-glyph-limit", OPT_INT(sub_glyph_limit)},
-         {"sub-bitmap-max-size", OPT_INT(sub_bitmap_max_size)},
-+        {"sub-ass-atlas-reuse", OPT_BOOL(sub_ass_atlas_reuse)},
-+        {"sub-ass-atlas-pool", OPT_INT(sub_ass_atlas_pool),
-+            M_RANGE(0, 8)}, // MP_ASS_PACKER_POOL_MAX
-         {0}
-     },
-     .size = sizeof(OPT_BASE_STRUCT),
-@@ -367,6 +370,10 @@ const struct m_sub_options mp_subtitle_sub_opts = {
-         .ass_video_aspect = 0,
-         .sub_shaper = 1,
-         .use_embedded_fonts = true,
-+        .sub_ass_atlas_reuse = true,
-+        // On Android a fresh atlas costs an mmap and a page fault per page
-+        // (scudo); elsewhere the spares only hold memory.
-+        .sub_ass_atlas_pool = HAVE_ANDROID ? 4 : 0,
-     },
-     .change_flags = UPDATE_OSD,
- };
-diff --git a/options/options.h b/options/options.h
-index 0a3c5b5..53bc367 100644
---- a/options/options.h
-+++ b/options/options.h
-@@ -134,6 +134,8 @@ struct mp_subtitle_opts {
-     bool sub_past_video_end;
-     int sub_glyph_limit;
-     int sub_bitmap_max_size;
-+    bool sub_ass_atlas_reuse;
-+    int sub_ass_atlas_pool;
-     char **sub_avopts;
- };
- 
-diff --git a/sub/ass_mp.c b/sub/ass_mp.c
-index e54527a..1126fab 100644
---- a/sub/ass_mp.c
-+++ b/sub/ass_mp.c
-@@ -168,6 +168,12 @@ static void draw_ass_rgba(unsigned char *src, int src_w, int src_h,
-                      src, src_stride, src_w, src_h, color);
- }
+     bool video_color_space; // True if the bitmap is in video color space
+diff --git a/sub/packer.c b/sub/packer.c
+index 419d3d258b..57e622bae5 100644
+--- a/sub/packer.c
++++ b/sub/packer.c
+@@ -38,6 +38,12 @@
+ #include "video/out/bitmap_packer.h"
+ #include "video/mp_image.h"
  
 +// A part's libass bitmap, as packed into the current atlas.
 +struct packed_src {
@@ -110,10 +61,10 @@ index e54527a..1126fab 100644
 +    int w, h, stride;
 +};
 +
- struct mp_ass_packer {
+ struct mp_sub_packer {
      struct sub_bitmap *cached_parts; // only for the array memory
-     struct mp_image *cached_img;
-@@ -175,17 +181,98 @@ struct mp_ass_packer {
+     struct sub_bitmap *cached_subrandr_images;
+@@ -46,17 +52,96 @@ struct mp_sub_packer {
      bool cached_subs_valid;
      struct sub_bitmap rgba_imgs[MP_SUB_BB_LIST_MAX];
      struct bitmap_packer *packer;
@@ -122,7 +73,7 @@ index e54527a..1126fab 100644
 +    // Android means a fresh mmap, page faults on every page of the copy, and
 +    // a munmap when the last consumer lets go, per changed frame.
 +    int pool_max;
-+    struct mp_image *spare[MP_ASS_PACKER_POOL_MAX];
++    struct mp_image *spare[4];
 +    int num_spare;
 +    // Atlas reuse (single image list only): the list packed last, held with
 +    // ass_frame_ref so its bitmaps stay allocated and pointer equality means
@@ -137,27 +88,25 @@ index e54527a..1126fab 100644
 +// Identifies an atlas' pixels across sub_bitmaps copies; 0 is never used.
 +static _Atomic uint64_t next_atlas_id;
 +
-+// Free with talloc_free(), after mp_ass_packer_release().
- struct mp_ass_packer *mp_ass_packer_alloc(void *ta_parent)
++// Free with talloc_free(), after mp_sub_packer_release().
+ struct mp_sub_packer *mp_sub_packer_alloc(void *ta_parent)
  {
-     struct mp_ass_packer *p = talloc_zero(ta_parent, struct mp_ass_packer);
+     struct mp_sub_packer *p = talloc_zero(ta_parent, struct mp_sub_packer);
      p->packer = talloc_zero(p, struct bitmap_packer);
      p->packer->padding = 1; // assume bilinear sampling
 +    p->num_src = -1;
      return p;
  }
  
-+void mp_ass_packer_configure(struct mp_ass_packer *p, bool reuse, int pool)
++void mp_sub_packer_enable_reuse(struct mp_sub_packer *p)
 +{
-+    if (!reuse)
-+        mp_ass_packer_release(p);
-+    p->reuse = reuse;
-+    p->pool_max = MPCLAMP(pool, 0, MP_ASS_PACKER_POOL_MAX);
-+    while (p->num_spare > p->pool_max)
-+        talloc_free(p->spare[--p->num_spare]);
++    p->reuse = true;
++    // On Android a fresh atlas costs an mmap and a page fault per page
++    // (scudo); elsewhere the spares only hold memory.
++    p->pool_max = HAVE_ANDROID ? MP_ARRAY_SIZE(p->spare) : 0;
 +}
 +
-+void mp_ass_packer_release(struct mp_ass_packer *p)
++void mp_sub_packer_release(struct mp_sub_packer *p)
 +{
 +    ass_frame_unref(p->held);
 +    p->held = NULL;
@@ -171,7 +120,7 @@ index e54527a..1126fab 100644
 +}
 +
 +// Retire cached_img into the spares; the oldest spare goes when full.
-+static void retire_atlas(struct mp_ass_packer *p)
++static void retire_atlas(struct mp_sub_packer *p)
 +{
 +    if (!p->cached_img)
 +        return;
@@ -189,7 +138,7 @@ index e54527a..1126fab 100644
 +
 +// An atlas for imgfmt that holds w x h: the current one if nothing else
 +// references it, else a free spare, else a new one of the packer's size.
-+static struct mp_image *take_atlas(struct mp_ass_packer *p, int imgfmt, int w, int h)
++static struct mp_image *take_atlas(struct mp_sub_packer *p, int imgfmt, int w, int h)
 +{
 +    if (atlas_fits(p->cached_img, imgfmt, w, h))
 +        return p->cached_img;
@@ -210,10 +159,10 @@ index e54527a..1126fab 100644
 +    return p->cached_img;
 +}
 +
- static bool pack(struct mp_ass_packer *p, struct sub_bitmaps *res, int imgfmt)
+ static bool pack(struct mp_sub_packer *p, struct sub_bitmaps *res, int imgfmt)
  {
      packer_set_size(p->packer, res->num_parts);
-@@ -204,23 +291,15 @@ static bool pack(struct mp_ass_packer *p, struct sub_bitmaps *res, int imgfmt)
+@@ -75,23 +160,15 @@ static bool pack(struct mp_sub_packer *p, struct sub_bitmaps *res, int imgfmt)
  
      // A consumer still holding the previous atlas (a VO keeps frames in
      // flight) makes it read-only. Nothing reads an atlas outside the parts
@@ -243,7 +192,7 @@ index e54527a..1126fab 100644
  
      for (int n = 0; n < res->num_parts; n++) {
          struct sub_bitmap *b = &res->parts[n];
-@@ -361,15 +440,43 @@ static bool pack_rgba(struct mp_ass_packer *p, struct sub_bitmaps *res)
+@@ -240,15 +317,43 @@ static bool pack_rgba(struct mp_sub_packer *p, struct sub_bitmaps *res)
      return true;
  }
  
@@ -253,7 +202,7 @@ index e54527a..1126fab 100644
 -// repacks all images). preferred_osd_format is a bitmask of supported
 -// (1 << SUBBITMAP_*) formats. Prefer masks unless heavy overlap makes their
 -// upload substantially larger than a composited image.
--void mp_ass_packer_pack(struct mp_ass_packer *p, ASS_Image **image_lists,
+-void mp_sub_packer_pack_ass(struct mp_sub_packer *p, ASS_Image **image_lists,
 -                        int num_image_lists, bool image_lists_changed, bool video_color_space,
 -                        int preferred_osd_format, struct sub_bitmaps *out)
 +// Whether res (just filled from the image list) draws exactly the bitmaps
@@ -261,7 +210,7 @@ index e54527a..1126fab 100644
 +// and colors moved, and the atlas holds every part already. Sound because
 +// the previous list is held: none of its bitmaps can have been freed and
 +// their memory reused by a bitmap of this frame.
-+static bool reuse_atlas(struct mp_ass_packer *p, struct sub_bitmaps *res,
++static bool reuse_atlas(struct mp_sub_packer *p, struct sub_bitmaps *res,
 +                        bool cached_valid)
 +{
 +    if (!p->reuse || p->num_src != res->num_parts || !cached_valid ||
@@ -289,14 +238,14 @@ index e54527a..1126fab 100644
 +    return true;
 +}
 +
-+static void pack_lists(struct mp_ass_packer *p, ASS_Image **image_lists,
++static void pack_lists(struct mp_sub_packer *p, ASS_Image **image_lists,
 +                       int num_image_lists, bool image_lists_changed,
 +                       bool video_color_space, int preferred_osd_format,
 +                       struct sub_bitmaps *out)
  {
      if (p->cached_subs_valid && !image_lists_changed &&
          (preferred_osd_format & (1 << p->cached_subs.format)))
-@@ -379,6 +486,7 @@ void mp_ass_packer_pack(struct mp_ass_packer *p, ASS_Image **image_lists,
+@@ -258,6 +363,7 @@ void mp_sub_packer_pack_ass(struct mp_sub_packer *p, ASS_Image **image_lists,
      }
  
      *out = (struct sub_bitmaps){.change_id = 1};
@@ -304,7 +253,7 @@ index e54527a..1126fab 100644
      p->cached_subs_valid = false;
  
      struct sub_bitmaps res = {
-@@ -388,6 +496,8 @@ void mp_ass_packer_pack(struct mp_ass_packer *p, ASS_Image **image_lists,
+@@ -267,6 +373,8 @@ void mp_sub_packer_pack_ass(struct mp_sub_packer *p, ASS_Image **image_lists,
          .video_color_space = video_color_space,
      };
  
@@ -313,7 +262,7 @@ index e54527a..1126fab 100644
      for (int n = 0; n < num_image_lists; n++) {
          for (struct ass_image *img = image_lists[n]; img; img = img->next) {
              if (img->w == 0 || img->h == 0)
-@@ -426,9 +536,22 @@ void mp_ass_packer_pack(struct mp_ass_packer *p, ASS_Image **image_lists,
+@@ -305,9 +413,22 @@ void mp_sub_packer_pack_ass(struct mp_sub_packer *p, ASS_Image **image_lists,
  
      bool r = false;
      if (format == SUBBITMAP_BGRA) {
@@ -336,7 +285,7 @@ index e54527a..1126fab 100644
      }
  
      if (!r)
-@@ -440,6 +563,33 @@ void mp_ass_packer_pack(struct mp_ass_packer *p, ASS_Image **image_lists,
+@@ -319,6 +440,33 @@ void mp_sub_packer_pack_ass(struct mp_sub_packer *p, ASS_Image **image_lists,
      p->cached_subs_valid = true;
  }
  
@@ -346,12 +295,12 @@ index e54527a..1126fab 100644
 +// repacks all images). preferred_osd_format is a bitmask of supported
 +// (1 << SUBBITMAP_*) formats. Prefer masks unless heavy overlap makes their
 +// upload substantially larger than a composited image.
-+// With reuse configured and a single list, a frame that draws the previous
++// With reuse enabled and a single list, a frame that draws the previous
 +// frame's bitmaps at other positions or in other colors keeps that atlas
 +// (and its atlas_id) instead of packing again.
-+void mp_ass_packer_pack(struct mp_ass_packer *p, ASS_Image **image_lists,
-+                        int num_image_lists, bool image_lists_changed, bool video_color_space,
-+                        int preferred_osd_format, struct sub_bitmaps *out)
++void mp_sub_packer_pack_ass(struct mp_sub_packer *p, ASS_Image **image_lists,
++                            int num_image_lists, bool image_lists_changed, bool video_color_space,
++                            int preferred_osd_format, struct sub_bitmaps *out)
 +{
 +    // Keep the previous list until the comparison is done.
 +    ASS_Image *prev = p->held;
@@ -367,78 +316,45 @@ index e54527a..1126fab 100644
 +    ass_frame_unref(prev);
 +}
 +
- // Set *out_rc to [x0, y0, x1, y1] of the graphical bounding box in script
- // coordinates.
- // Set it to [inf, inf, -inf, -inf] if empty.
-diff --git a/sub/ass_mp.h b/sub/ass_mp.h
-index a1f02ba..da988d5 100644
---- a/sub/ass_mp.h
-+++ b/sub/ass_mp.h
-@@ -56,6 +56,15 @@ ASS_Library *mp_ass_init(struct mpv_global *global,
+ #if HAVE_SUBRANDR
+ // Pack the images in `res` into a BGRA8 atlas and populate `res->parts`
+ // with instances of the images as described by `pass`.
+diff --git a/sub/packer.h b/sub/packer.h
+index 5164221cce..7aae3f2bf3 100644
+--- a/sub/packer.h
++++ b/sub/packer.h
+@@ -30,6 +30,13 @@
  struct sub_bitmaps;
- struct mp_ass_packer;
- struct mp_ass_packer *mp_ass_packer_alloc(void *ta_parent);
-+// At most this many spare atlases (mp_ass_packer_configure's pool).
-+#define MP_ASS_PACKER_POOL_MAX 8
-+// reuse: keep the atlas for a frame whose bitmaps are the previous frame's
-+// (holds a reference on the last packed ASS_Image list; call
-+// mp_ass_packer_release before the renderer's ass_renderer_done). pool:
-+// how many earlier atlases to keep for reuse once consumers let go.
-+void mp_ass_packer_configure(struct mp_ass_packer *p, bool reuse, int pool);
+ struct mp_sub_packer;
+ struct mp_sub_packer *mp_sub_packer_alloc(void *ta_parent);
++// For a packer that is only given single image lists: keep the atlas for a
++// frame whose bitmaps are the previous frame's. It holds a reference on the
++// last packed ASS_Image list; call mp_sub_packer_release before the renderer's
++// ass_renderer_done.
++void mp_sub_packer_enable_reuse(struct mp_sub_packer *p);
 +// Drop the held image list. Required before ass_renderer_done.
-+void mp_ass_packer_release(struct mp_ass_packer *p);
++void mp_sub_packer_release(struct mp_sub_packer *p);
  // preferred_osd_format is a bitmask of supported (1 << SUBBITMAP_*) formats.
- void mp_ass_packer_pack(struct mp_ass_packer *p, ASS_Image **image_lists,
-                         int num_image_lists, bool changed, bool video_color_space,
-diff --git a/sub/osd.h b/sub/osd.h
-index 30feacd..0fcded7 100644
---- a/sub/osd.h
-+++ b/sub/osd.h
-@@ -73,6 +73,12 @@ struct sub_bitmaps {
-     // box. (The origin of the box is at (0,0).)
-     int packed_w, packed_h;
- 
-+    // Nonzero: identifies the pixels of packed. Items with the same
-+    // atlas_id have the same atlas contents (parts may sit at other screen
-+    // positions or have other colors: change_id still says that), so a VO
-+    // may keep an uploaded copy. 0: unknown, key on change_id.
-+    uint64_t atlas_id;
-+
-     int change_id;  // Incremented on each change (0 is never used)
- 
-     bool video_color_space; // True if the bitmap is in video color space
+ void mp_sub_packer_pack_ass(struct mp_sub_packer *p, ASS_Image **image_lists,
+                             int num_image_lists, bool changed, bool video_color_space,
 diff --git a/sub/sd_ass.c b/sub/sd_ass.c
-index c3023bf..f07dc84 100644
+index 1b23f26924..694064f6ff 100644
 --- a/sub/sd_ass.c
 +++ b/sub/sd_ass.c
-@@ -273,6 +273,9 @@ static void set_renderer_cache_limits(struct sd *sd, ASS_Renderer *renderer)
- static void destroy_renderer(void *ptr)
- {
-     struct ass_render_state *r = ptr;
-+    // The packer may hold one of this renderer's image lists.
-+    if (r->packer)
-+        mp_ass_packer_release(r->packer);
-     if (r->renderer)
-         ass_renderer_done(r->renderer);
- }
-@@ -894,6 +897,8 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
-     // Keep those masks rather than flattening colors before that adjustment.
-     if (!converted && (format & (1 << SUBBITMAP_LIBASS)) && mangle_colors(sd, NULL))
-         format &= ~(1 << SUBBITMAP_BGRA);
-+    mp_ass_packer_configure(r->packer, opts->sub_ass_atlas_reuse,
-+                            opts->sub_ass_atlas_pool);
-     mp_ass_packer_pack(r->packer, &imgs, 1, changed, !converted, format, res);
+@@ -235,6 +235,8 @@ static void enable_output(struct sd *sd, bool enable)
+     if (enable == !!ctx->ass_renderer)
+         return;
+     if (ctx->ass_renderer) {
++        // The packer may hold one of this renderer's image lists.
++        mp_sub_packer_release(ctx->packer);
+         ass_renderer_done(ctx->ass_renderer);
+         ctx->ass_renderer = NULL;
+     } else {
+@@ -333,6 +335,7 @@ static int init(struct sd *sd)
+     filters_init(sd);
  
- done:
-diff --git a/video/out/osd_ahead.c b/video/out/osd_ahead.c
-index 75e760f..3bce386 100644
---- a/video/out/osd_ahead.c
-+++ b/video/out/osd_ahead.c
-@@ -399,6 +399,7 @@ static void osd_adopt_item(struct sub_bitmaps *dst, const struct sub_bitmaps *ca
-     dst->packed_w = canon->packed_w;
-     dst->packed_h = canon->packed_h;
-     dst->change_id = canon->change_id;
-+    dst->atlas_id = canon->atlas_id;
- }
+     ctx->packer = mp_sub_packer_alloc(ctx);
++    mp_sub_packer_enable_reuse(ctx->packer);
  
- // libass reports a change relative to its previous render, and this
+     // Subtitles does not have any profile value, so put the converted type as a profile.
+     const char *_Atomic *desc = ctx->converter ? &sd->codec->codec_profile : &sd->codec->codec_desc;

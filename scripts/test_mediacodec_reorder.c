@@ -70,20 +70,10 @@ static void build_stream(int gops, int cra_every)
     }
 }
 
-// Annex B access unit holding one NAL unit header of `type`.
-static void access_unit(uint8_t au[5], int type)
-{
-    au[0] = 0; au[1] = 0; au[2] = 1;
-    au[3] = (uint8_t)(type << 1);
-    au[4] = 1; // nuh_temporal_id_plus1
-}
-
 typedef struct Sim {
     MediaCodecReorder r;
     int broken_mux;        // queue decode positions instead of display positions
     int drop_display;      // a frame the decoder decodes but never outputs, -1 none
-    int output_rasl;       // a decoder that outputs RASL pictures it should skip
-    int with_nal;          // hand the module the access unit bytes
 
     // decoder state
     int waiting[64], nwaiting;
@@ -102,14 +92,13 @@ static int64_t queued_pts(const Sim *s, int decode_pos)
                          : (int64_t)(stream[decode_pos].display + DEPTH) * FD;
 }
 
-static void sim_init(Sim *s, int broken_mux, int hevc)
+static void sim_init(Sim *s, int broken_mux)
 {
     memset(s, 0, sizeof(*s));
-    ff_mediacodec_reorder_init(&s->r, DEPTH, hevc, 1);
+    ff_mediacodec_reorder_init(&s->r, DEPTH, 1);
     s->broken_mux = broken_mux;
     s->drop_display = -1;
     s->skip_rasl_of = -1;
-    s->with_nal = hevc;
 }
 
 static void emit(Sim *s, int decode_pos)
@@ -135,11 +124,8 @@ static void bump(Sim *s)
 static void feed(Sim *s, int decode_pos)
 {
     const Frame *f = &stream[decode_pos];
-    uint8_t au[5];
 
-    access_unit(au, f->type);
-    ff_mediacodec_reorder_input(&s->r, queued_pts(s, decode_pos),
-                                s->with_nal ? au : NULL, sizeof(au));
+    ff_mediacodec_reorder_input(&s->r, queued_pts(s, decode_pos));
 
     if (!s->started) {
         s->started = 1;
@@ -147,8 +133,7 @@ static void feed(Sim *s, int decode_pos)
     } else if (f->type == CRA || f->type == IDR_W_RADL) {
         s->skip_rasl_of = -1;
     }
-    if ((f->type == RASL_N || f->type == RASL_R) && f->irap == s->skip_rasl_of &&
-        !s->output_rasl)
+    if ((f->type == RASL_N || f->type == RASL_R) && f->irap == s->skip_rasl_of)
         return;
     if (f->display == s->drop_display)
         return;
@@ -203,7 +188,7 @@ static void test_well_formed_stream_passes_through(void)
     int changed = 0;
 
     build_stream(200, 10);
-    sim_init(&s, 0, 1);
+    sim_init(&s, 0);
     for (int i = 0; i < stream_len; i++)
         feed(&s, i);
     drain(&s);
@@ -221,7 +206,7 @@ static void test_decode_order_timestamps_are_recovered(void)
     int on_at = -1;
 
     build_stream(400, 10);
-    sim_init(&s, 1, 1);
+    sim_init(&s, 1);
     for (int i = 0; i < stream_len; i++) {
         feed(&s, i);
         if (on_at < 0 && s.r.mode == FF_MEDIACODEC_REORDER_ON)
@@ -244,20 +229,20 @@ static int first_cra_after(int decode_pos)
     return -1;
 }
 
-// A seek lands on a CRA: its RASL pictures are never output. The CRA keeps
-// its own queued time; every frame after it is at the time continuous playback
-// gives it, so a seek costs no lip sync. `depth` is the reorder bound the
-// stream states, 0 for none (the module then assumes the largest DPB and the
-// reorder bound can no longer write the RASL pictures off early).
-static void test_seek_to_open_gop_cra(int hevc_aware, int depth)
+// A seek lands on a CRA: its RASL pictures are never output, and are written
+// off by the reorder bound. The CRA keeps its own queued time; every frame
+// from output `settled` after it is at the time continuous playback gives it.
+// `depth` is the reorder bound the stream states, 0 for none (the module then
+// assumes the largest DPB, and writes the RASL pictures off once more
+// later-decoded frames than that are out).
+static void test_seek_to_open_gop_cra(int depth, int settled)
 {
     Sim s;
     int cra, from;
 
     build_stream(400, 10);
-    sim_init(&s, 1, 1);
-    ff_mediacodec_reorder_init(&s.r, depth, 1, 1);
-    s.with_nal = hevc_aware;
+    sim_init(&s, 1);
+    ff_mediacodec_reorder_init(&s.r, depth, 1);
     for (int i = 0; i < 300; i++)
         feed(&s, i);
     CHECK(s.r.mode == FF_MEDIACODEC_REORDER_ON, "mode %d before the seek", s.r.mode);
@@ -274,60 +259,21 @@ static void test_seek_to_open_gop_cra(int hevc_aware, int depth)
         CHECK(s.out_pts[from] == (int64_t)cra * FD, "CRA at %" PRId64 ", queued at %d",
               s.out_pts[from], cra * FD);
         CHECK(check_increasing(&s, from, "after seek") == 0, "timestamps went backwards");
-        if (hevc_aware) {
-            CHECK(count_off_time(&s, from + 1) == 0,
-                  "seek %d: %d frames after the CRA off their display time",
-                  seek, count_off_time(&s, from + 1));
-        } else {
-            // Without the access units the RASL pictures are written off by
-            // the reorder bound, within a mini-GOP of the CRA.
-            CHECK(count_off_time(&s, from + 1 + 5) == 0,
-                  "seek %d: %d frames off their display time a mini-GOP after the CRA",
-                  seek, count_off_time(&s, from + 1 + 5));
-        }
+        CHECK(count_off_time(&s, from + settled) == 0,
+              "seek %d: %d frames off their display time from output %d after the CRA",
+              seek, count_off_time(&s, from + settled), settled);
     }
     CHECK(s.r.mode == FF_MEDIACODEC_REORDER_ON, "mode %d after the seeks", s.r.mode);
 }
 
-static void test_seek_to_open_gop_cra_hevc(void)
+static void test_seek_to_open_gop_cra_with_stated_bound(void)
 {
-    test_seek_to_open_gop_cra(1, DEPTH);
+    test_seek_to_open_gop_cra(DEPTH, 1);
 }
 
-static void test_seek_to_open_gop_cra_hevc_without_stated_bound(void)
+static void test_seek_to_open_gop_cra_without_stated_bound(void)
 {
-    test_seek_to_open_gop_cra(1, 0);
-}
-
-static void test_seek_to_open_gop_cra_without_access_units(void)
-{
-    test_seek_to_open_gop_cra(0, DEPTH);
-}
-
-// A decoder that outputs the RASL pictures it should skip: the pictures taken
-// out when queued are counted back in, and the timeline stays exact.
-static void test_rasl_output_after_all(void)
-{
-    Sim s;
-    int cra, from;
-
-    build_stream(400, 10);
-    sim_init(&s, 1, 1);
-    s.output_rasl = 1;
-    for (int i = 0; i < 300; i++)
-        feed(&s, i);
-    cra = first_cra_after(600);
-    flush(&s);
-    from = s.nout;
-    for (int i = cra; i < cra + 250; i++)
-        feed(&s, i);
-    drain(&s);
-    CHECK(s.r.readmitted > 0, "no RASL picture was counted back in");
-    CHECK(check_increasing(&s, from, "rasl output") == 0, "timestamps went backwards");
-    // The CRA and its RASL pictures share the queued times from the CRA's on;
-    // everything after them is exact.
-    CHECK(count_off_time(&s, from + 5) == 0, "%d frames off their display time",
-          count_off_time(&s, from + 5));
+    test_seek_to_open_gop_cra(0, 17);
 }
 
 // A frame the decoder drops mid-stream is written off within the reorder
@@ -338,7 +284,7 @@ static void test_frame_dropped_by_decoder(void)
     int drop_at = -1, late = 0;
 
     build_stream(400, 0);
-    sim_init(&s, 1, 1);
+    sim_init(&s, 1);
     s.drop_display = 1002; // a non-reference B-frame
     for (int i = 0; i < stream_len; i++)
         feed(&s, i);
@@ -361,7 +307,7 @@ static void test_long_session_stays_bounded(void)
     Sim s;
 
     build_stream(3900, 7);
-    sim_init(&s, 1, 1);
+    sim_init(&s, 1);
     for (int i = 0; i < stream_len; i++) {
         if (i && i % 3001 == 0) {
             int cra = first_cra_after(i);
@@ -387,12 +333,12 @@ static void test_discontinuity_turns_recovery_off(void)
     int from;
 
     build_stream(400, 10);
-    sim_init(&s, 1, 1);
+    sim_init(&s, 1);
     for (int i = 0; i < 300; i++)
         feed(&s, i);
     CHECK(s.r.mode == FF_MEDIACODEC_REORDER_ON, "mode %d", s.r.mode);
     from = s.nout;
-    ff_mediacodec_reorder_input(&s.r, 5 * FD, NULL, 0);
+    ff_mediacodec_reorder_input(&s.r, 5 * FD);
     CHECK(s.r.mode == FF_MEDIACODEC_REORDER_OFF, "mode %d after a step back", s.r.mode);
     for (int i = 300; i < 400; i++)
         feed(&s, i);
@@ -405,9 +351,9 @@ static void test_missing_timestamp_turns_recovery_off(void)
 {
     MediaCodecReorder r;
 
-    ff_mediacodec_reorder_init(&r, DEPTH, 0, 1);
-    ff_mediacodec_reorder_input(&r, 0, NULL, 0);
-    ff_mediacodec_reorder_input(&r, AV_NOPTS_VALUE, NULL, 0);
+    ff_mediacodec_reorder_init(&r, DEPTH, 1);
+    ff_mediacodec_reorder_input(&r, 0);
+    ff_mediacodec_reorder_input(&r, AV_NOPTS_VALUE);
     CHECK(r.mode == FF_MEDIACODEC_REORDER_OFF, "mode %d", r.mode);
     CHECK(ff_mediacodec_reorder_output(&r, 7) == 7, "timestamp changed while off");
 }
@@ -419,9 +365,9 @@ static void test_in_order_stream_is_untouched(void)
     MediaCodecReorder r;
     int changed = 0;
 
-    ff_mediacodec_reorder_init(&r, 0, 0, 1);
+    ff_mediacodec_reorder_init(&r, 0, 1);
     for (int i = 0; i < 5000; i++) {
-        ff_mediacodec_reorder_input(&r, (int64_t)i * FD, NULL, 0);
+        ff_mediacodec_reorder_input(&r, (int64_t)i * FD);
         if (i % 97 == 50)
             continue; // decoded, never output
         changed += ff_mediacodec_reorder_output(&r, (int64_t)i * FD) != (int64_t)i * FD;
@@ -437,9 +383,9 @@ static void test_disabled_passes_through(void)
 {
     MediaCodecReorder r;
 
-    ff_mediacodec_reorder_init(&r, DEPTH, 0, 0);
-    ff_mediacodec_reorder_input(&r, 100, NULL, 0);
-    ff_mediacodec_reorder_input(&r, 200, NULL, 0);
+    ff_mediacodec_reorder_init(&r, DEPTH, 0);
+    ff_mediacodec_reorder_input(&r, 100);
+    ff_mediacodec_reorder_input(&r, 200);
     CHECK(ff_mediacodec_reorder_output(&r, 200) == 200, "changed while disabled");
     CHECK(ff_mediacodec_reorder_output(&r, 100) == 100, "changed while disabled");
     CHECK(r.mode == FF_MEDIACODEC_REORDER_OFF, "mode %d", r.mode);
@@ -449,10 +395,8 @@ int main(void)
 {
     test_well_formed_stream_passes_through();
     test_decode_order_timestamps_are_recovered();
-    test_seek_to_open_gop_cra_hevc();
-    test_seek_to_open_gop_cra_hevc_without_stated_bound();
-    test_seek_to_open_gop_cra_without_access_units();
-    test_rasl_output_after_all();
+    test_seek_to_open_gop_cra_with_stated_bound();
+    test_seek_to_open_gop_cra_without_stated_bound();
     test_frame_dropped_by_decoder();
     test_long_session_stays_bounded();
     test_discontinuity_turns_recovery_off();

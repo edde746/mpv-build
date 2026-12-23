@@ -1,0 +1,87 @@
+ao_avfoundation: feed compressed audio eight seconds ahead
+
+AVPlayer's audio pipeline consumes the elementary stream in quanta of about
+1.8 s and reads as far ahead as there is data. Fed 2 s ahead (0006), a
+refill that came late ran it dry: 100-220 ms of audio skipped every 1.79 s
+during AC-3 and E-AC-3 passthrough on tvOS (plezy#1300, plezy#1776). The
+lead is 8 s now, at the start as well; AVP_LEAD_NS's comment has the
+measurements. The ring grows to hold it, and the heartbeat log line gains
+how far behind the write head the pipeline reads.
+
+diff --git a/audio/out/ao_avfoundation.m b/audio/out/ao_avfoundation.m
+index 58463c2..100aa5c 100644
+--- a/audio/out/ao_avfoundation.m
++++ b/audio/out/ao_avfoundation.m
+@@ -142,13 +142,19 @@ - (void)invalidate;
+ #define SPDIF_FRAMES_PER_BURST 1536
+ 
+ #define AVP_TICK_NS         MP_TIME_MS_TO_NS(50)
+-// How far ahead of the playhead the elementary stream is fed. Bounds both
+-// memory and how much stale audio a teardown throws away.
+-#define AVP_LEAD_NS         MP_TIME_S_TO_NS(2)
+-// Startup allowance while the playhead has not moved yet: preroll consumes
+-// several seconds before the transport engages, and capping it at the
+-// steady-state lead deadlocks the start against a frozen playhead.
+-#define AVP_START_LEAD_NS   MP_TIME_S_TO_NS(4)
++// How far ahead of the observed playhead the elementary stream is fed. The
++// system's audio decode pipeline reads unboundedly far ahead of the playhead
++// (the loader's read offset sits pinned at the write head at any lead), and it
++// consumes its buffered stream in fixed ~1.8 s quanta. When only 2 s were fed
++// the refill periodically overran the write head and the renderer skipped
++// ~100-220 ms of audio to stay on clock -- an audible dropout every 1.79 s
++// during (E-)AC-3 passthrough on tvOS (plezy#1300, plezy#1776), independent of
++// stream bitrate and route. 8 s gives the pipeline 4x its own quantum;
++// measured dropouts over ~4 min fell from 21/min (Plezy 2.15) and 10.6/min
++// (this AO at 2 s) to zero. The start uses the same lead: preroll consumes
++// several seconds before the playhead moves, which 8 s covers, and with more,
++// no read would follow until the playhead had caught up.
++#define AVP_LEAD_NS         MP_TIME_S_TO_NS(8)
+ // Minimum priming before the transport is started.
+ #define AVP_START_MIN_NS    MP_TIME_S_TO_NS(1)
+ // Deadline for the playhead to move once the rate is applied.
+@@ -158,9 +164,9 @@ - (void)invalidate;
+ #define AVP_EOF_MIN_NS      MP_TIME_MS_TO_NS(250)
+ // History kept behind the loader's read position for offset-0 restarts.
+ #define AVP_ES_HISTORY_BYTES (2 * 1024 * 1024)
+-// Total window: history + the time-bounded lead (~1.5 MB at the highest
+-// legal EAC3 rate) + slack.
+-#define AVP_ES_RING_BYTES    (6 * 1024 * 1024)
++// Total window: history + the time-bounded lead (6 MB at the highest legal
++// E-AC-3 rate, 6.144 Mb/s) + slack.
++#define AVP_ES_RING_BYTES    (9 * 1024 * 1024)
+ 
+ // A failed compressed AO must reject its immediate reload so mpv can decode
+ // to PCM. A later successful PCM initialization clears this process-local
+@@ -528,11 +534,21 @@ static void feed_avp(struct ao *ao)
+     }
+     if (++p->avp_heartbeat % 100 == 0) {
+         CMTime t = [p->item currentTime];
++        int64_t write_head = p->es_head + p->es_len;
++        int64_t reader_gap = -1;
++        for (AVAssetResourceLoadingRequest *req in p->loader->requests) {
++            AVAssetResourceLoadingDataRequest *dr = req.dataRequest;
++            if (!dr || dr.currentOffset > write_head)
++                continue;
++            int64_t gap = write_head - dr.currentOffset;
++            if (reader_gap < 0 || gap < reader_gap)
++                reader_gap = gap;
++        }
+         MP_VERBOSE(ao, "heartbeat: raw pos %.3fs, clamped %.3fs, fed %.3fs, "
+-                   "status %d, tc %d\n",
++                   "status %d, tc %d, reader gap %lld B\n",
+                    CMTIME_IS_NUMERIC(t) ? CMTimeGetNanoseconds(t) / 1e9 : -1.0,
+                    avp_current_time_ns(ao) / 1e9, p->es_pts / 1e9,
+-                   item_status, tcs);
++                   item_status, tcs, (long long)reader_gap);
+     }
+     if ([p->item status] == AVPlayerItemStatusFailed || [p->player error]) {
+         NSError *error = [p->item error] ? [p->item error] : [p->player error];
+@@ -556,7 +572,7 @@ static void feed_avp(struct ao *ao)
+     // The core may add audio after an EOF (gapless), so go on asking for it.
+     for (int guard = 0; guard < 64; guard++) {
+         int64_t cur = avp_feed_position_ns(ao);
+-        if (p->es_pts - cur >= (cur > 0 ? AVP_LEAD_NS : AVP_START_LEAD_NS))
++        if (p->es_pts - cur >= AVP_LEAD_NS)
+             break;
+         // One pull can extract every burst buffered in the stash, so demand
+         // room for a full stash's worth of payload before pulling.

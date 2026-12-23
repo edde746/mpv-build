@@ -308,6 +308,8 @@ main() {
   # of the file. mpv deinterlaces VAAPI frames with its own vavpp and moves
   # frames between GPU and CPU with its own hwupload/hwdownload, so no other
   # VAAPI filter is needed.
+  #
+  # What no platform's FFmpeg carries, and why, is in ffmpeg-deny.txt.
   echo "==> Building ffmpeg $FFMPEG_VERSION (static, decoders and image encoders)..."
   checkout_verified_ref \
     "$FFMPEG_URL" "$FFMPEG_REF" "$FFMPEG_COMMIT" \
@@ -315,6 +317,9 @@ main() {
   apply_patch_series ffmpeg "$srcdir/ffmpeg-${FFMPEG_VERSION}"
   cd "ffmpeg-${FFMPEG_VERSION}"
 
+  local deny
+  deny="$(sed -n 's/^[a-z]/--disable-&/p' "$REPO_ROOT/platforms/ffmpeg-deny.txt")"
+  # shellcheck disable=SC2086 # one option per line
   ./configure \
     --prefix="$prefix" \
     --enable-gpl \
@@ -328,7 +333,6 @@ main() {
     --enable-encoder=mjpeg,png \
     --disable-muxers \
     --enable-muxer=spdif \
-    --disable-devices \
     --disable-bsfs \
     --enable-bsf=aac_adtstoasc,av1_metadata,extract_extradata,h264_metadata,h264_mp4toannexb,hevc_metadata,hevc_mp4toannexb,vp9_metadata \
     --disable-filters \
@@ -340,7 +344,8 @@ main() {
     --enable-libdav1d \
     --disable-vdpau \
     --enable-debug=1 \
-    --disable-stripping
+    --disable-stripping \
+    $deny
 
   make -j"$jobs"
   make install
@@ -396,7 +401,7 @@ main() {
   # library the host also ships would have to travel in the bundle and shadow
   # the system one, which is exactly the coupling the rest of the plan avoids.
   # freetype, fribidi, harfbuzz and fontconfig stay host (container) deps:
-  # the pinned toolchain container carries versions above libass 0.18.3's
+  # the pinned toolchain container carries versions above libass's
   # minima, they are unpatched upstream libraries, and mpv links them from the
   # host either way (see toolchain/linux.txt).
   echo "==> Building libass $LIBASS_VERSION (static, patched fork)..."
@@ -499,7 +504,9 @@ main() {
     -Dpipewire=enabled \
     -Dvdpau=disabled \
     -Dwayland=enabled \
-    -Dx11=disabled
+    -Dx11=disabled \
+    -Dlibcurl=disabled \
+    -Dsubrandr=disabled
 
   ninja -C build -j"$jobs"
   ninja -C build install

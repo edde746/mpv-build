@@ -1,12 +1,12 @@
-Subject: [PATCH] avcodec/mediacodec: bring the Java wrapper to parity with the NDK one
+Subject: [PATCH] avcodec/mediacodec: asynchronous mode, rendered frames and parameters on the Java wrapper
 
 The Java MediaCodec wrapper decodes synchronously, reports no rendered
 frames and cannot update a running codec, because MediaCodec.Callback and
 OnFrameRenderedListener need a Java object a library cannot ship and
-setParameters takes a Bundle. Those three are exactly what the fork built
-on the NDK wrapper, which below API 28 cannot read the decoder's crop
-rectangle (AMediaFormat_getRect is API 28; the crop-* keys exist only in the
-Java MediaFormat) and so sizes padded output buffers as the picture.
+setParameters takes a Bundle. The NDK wrapper is no way around it: below
+API 28 it cannot read the decoder's crop rectangle (AMediaFormat_getRect is
+API 28; the crop-* keys exist only in the Java MediaFormat) and so sizes
+padded output buffers as the picture.
 
 Let the application register a callback bridge class
 (av_jni_set_mediacodec_callback_class, contract in jni.h): the wrapper
@@ -14,9 +14,9 @@ instantiates it per codec, binds the natives with RegisterNatives, and
 routes MediaCodec.setCallback and setOnFrameRenderedListener through it on
 a Looper thread the object owns. setParameters copies the keys MediaCodec
 accepts as parameters into a Bundle. The decoder no longer gates
-asynchronous mode and rendered-frame feedback on ndk_codec; the feedback
-source is "jni" or "ndk", and consumers treat anything but "off:*" as on.
-The option is `async`, since it no longer names a wrapper.
+asynchronous mode on ndk_codec, and the option is `async`, since it no
+longer names a wrapper. Rendered-frame feedback and parameter updates exist
+on this wrapper alone. Private to this repository's players.
 
 diff --git a/libavcodec/ffjni.h b/libavcodec/ffjni.h
 index d1e86f8..84b14d7 100644
@@ -145,52 +145,8 @@ index 955cd28..e4ba8ea 100644
 +int av_jni_set_mediacodec_callback_class(void *callback_class, void *log_ctx);
 +
  #endif /* AVCODEC_JNI_H */
-diff --git a/libavcodec/mediacodec.c b/libavcodec/mediacodec.c
-index 30c0d00..8199ab5 100644
---- a/libavcodec/mediacodec.c
-+++ b/libavcodec/mediacodec.c
-@@ -169,7 +169,7 @@ int av_mediacodec_drain_rendered(AVMediaCodecBuffer *buffer,
-     unsigned head, tail;
-     int n = 0;
- 
--    if (strcmp(ctx->rendered_source, "ndk"))
-+    if (!strncmp(ctx->rendered_source, "off:", 4))
-         return AVERROR(ENOSYS);
-     if (max < 0)
-         return AVERROR(EINVAL);
-diff --git a/libavcodec/mediacodec.h b/libavcodec/mediacodec.h
-index 5cbdb87..072df17 100644
---- a/libavcodec/mediacodec.h
-+++ b/libavcodec/mediacodec.h
-@@ -131,10 +131,12 @@ int av_mediacodec_drain_rendered(AVMediaCodecBuffer *buffer,
- 
- /**
-  * Where the rendered-frame feedback of the codec owning `buffer` comes from:
-- * "ndk" when AMediaCodec_setOnFrameRenderedCallback is registered, otherwise
-- * an "off:" reason — "off:java" (the Java wrapper has no listener class to
-- * hand the platform), "off:api" (the NDK predates Android 13), "off:codec"
-- * (the codec refused the callback), "off:surface" (no output surface).
-+ * "jni" when MediaCodec.setOnFrameRenderedListener is registered through the
-+ * application's callback bridge class (jni.h), "ndk" when
-+ * AMediaCodec_setOnFrameRenderedCallback is, otherwise an "off:" reason —
-+ * "off:api" (no bridge class on the Java wrapper, or the platform predates
-+ * the listener: Java API 23, NDK Android 13), "off:codec" (the codec refused
-+ * the callback), "off:surface" (no output surface).
-  */
- const char *av_mediacodec_rendered_source(const AVMediaCodecBuffer *buffer);
- 
-@@ -175,7 +177,8 @@ int av_mediacodec_set_wakeup_callback(AVCodecContext *avctx,
-  *
-  * @return 0 when the platform accepted the parameter, AVERROR(ENOSYS) when
-  * `avctx` is not an opened MediaCodec decoder or the platform predates
-- * runtime parameters (NDK below API 26), another negative value otherwise.
-+ * runtime parameters (Java API 19, NDK API 26), another negative value
-+ * otherwise.
-  */
- int av_mediacodec_set_operating_rate(AVCodecContext *avctx, int rate);
- 
 diff --git a/libavcodec/mediacodec_wrapper.c b/libavcodec/mediacodec_wrapper.c
-index 035a8e2..6cae0eb 100644
+index fa1697b..c81e3ab 100644
 --- a/libavcodec/mediacodec_wrapper.c
 +++ b/libavcodec/mediacodec_wrapper.c
 @@ -22,12 +22,15 @@
@@ -271,7 +227,7 @@ index 035a8e2..6cae0eb 100644
      int INFO_TRY_AGAIN_LATER;
      int INFO_OUTPUT_BUFFERS_CHANGED;
      int INFO_OUTPUT_FORMAT_CHANGED;
-@@ -1340,6 +1370,8 @@ DECLARE_FF_AMEDIACODEC_CREATE_FUNC(createCodecByName,   CREATE_CODEC_BY_NAME)
+@@ -1353,6 +1383,8 @@ DECLARE_FF_AMEDIACODEC_CREATE_FUNC(createCodecByName,   CREATE_CODEC_BY_NAME)
  DECLARE_FF_AMEDIACODEC_CREATE_FUNC(createDecoderByType, CREATE_DECODER_BY_TYPE)
  DECLARE_FF_AMEDIACODEC_CREATE_FUNC(createEncoderByType, CREATE_ENCODER_BY_TYPE)
  
@@ -280,7 +236,7 @@ index 035a8e2..6cae0eb 100644
  static int mediacodec_jni_delete(FFAMediaCodec* ctx)
  {
      int ret = 0;
-@@ -1357,6 +1389,10 @@ static int mediacodec_jni_delete(FFAMediaCodec* ctx)
+@@ -1370,6 +1402,10 @@ static int mediacodec_jni_delete(FFAMediaCodec* ctx)
          ret = AVERROR_EXTERNAL;
      }
  
@@ -291,7 +247,7 @@ index 035a8e2..6cae0eb 100644
      (*env)->DeleteGlobalRef(env, codec->input_buffers);
      codec->input_buffers = NULL;
  
-@@ -1813,12 +1849,354 @@ static int mediacodec_jni_setOutputSurface(FFAMediaCodec *ctx, FFANativeWindow *
+@@ -1826,12 +1862,354 @@ static int mediacodec_jni_setOutputSurface(FFAMediaCodec *ctx, FFANativeWindow *
      return 0;
  }
  
@@ -649,7 +605,7 @@ index 035a8e2..6cae0eb 100644
  }
  
  static const FFAMediaFormat media_format_jni = {
-@@ -1881,7 +2259,9 @@ static const FFAMediaCodec media_codec_jni = {
+@@ -1894,7 +2272,9 @@ static const FFAMediaCodec media_codec_jni = {
      .cleanOutputBuffers = mediacodec_jni_cleanOutputBuffers,
      .signalEndOfInputStream = mediacodec_jni_signalEndOfInputStream,
      .setAsyncNotifyCallback = mediacodec_jni_setAsyncNotifyCallback,
@@ -660,10 +616,10 @@ index 035a8e2..6cae0eb 100644
  
  typedef struct FFAMediaFormatNdk {
 diff --git a/libavcodec/mediacodec_wrapper.h b/libavcodec/mediacodec_wrapper.h
-index 1cdf601..2170f33 100644
+index c3aa3ed..ddf3031 100644
 --- a/libavcodec/mediacodec_wrapper.h
 +++ b/libavcodec/mediacodec_wrapper.h
-@@ -242,12 +242,13 @@ struct FFAMediaCodec {
+@@ -242,7 +242,8 @@ struct FFAMediaCodec {
      // For encoder with FFANativeWindow as input.
      int (*signalEndOfInputStream)(FFAMediaCodec *);
  
@@ -673,31 +629,23 @@ index 1cdf601..2170f33 100644
      int (*setAsyncNotifyCallback)(FFAMediaCodec *codec,
                                    const FFAMediaCodecOnAsyncNotifyCallback *callback,
                                    void *userdata);
- 
--    // NDK only, introduced in Android API 33 (T). NULL callback unregisters.
-+    // Java API 23 (bridge class) / NDK API 33 (T). NULL callback unregisters.
-     int (*setOnFrameRenderedCallback)(FFAMediaCodec *codec,
-                                       FFAMediaCodecOnFrameRendered callback,
-                                       void *userdata);
-@@ -256,9 +257,10 @@ struct FFAMediaCodec {
-     // at another Surface. NULL when the platform lacks the entry point.
+@@ -258,8 +259,9 @@ struct FFAMediaCodec {
      int (*setOutputSurface)(FFAMediaCodec *codec, FFANativeWindow *window);
  
--    // NDK API 26: hand a running codec a parameter update (an AMediaFormat
--    // of the keys to change). NULL where the platform lacks the entry point
--    // and on the Java wrapper, which carries no Bundle bridge.
-+    // Java API 19 / NDK API 26: hand a running codec a parameter update (an
-+    // AMediaFormat of the keys to change; the Java wrapper copies the keys
-+    // MediaCodec accepts as parameters into its Bundle). NULL where the
-+    // platform lacks the entry point.
+     // Java API 19: hand a running codec a parameter update (an AMediaFormat of
+-    // the keys to change). A component that ignores a key answers OK, so a
+-    // caller that cares has to measure. NULL on the NDK wrapper.
++    // the keys to change; those MediaCodec accepts as parameters are copied
++    // into its Bundle). A component that ignores a key answers OK, so a caller
++    // that cares has to measure. NULL on the NDK wrapper.
      int (*setParameters)(FFAMediaCodec *codec, const FFAMediaFormat *params);
  };
  
 diff --git a/libavcodec/mediacodecdec.c b/libavcodec/mediacodecdec.c
-index 2cf12b8..1a204c8 100644
+index 4d08157..61f0108 100644
 --- a/libavcodec/mediacodecdec.c
 +++ b/libavcodec/mediacodecdec.c
-@@ -1208,8 +1208,9 @@ static const AVOption ff_mediacodec_vdec_options[] = {
+@@ -1205,8 +1205,9 @@ static const AVOption ff_mediacodec_vdec_options[] = {
                       OFFSET(delay_flush), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, VD },
      { "ndk_codec", "Use MediaCodec from NDK",
                     OFFSET(use_ndk_codec), AV_OPT_TYPE_BOOL, {.i64 = -1}, -1, 1, VD },
@@ -710,10 +658,10 @@ index 2cf12b8..1a204c8 100644
              OFFSET(operating_rate), AV_OPT_TYPE_INT, {.i64 = 0}, 0, INT_MAX, VD },
      { "frame_rate", "The stream's frame rate, informational to the codec (MediaFormat frame-rate), zero for unspecified",
 diff --git a/libavcodec/mediacodecdec_common.c b/libavcodec/mediacodecdec_common.c
-index a4e5457..b4ef2be 100644
+index c703587..a1789d3 100644
 --- a/libavcodec/mediacodecdec_common.c
 +++ b/libavcodec/mediacodecdec_common.c
-@@ -884,7 +884,9 @@ static void mediacodec_dec_on_error(FFAMediaCodec *codec, void *userdata,
+@@ -907,7 +907,9 @@ static void mediacodec_dec_on_error(FFAMediaCodec *codec, void *userdata,
  }
  
  // Between configure and start, where the platform accepts the callback.
@@ -724,7 +672,7 @@ index a4e5457..b4ef2be 100644
  static void mediacodec_dec_init_async(AVCodecContext *avctx, MediaCodecDecContext *s)
  {
      static const FFAMediaCodecOnAsyncNotifyCallback cb = {
-@@ -897,10 +899,6 @@ static void mediacodec_dec_init_async(AVCodecContext *avctx, MediaCodecDecContex
+@@ -920,10 +922,6 @@ static void mediacodec_dec_init_async(AVCodecContext *avctx, MediaCodecDecContex
  
      if (!s->use_async)
          return;
@@ -735,45 +683,11 @@ index a4e5457..b4ef2be 100644
  
      s->async_input = av_fifo_alloc2(16, sizeof(int32_t), AV_FIFO_FLAG_AUTO_GROW);
      s->async_output = av_fifo_alloc2(16, sizeof(MediaCodecAsyncOutput),
-@@ -1280,6 +1278,8 @@ static void mediacodec_dec_on_frame_rendered(FFAMediaCodec *codec, void *userdat
+@@ -1306,6 +1304,7 @@ static void mediacodec_dec_on_frame_rendered(FFAMediaCodec *codec, void *userdat
  
  // Only a surface-backed video codec renders anything. Registration failures
  // are diagnostics, never errors: the decoder is complete without feedback.
-+// The source names the wrapper that reports ("jni", "ndk") or, prefixed
-+// "off:", why nothing will.
++// The source is "jni" or, prefixed "off:", why nothing will report.
  static void mediacodec_dec_register_rendered(AVCodecContext *avctx,
                                               MediaCodecDecContext *s)
  {
-@@ -1289,10 +1289,6 @@ static void mediacodec_dec_register_rendered(AVCodecContext *avctx,
-         s->rendered_source = "off:surface";
-         return;
-     }
--    if (!s->use_ndk_codec) {
--        s->rendered_source = "off:java";
--        return;
--    }
-     ret = ff_AMediaCodec_setOnFrameRenderedCallback(s->codec,
-             mediacodec_dec_on_frame_rendered, s);
-     if (ret == AVERROR(ENOSYS)) {
-@@ -1300,7 +1296,7 @@ static void mediacodec_dec_register_rendered(AVCodecContext *avctx,
-     } else if (ret < 0) {
-         s->rendered_source = "off:codec";
-     } else {
--        s->rendered_source = "ndk";
-+        s->rendered_source = s->use_ndk_codec ? "ndk" : "jni";
-     }
-     av_log(avctx, AV_LOG_VERBOSE, "Frame-rendered feedback: %s\n",
-            s->rendered_source);
-diff --git a/libavcodec/mediacodecdec_common.h b/libavcodec/mediacodecdec_common.h
-index 37c2a67..459493a 100644
---- a/libavcodec/mediacodecdec_common.h
-+++ b/libavcodec/mediacodecdec_common.h
-@@ -127,7 +127,7 @@ typedef struct MediaCodecDecContext {
-     AVBufferRef *device_ref;
- 
-     // Frame-rendered feedback; see av_mediacodec_drain_rendered.
--    const char *rendered_source;      // "ndk" or an "off:" reason, never NULL
-+    const char *rendered_source;      // "jni", "ndk" or an "off:" reason, never NULL
-     AVMediaCodecRendered rendered[FF_MEDIACODEC_RENDERED_RING];
-     atomic_uint rendered_head;        // consumer
-     atomic_uint rendered_tail;        // producer

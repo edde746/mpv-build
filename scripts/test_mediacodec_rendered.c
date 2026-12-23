@@ -53,7 +53,7 @@ static void reset(const char *source)
 static void test_reports_drain_in_delivery_order(void)
 {
     AVMediaCodecRendered out[8];
-    reset("ndk");
+    reset("jni");
     check(av_mediacodec_drain_rendered(&buffer, out, 8) == 0,
           "an idle ring drains nothing");
     for (int n = 0; n < 5; n++)
@@ -68,14 +68,14 @@ static void test_reports_drain_in_delivery_order(void)
           "the next drain continues where the bounded one stopped");
     check(av_mediacodec_drain_rendered(&buffer, out, 8) == 0,
           "a drained ring is empty");
-    check(strcmp(av_mediacodec_rendered_source(&buffer), "ndk") == 0,
+    check(strcmp(av_mediacodec_rendered_source(&buffer), "jni") == 0,
           "the source names the registered callback");
 }
 
 static void test_full_ring_drops_the_newest(void)
 {
     AVMediaCodecRendered out[FF_MEDIACODEC_RENDERED_RING + 8];
-    reset("ndk");
+    reset("jni");
     for (int n = 0; n < FF_MEDIACODEC_RENDERED_RING + 3; n++)
         mediacodec_dec_rendered_push(&ctx, n, n);
     int n = av_mediacodec_drain_rendered(&buffer, out, FF_MEDIACODEC_RENDERED_RING + 8);
@@ -98,10 +98,6 @@ static void test_feedback_off_is_enosys(void)
     check(strcmp(av_mediacodec_rendered_source(&buffer), "off:api") == 0,
           "the source explains why feedback is off");
     reset("jni");
-    mediacodec_dec_rendered_push(&ctx, 2, 2);
-    check(av_mediacodec_drain_rendered(&buffer, out, 4) == 1 && out[0].media_time_us == 2,
-          "the Java wrapper's listener is a source like the NDK callback");
-    reset("ndk");
     check(av_mediacodec_drain_rendered(&buffer, out, -1) == AVERROR(EINVAL),
           "a negative capacity is rejected");
 }
@@ -123,7 +119,7 @@ static void test_single_producer_single_consumer_is_lossless_when_drained(void)
 {
     AVMediaCodecRendered out[16];
     pthread_t thread;
-    reset("ndk");
+    reset("jni");
     check(pthread_create(&thread, NULL, producer, NULL) == 0, "producer thread starts");
     int64_t expect = 0;
     while (expect < 20000) {

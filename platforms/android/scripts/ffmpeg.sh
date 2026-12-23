@@ -23,6 +23,9 @@ cpu=armv7-a
 cpuflags=
 [[ "$ndk_triple" == "arm"* ]] && cpuflags="$cpuflags -mfpu=neon -mcpu=cortex-a8"
 
+# What no platform's FFmpeg carries, and why, is in the list.
+deny="$(sed -n 's/^[a-z]/--disable-&/p' "$DIR/../ffmpeg-deny.txt")"
+
 ../configure \
 	--target-os=android --enable-cross-compile --cross-prefix=$ndk_triple- --cc=$CC \
 	--arch=${ndk_triple%%-*} --cpu=$cpu --pkg-config=pkg-config --nm=llvm-nm \
@@ -31,10 +34,10 @@ cpuflags=
 	--enable-{jni,mediacodec,openssl,libdav1d,libdovi} --disable-vulkan \
 	--disable-static --enable-shared --enable-{gpl,version3} \
 	--disable-{stripping,doc,programs} \
-	--disable-{muxers,encoders,devices,filters} \
+	--disable-{muxers,encoders,filters} \
 	--enable-muxer=spdif \
 	--enable-filter=bwdif,decimate,fieldmatch,fps,loudnorm,aresample,acompressor,aeval,alimiter,equalizer \
-	--disable-v4l2-m2m
+	--disable-v4l2-m2m $deny
 
 make -j$cores
 make DESTDIR="$prefix_dir" install

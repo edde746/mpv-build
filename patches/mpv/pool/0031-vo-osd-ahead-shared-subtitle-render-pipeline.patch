@@ -17,10 +17,10 @@ scripts/test_mediacodec_osd.sh compiles the scheduler core and the request
 dispatcher from this file.
 
 diff --git a/meson.build b/meson.build
-index fb10be5..f53ce48 100644
+index 656d156d0a..619eacbd04 100644
 --- a/meson.build
 +++ b/meson.build
-@@ -238,6 +238,7 @@ sources = files(
+@@ -252,6 +252,7 @@ sources = files(
      'video/out/gpu/video.c',
      'video/out/gpu/video_shaders.c',
      'video/out/libmpv_sw.c',
@@ -30,10 +30,10 @@ index fb10be5..f53ce48 100644
      'video/out/vo_image.c',
 diff --git a/video/out/osd_ahead.c b/video/out/osd_ahead.c
 new file mode 100644
-index 0000000..1e8152b
+index 0000000000..28de9655bd
 --- /dev/null
 +++ b/video/out/osd_ahead.c
-@@ -0,0 +1,901 @@
+@@ -0,0 +1,902 @@
 +/*
 + * This file is part of mpv.
 + *
@@ -434,6 +434,7 @@ index 0000000..1e8152b
 +    dst->packed_w = canon->packed_w;
 +    dst->packed_h = canon->packed_h;
 +    dst->change_id = canon->change_id;
++    dst->atlas_id = canon->atlas_id;
 +}
 +
 +// libass reports a change relative to its previous render, and this
@@ -937,7 +938,7 @@ index 0000000..1e8152b
 +}
 diff --git a/video/out/osd_ahead.h b/video/out/osd_ahead.h
 new file mode 100644
-index 0000000..7d62fc4
+index 0000000000..7d62fc429a
 --- /dev/null
 +++ b/video/out/osd_ahead.h
 @@ -0,0 +1,258 @@

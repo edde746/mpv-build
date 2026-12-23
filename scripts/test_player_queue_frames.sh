@@ -26,7 +26,8 @@ python3 "$E" type "$source_dir/common/common.h" "$types" --append --name video_s
 python3 "$E" type "$source_dir/player/core.h" "$types" --append --name playback_status
 python3 "$E" type "$source_dir/player/core.h" "$types" --append --name frame_info
 python3 "$E" type "$video" "$types" --append --member VD_ERROR
-python3 "$E" symbol "$video" "$inc" --fn use_video_lookahead --return bool
+python3 "$E" define "$source_dir/common/common.h" "$inc" --name MP_PTS_ROUNDING_TOLERANCE
+python3 "$E" symbol "$video" "$inc" --append --fn use_video_lookahead --return bool
 python3 "$E" symbol "$video" "$inc" --append --fn get_req_frames --return int
 python3 "$E" symbol "$video" "$inc" --append --fn needs_new_frame --return bool
 python3 "$E" symbol "$video" "$inc" --append --fn add_new_frame --return void

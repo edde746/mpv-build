@@ -1,0 +1,69 @@
+From: edde746 <86283021+edde746@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 21:00:00 +0100
+Subject: [PATCH] avformat/hls: reuse connections behind a caller's own stream
+
+17bc88e67f (6326c77d23 in n8.0.4) turned http_persistent and http_multiple's
+detection off when the playlist's AVIOContext is not one of libavformat's
+own, for the callers whose io_open returns such contexts too: the reuse
+asserted on them. mpv hands over the playlist as a stream of its own but has
+its segments opened by libavformat, so it lost both: a new connection, with a
+TLS handshake, for every segment, and no request for the next segment while
+one is read. 15 segments took 16 connections instead of 3.
+
+Judge the context a request would go out on instead. One that is not
+libavformat's is closed and the next URL opened anew, and the detection of
+http_multiple stops at one.
+
+test_hls_persistent.sh covers both kinds of caller. Not upstream (master of
+2026-12-23).
+
+diff --git a/libavformat/hls.c b/libavformat/hls.c
+index 53fc727..1015fb0 100644
+--- a/libavformat/hls.c
++++ b/libavformat/hls.c
+@@ -646,7 +646,12 @@ static int open_url_keepalive(AVFormatContext *s, AVIOContext **pb,
+ #else
+     int ret;
+     URLContext *uc = ffio_geturlcontext(*pb);
+-    av_assert0(uc);
++    if (!uc) {
++        /* A context of the caller's own io_open: nothing to send another
++         * request on, open a new one. */
++        ff_format_io_close(s, pb);
++        return AVERROR_EOF;
++    }
+     (*pb)->eof_reached = 0;
+     ret = ff_http_do_new_request2(uc, url, options);
+     if (ret < 0) {
+@@ -1748,6 +1753,8 @@ restart:
+         if (r >= 0) {
+             c->http_multiple = (!strncmp((const char *)http_version_opt, "1.1", 3) || !strncmp((const char *)http_version_opt, "2.0", 3));
+             av_freep(&http_version_opt);
++        } else if (!ffio_geturlcontext(v->input)) {
++            c->http_multiple = 0; /* from the caller's own io_open */
+         }
+     }
+ 
+@@ -2197,22 +2204,6 @@ static int hls_read_header(AVFormatContext *s)
+     if ((ret = ffio_copy_url_options(s->pb, &c->avio_opts)) < 0)
+         return ret;
+ 
+-    /* http_persistent and http_multiple auto-detection both rely on the
+-     * AVIOContext being backed by the builtin URLContext. Neither works
+-     * when io_open is overridden with a custom callback. */
+-    if (!ffio_geturlcontext(s->pb)) {
+-        if (c->http_persistent) {
+-            av_log(s, AV_LOG_WARNING, "Disabling http_persistent due to custom io_open.\n");
+-            c->http_persistent = 0;
+-        }
+-        /* Only auto-detection is disabled, enabling http_multiple can still work
+-         * with custom io_open. */
+-        if (c->http_multiple == -1) {
+-            av_log(s, AV_LOG_WARNING, "Disabling http_multiple due to custom io_open.\n");
+-            c->http_multiple = 0;
+-        }
+-    }
+-
+     /* XXX: Some HLS servers don't like being sent the range header,
+        in this case, we need to set http_seekable = 0 to disable
+        the range header */

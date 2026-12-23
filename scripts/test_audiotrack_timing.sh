@@ -7,7 +7,9 @@
 # core has no audio waiting (backing off to 50 ms) instead of writing nothing,
 # pause/resume without a flush, with a passthrough resume held until the
 # playhead moves and the core's clock (buffer.c) restarted once it returns,
-# and the audio priority the thread that opens a passthrough track runs at.
+# the audio priority the thread that opens a passthrough track runs at, the
+# encoding of a PCM track by its channels, a PCM timestamp carried on past the
+# frames written, and what each write error costs.
 # Pass an already-patched mpv tree for offline use; otherwise fetch and patch
 # the pinned source in a temporary directory. No Android device is needed.
 set -euo pipefail
@@ -37,12 +39,16 @@ python3 "$E" define "$src" "$workdir/audiotrack_clock.inc" --append \
     --name KA_HEAD_STILL_NS --name KA_QUEUE_NS --name HEAD_SAMPLE_NS
 python3 "$E" symbol "$src" "$workdir/audiotrack_clock.inc" --append \
     --fn AudioTrack_resetPlayheadSmoothing --fn AudioTrack_smoothPlayhead \
-    --fn head_rate --fn head_jump_is_wrap --fn AudioTrack_distrustTimestamp \
+    --fn head_rate --fn head_jump_is_wrap --fn AudioTrack_requalifyTimestamp --fn AudioTrack_distrustTimestamp \
     --fn AudioTrack_getPlaybackHeadPosition --fn AudioTrack_observePlayheadStep \
     --fn AudioTrack_getLatency --fn write_pending
 python3 "$E" range "$src" "$workdir/audiotrack_read.inc" \
     --first "            int read_samples =" --last "ao_read_data(" --last-inclusive
 printf '(void)samples;\n' >> "$workdir/audiotrack_read.inc"
+
+# The encoding init opens a PCM track with.
+python3 "$E" range "$src" "$workdir/audiotrack_pcm_format.inc" \
+    --first "    } else if (ao->format == AF_FORMAT_U8) {" --last "    // ad_spdif already picked"
 
 # The write path: the IEC61937 carriers, the stall constants, then every
 # production function it drives.
@@ -58,16 +64,16 @@ python3 "$E" define "$src" "$workdir/audiotrack_write.inc" --append \
     --name STALL_TIMEOUT_NS --name STALL_RECOVERED_NS --name STALL_MAX_RECREATES --name STALL_POLL_NS \
     --name RECREATE_GRACE_NS --name RECREATE_RETRY_NS \
     --name RESUME_HEAD_WAIT_NS --name RESUME_HEAD_POLL_NS \
-    --name THREAD_PRIORITY_AUDIO \
+    --name THREAD_PRIORITY_AUDIO --name ERROR_NATIVE_DEAD_OBJECT \
     --name PLAYHEAD_STEP_MS --name PLAYHEAD_STEP_MIN_NS --name PLAYHEAD_STEP_MAX_LINES \
     --name KA_AHEAD_NS --name KA_HEAD_STILL_NS --name KA_POLL_NS --name KA_STALL_LOG_NS \
-    --name KA_IDLE_NS --name KA_QUEUE_NS --name HEAD_SAMPLE_NS
+    --name KA_IDLE_NS --name KA_QUEUE_NS --name KA_LIMIT_NS --name HEAD_SAMPLE_NS
 # The silent frames and the IEC preamble the stream-silence path writes.
 python3 "$E" region "$src" "$workdir/audiotrack_write.inc" --append --start stream-silence-data
 python3 "$E" symbol "$src" "$workdir/audiotrack_write.inc" --append \
     --fn AudioTrack_resetPlayheadSmoothing --fn AudioTrack_thdReset --fn AudioTrack_resetClock \
     --fn AudioTrack_Recreate --fn AudioTrack_smoothPlayhead \
-    --fn head_rate --fn head_jump_is_wrap --fn AudioTrack_distrustTimestamp \
+    --fn head_rate --fn head_jump_is_wrap --fn AudioTrack_requalifyTimestamp --fn AudioTrack_distrustTimestamp \
     --fn AudioTrack_getPlaybackHeadPosition --fn AudioTrack_observePlayheadStep \
     --fn AudioTrack_getLatency \
     --fn thd_raw_failed --fn AudioTrack_thdDemote --fn AudioTrack_thdLoseSync \
@@ -79,7 +85,7 @@ python3 "$E" symbol "$src" "$workdir/audiotrack_write.inc" --append \
     --fn AudioTrack_keepAliveAudio --fn AudioTrack_keepAliveStop --fn AudioTrack_keepAlivePad --fn AudioTrack_waitForAudio \
     --fn AudioTrack_writeSilence --fn AudioTrack_keepAlive \
     --fn AudioTrack_adoptDtsHdRate --fn write_pending --fn AudioTrack_write \
-    --fn AudioTrack_beginRecovery --fn AudioTrack_recreateOrFail \
+    --fn write_found_track_dead --fn AudioTrack_beginRecovery --fn AudioTrack_recreateOrFail \
     --fn AudioTrack_deferredPlay --fn AudioTrack_kaStep --fn ao_thread --fn monitor_thread --fn stop --fn start \
     --fn AudioTrack_readHead --fn AudioTrack_awaitResumedHead --fn set_pause \
     --fn AudioTrack_raisePriority --fn AudioTrack_restorePriority

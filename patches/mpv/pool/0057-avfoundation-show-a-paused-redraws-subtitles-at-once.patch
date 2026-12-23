@@ -16,10 +16,9 @@ A redraw while paused in media mode now flushes the OSD layer, which
 keeps the image it shows, and hands it the subtitle sample marked to
 display immediately, as clear_osd_layer does at a seek; it does so
 whether or not the video layer takes the frame, which repeats the one
-last drawn. A change filed with --avfoundation-osd-queue-lead-ms during
-such a redraw is shown the same way. Host mode stamps a redraw later
-than the last frame on a clock that runs, so it shows as it did, and
-frames that play are unchanged.
+last drawn. Host mode stamps a redraw later than the last frame on a
+clock that runs, so it shows as it did, and frames that play are
+unchanged.
 
 iPhone Air simulator (iOS 27.0), Plezy's
 testWideSubtitleStaysAboveTheControls: a 2.39:1 clip with one long SRT
@@ -34,14 +33,11 @@ as before. Logged in a failing run: the lifted subtitle's sample taken by
 a ready OSD layer at pts 19.267 with the paused clock at 19.267, and
 never shown.
 
-draw_osd_cb and its helpers go: both presentation paths draw the whole list
-(0004's present_osd_list).
-
 diff --git a/video/out/vo_avfoundation.m b/video/out/vo_avfoundation.m
-index 338b722..4caf3f6 100644
+index bbcae741aa..e85cbc74aa 100644
 --- a/video/out/vo_avfoundation.m
 +++ b/video/out/vo_avfoundation.m
-@@ -619,6 +619,9 @@ struct priv {
+@@ -598,6 +598,9 @@ struct priv {
      bool restart_wait;
      // Between VOCTRL_PAUSE and VOCTRL_RESUME.
      bool paused;
@@ -51,54 +47,7 @@ index 338b722..4caf3f6 100644
      // The display's refresh from refresh_link (tvOS): its latest vsync on
      // mp_time_ns() and its period, both 0 until its first vsync, and
      // elsewhere. Written on the main thread.
-@@ -710,6 +713,7 @@ struct priv {
-         struct avf_osd_canvas canvas;
-         int64_t pts_ns;                 // of its sample
-         int64_t host_ns;                // when its frame is shown
-+        bool now;                       // shown at once (show_osd_now())
-     } osd_pending[16];
-     int osd_pending_count;
-     int64_t osd_filed_change_id;
-@@ -799,9 +803,6 @@ struct priv {
-     // Peak |scheduling error| seen by the servo in the window.
-     int64_t diag_drift_peak_ns;
- 
--    // Track if OSD callback was invoked this frame
--    bool osd_callback_invoked;
--
-     // Track whether the previous frame was rendered through Core Image for
-     // video geometry so the layer can recover cleanly when zoom is reset.
-     bool applied_geometry_last_frame;
-@@ -3003,13 +3004,6 @@ static void extend_subtitle_bounds(struct priv *p, struct sub_bitmaps *imgs)
-     }
- }
- 
--static void update_subtitle_bounds_from_parts(struct priv *p,
--                                              struct sub_bitmaps *imgs)
--{
--    reset_subtitle_bounds(p);
--    extend_subtitle_bounds(p, imgs);
--}
--
- // Map mpv image format to the CVPixelBuffer format the frame is uploaded as.
- // Everything lands in a biplanar format: the display pipeline only handles
- // NV12/P010-family surfaces reliably (tri-planar 'y420' is not used by any
-@@ -4047,14 +4041,6 @@ static CVPixelBufferRef create_empty_osd_pixel_buffer(struct vo *vo)
-     return draw_osd_pixel_buffer(vo, NULL, 0);
- }
- 
--static CVPixelBufferRef render_subtitle_pixel_buffer(struct vo *vo,
--                                                     struct sub_bitmaps *imgs)
--{
--    if (!imgs || imgs->num_parts == 0)
--        return NULL;
--    return draw_osd_pixel_buffer(vo, &imgs, 1);
--}
--
- // Every item of list in one overlay buffer. NULL when nothing could be drawn.
- static CVPixelBufferRef render_subtitle_list_pixel_buffer(struct vo *vo,
-                                                           struct sub_bitmap_list *list)
-@@ -4111,9 +4097,10 @@ static CMSampleBufferRef create_image_sample_buffer(struct vo *vo,
+@@ -3948,9 +3951,10 @@ static CMSampleBufferRef create_image_sample_buffer(struct vo *vo,
      return buf;
  }
  
@@ -110,7 +59,7 @@ index 338b722..4caf3f6 100644
  {
      struct priv *p = vo->priv;
  
-@@ -4135,7 +4122,7 @@ static CMSampleBufferRef create_osd_sample_buffer(struct vo *vo,
+@@ -3972,7 +3976,7 @@ static CMSampleBufferRef create_osd_sample_buffer(struct vo *vo,
      if (!pixbuf)
          return NULL;
  
@@ -119,12 +68,10 @@ index 338b722..4caf3f6 100644
      CVPixelBufferRelease(pixbuf);
      return buf;
  }
-@@ -4228,95 +4215,24 @@ static void clear_osd_layer(struct vo *vo)
+@@ -4065,6 +4069,26 @@ static void clear_osd_layer(struct vo *vo)
      CFRelease(buf);
  }
  
--// Callback for osd_draw - renders subtitle bitmaps
--static void draw_osd_cb(void *ctx, struct sub_bitmaps *imgs)
 +// A redraw while paused in media mode stamps its subtitles with its frame's
 +// own time, where the paused clock may already stand. The OSD layer showed
 +// such a sample only when the redraw moved the clock onto that time, so a
@@ -134,133 +81,26 @@ index 338b722..4caf3f6 100644
 +// after dropping what the layer still holds: those would show over it once
 +// the clock reaches them, at the latest when playback resumes.
 +static void show_osd_now(struct vo *vo)
- {
--    struct vo *vo = ctx;
-     struct priv *p = vo->priv;
- 
--    // Mark that callback was invoked this frame
--    p->osd_callback_invoked = true;
--
--    // Clear subtitles when there are none
--    if (!imgs || imgs->num_parts == 0) {
--        if (p->has_subtitle || p->cachedSubtitleImage || p->cachedSubtitleBuffer) {
--            p->perf.empty++;
--            p->has_subtitle = false;
--            p->osd_change_id = 0;  // Reset change_id so next subtitle renders
--            if (p->cachedSubtitleImage) {
--                CGImageRelease(p->cachedSubtitleImage);
--                p->cachedSubtitleImage = NULL;
--            }
--            if (p->cachedSubtitleBuffer) {
--                CVPixelBufferRelease(p->cachedSubtitleBuffer);
--                p->cachedSubtitleBuffer = NULL;
--            }
--            if (should_use_inline_osd_layer(p))
--                p->osd_needs_enqueue = true;
--        }
--        return;
--    }
--
--    // Skip redraw if content hasn't changed AND we already have a subtitle cached
--    // This prevents unnecessary re-rendering but ensures we don't skip first render
--    bool need_image = should_composite_into_video(p);
--    bool need_buffer = should_use_inline_osd_layer(p) || should_composite_into_video(p);
--    bool has_cached_subtitle = (!need_image || p->cachedSubtitleImage) &&
--        (!need_buffer || p->cachedSubtitleBuffer);
--    if (imgs->change_id != 0 && imgs->change_id == p->osd_change_id &&
--        p->has_subtitle && has_cached_subtitle) {
--        p->perf.skipped++;
--        return;
--    }
--
--    int64_t t_render = mp_time_ns();
--    bool rendered = false;
--    if (need_image) {
--        CGImageRef subtitleImage = render_subtitle_image(vo, imgs);
--        if (subtitleImage) {
--            if (p->cachedSubtitleImage)
--                CGImageRelease(p->cachedSubtitleImage);
--            p->cachedSubtitleImage = subtitleImage;
--            rendered = true;
--        }
--    }
--
--    if (need_buffer) {
--        CVPixelBufferRef subtitleBuffer = render_subtitle_pixel_buffer(vo, imgs);
--        if (!subtitleBuffer && !rendered)
--            return;
--
--        if (subtitleBuffer) {
--            if (p->cachedSubtitleBuffer)
--                CVPixelBufferRelease(p->cachedSubtitleBuffer);
--            p->cachedSubtitleBuffer = subtitleBuffer;
--            int64_t t_bounds = mp_time_ns();
--            update_subtitle_bounds_from_parts(p, imgs);
--            p->perf.bounds_ns += mp_time_ns() - t_bounds;
--            rendered = true;
--        }
--    }
--
--    if (!rendered)
++{
++    struct priv *p = vo->priv;
++
 +    if (!p->osdLayer)
-         return;
--
--    int64_t render_ns = mp_time_ns() - t_render;
--    p->perf.renders++;
--    p->perf.total_ns += render_ns;
--    p->perf.max_ns = MPMAX(p->perf.max_ns, render_ns);
--    if (render_ns > MP_TIME_MS_TO_NS(8) && mp_msg_test(vo->log, MSGL_V)) {
--        int64_t now = mp_time_ns();
--        if (now - p->perf.last_spike_ns > MP_TIME_MS_TO_NS(1000)) {
--            p->perf.last_spike_ns = now;
--            MP_VERBOSE(vo, "osd-perf spike: render %.2fms (parts=%d osd=%dx%d)\n",
--                       render_ns / 1e6, imgs->num_parts, p->osd_w, p->osd_h);
--        }
--    }
--
--    p->osd_change_id = imgs->change_id;
--    p->has_subtitle = true;
--    if (should_use_inline_osd_layer(p))
--        p->osd_needs_enqueue = true;
++        return;
 +    sample_buffer_renderer_flush(p->osdLayer);
 +    // As in clear_osd_layer.
 +    if (!sample_buffer_renderer_is_ready(p->osdLayer))
 +        wait_for_renderer_ready(p, p->osdLayer, mp_time_ns() + MP_TIME_MS_TO_NS(4));
- }
- 
++}
++
  static const bool osd_formats[SUBBITMAP_COUNT] = {
-@@ -4513,6 +4429,8 @@ static void present_pending_osd(struct vo *vo, bool flush)
-         struct osd_pending *e = &p->osd_pending[done];
-         if (!flush && !avf_osd_change_due(mp_time_ns(), e->host_ns, spacing, lead))
-             break;
-+        if (e->now)
-+            show_osd_now(vo);
-         // A layer that takes nothing right now gets it at the next look.
-         if (!p->osdLayer || !sample_buffer_renderer_is_ready(p->osdLayer))
-             break;
-@@ -4523,7 +4441,7 @@ static void present_pending_osd(struct vo *vo, bool flush)
-             drop_displayed_subtitle(p);
-         }
-         bool needed = false;
--        CMSampleBufferRef buf = create_osd_sample_buffer(vo, e->pts_ns, &needed);
-+        CMSampleBufferRef buf = create_osd_sample_buffer(vo, e->pts_ns, e->now, &needed);
-         if (buf) {
-             bool has_subtitle = p->has_subtitle && p->cachedSubtitleBuffer;
-             if (has_subtitle)
-@@ -4618,6 +4536,7 @@ static void file_osd_list(struct vo *vo, const struct avf_osd_canvas *canvas,
-         .canvas = *canvas,
-         .pts_ns = sample_presentation_pts_ns(p),
-         .host_ns = p->next_present_host_ns,
-+        .now = p->next_osd_now,
-     };
+     [SUBBITMAP_BGRA] = true,
+     [SUBBITMAP_LIBASS] = true,
+@@ -5196,39 +5220,45 @@ static void flip_page(struct vo *vo)
+         p->perf.video_sample_ns += mp_time_ns() - t;
  
-     if (!p->osd_pending_timer) {
-@@ -5896,39 +5815,45 @@ static void flip_page(struct vo *vo)
-         }
-         // While a change waits, the frame's OSD comes with that change.
-         if (!p->osd_pending_count)
--            osd_buf = create_osd_sample_buffer(vo, osd_pts_ns, &osd_needed);
-+            osd_buf = create_osd_sample_buffer(vo, osd_pts_ns, p->next_osd_now, &osd_needed);
+         int64_t osd_pts_ns = sample_presentation_pts_ns(p);
+-        osd_buf = create_osd_sample_buffer(vo, osd_pts_ns, &osd_needed);
++        osd_buf = create_osd_sample_buffer(vo, osd_pts_ns, p->next_osd_now, &osd_needed);
          bool osd_buf_has_subtitle = osd_buf && p->has_subtitle && p->cachedSubtitleBuffer;
  
          bool osd_enqueued = !osd_needed;
@@ -326,7 +166,7 @@ index 338b722..4caf3f6 100644
  
          if (osd_needed && !osd_enqueued)
              p->osd_change_id = 0;
-@@ -5977,6 +5902,7 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
+@@ -5277,6 +5307,7 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
      update_queue_lead(vo);
  
      p->next_restart = false;
@@ -334,11 +174,3 @@ index 338b722..4caf3f6 100644
      if (!frame->current || (frame->repeat && !frame->redraw)) {
          p->next_pts = MP_NOPTS_VALUE;
          p->next_present_host_ns = mp_time_ns();
-@@ -6084,7 +6010,6 @@ static void clear_subtitle_cache(struct priv *p)
-     // replace or end: the next frame then brings its own OSD, or an empty one.
-     p->osd_needs_enqueue = p->osd_layer_dirty &&
-                            (p->osd_needs_enqueue || p->osd_pending_count);
--    p->osd_callback_invoked = false;
-     p->subtitle_x0 = p->subtitle_y0 = p->subtitle_x1 = p->subtitle_y1 = 0;
-     ahead_invalidate(p, p->ahead_last_pts);
-     drop_pending_osd(p);

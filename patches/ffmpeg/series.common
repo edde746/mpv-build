@@ -1,5 +1,5 @@
 # Patches applied on every platform, before series.<platform>, to the one
-# n8.0.1 pin all four groups build. Promote a per-platform patch here once a
+# n8.0.4 pin all four groups build. Promote a per-platform patch here once a
 # second platform needs the same pool file, instead of copying it into another
 # series -- the pool entry stays the single source of truth and the resolved
 # order stays series.common first.
@@ -17,27 +17,25 @@
 0010-hevc-downlevel-duplicate-dovi-rpu-log.patch
 0015-hevc-downlevel-skipped-nal-log.patch
 0030-hevc-skip-software-tables-under-hwaccel.patch
+# Two memory errors in the HEVC decoder that a crafted file reaches: an
+# out-of-bounds read of a collocated picture with another SPS, and a use after
+# free with a second layer of id 0. On release/8.0 after n8.0.4 (02ea66e56,
+# 2e9e40729); drop both with the next point release.
+0045-hevc-index-the-collocated-motion-field-by-its-own-sps.patch
+0046-hevc-reject-a-second-layer-with-id-0.patch
 # OpenSSL is the TLS backend on apple, android and windows. Linux configures
 # GnuTLS, so tls_openssl.c is not compiled there and this changes nothing.
 0035-tls-openssl-read-ahead.patch
-# With tls_verify on, the OpenSSL backend checked a host that is a name
-# against the certificate's DNS names, but an IP literal against nothing:
-# https://<IP>/ took any certificate a trusted CA had signed. This binds it
-# to the certificate's IP addresses. Upstream 83c6922826, as cherry-picked to
-# release/8.0 (69132da1f9, in n8.0.4), its context moved by 0035's lines; drop
-# it once the pin carries it. GnuTLS (linux) matches an IP literal against the
-# IP addresses already.
-0044-tls-openssl-bind-peer-identity-for-numeric-ip-verify.patch
 # TrueHD passthrough keeps its MAT padding across a seamless-branch timing
 # jump instead of dropping it, which broke the carrier cadence a receiver
-# locks onto (edde746/plezy#2925). Upstream 2db563fac2, in no release through
-# n9.0.2; drop it once the pin carries it. mpv patch 0026 recreates the muxer
-# on seek, which this fix relies on.
+# locks onto (edde746/plezy#2925). Upstream 2db563fac2, in n9.1 and no release
+# before it; drop it once the pin carries it. mpv patch 0026 recreates the
+# muxer on seek, which this fix relies on.
 0039-spdifenc-preserve-truehd-mat-padding-across-branches.patch
 # NEON inverse MDCT for aarch64, which the float AAC, AC-3/E-AC-3, Opus and
-# Vorbis decoders run through: upstream a122b3c3b6 and 31d17a6cac (on
-# release/9.1); drop it once the pin carries them. Other architectures, and
-# the Apple slices built without asm (Catalyst), keep the C transform.
+# Vorbis decoders run through: upstream a122b3c3b6 and 31d17a6cac (in n9.1);
+# drop it once the pin carries them. Other architectures, and the Apple slices
+# built without asm (Catalyst), keep the C transform.
 0042-lavu-tx-aarch64-neon-inverse-mdct.patch
 # HTTP keeps its connection across seeks instead of opening one per seek:
 # upstream's persistent range requests (in n9.1; drop 0080 once the pin
@@ -57,13 +55,37 @@
 # a chunked HLS playlist never got past itself (edde746/plezy#2406). Upstream
 # 19aaa5e6f0, on release/9.1 but not in n9.1; drop it once the pin carries it.
 0083-http-unknown-length-clean-eof-is-eof.patch
+# A server that restarts is found again within seconds, not minutes: with
+# reconnect_delay_cap the waits between two reconnects stop growing there and
+# reconnect_delay_total_max limits the outage as a whole. After a drop, a
+# final 4xx (the session is gone) ends the retries at once, but a 404 only
+# after 60 s: a reverse proxy answers it while the server behind it restarts.
+# Not upstream yet.
+0084-http-pace-reconnects-and-stop-at-a-final-4xx.patch
+# A reply without ranges that is cut off starts over when reconnect_streamed
+# asks for it again; the part already read is dropped instead of played twice.
+# Not upstream.
+0085-http-do-not-repeat-a-body-that-starts-over.patch
+# mpv reads a playlist through its own stream and has FFmpeg open the segments:
+# n8.0.4 took that for a caller without FFmpeg's connections and opened a new
+# one for every segment. Not upstream.
+0086-hls-reuse-connections-behind-a-callers-own-stream.patch
+# A request for the next segment that fails is not sent again on every read, nor
+# retried for minutes while the segment at hand waits. Backport from FFmpeg
+# master; drop it once the pin carries it.
+0087-hls-open-the-next-segment-ahead-only-once.patch
+# A read ended by the interrupt callback can be continued: mpv patch 0259 ends
+# one for a seek and goes on with the same context. Not upstream.
+0049-http-continue-after-an-interrupted-read.patch
+# PGS palettes are decoded with the matrix the caller sets (mpv patch 0258), so
+# those of a UHD Blu-ray as BT.2020: FFmpeg pull request 24408; drop it once the
+# pin carries it.
+0048-pgssubdec-decode-with-the-matrix-of-the-video.patch
 # ff_configure_buffers_for_index(), which sizes the AVIO buffer of a MOV/MP4
 # not opened from a file, pipe or cache URL, compares the indexes of each
 # pair of streams and rescales the timestamps on every comparison. That takes
-# 54 s for a 46-track film on a Cortex-A55 in a 32-bit build, and such a film
+# 51 s for a 46-track film on a Cortex-A55 in a 32-bit build, and such a film
 # ran into Plezy's 30 s open deadline on a Sony Bravia (edde746/plezy
-# discussion 3237). Rescales each timestamp once, and with more than 8
-# streams that have entries walks them all together instead of pair by pair.
-# While its scratch arrays can be allocated, the buffer and the short seek
-# threshold come out as before. Not upstream yet.
+# discussion 3237). Rescales each timestamp once (3.2 s); the buffer and the
+# short seek threshold come out as before. Not upstream yet.
 0043-seek-rescale-index-timestamps-once.patch

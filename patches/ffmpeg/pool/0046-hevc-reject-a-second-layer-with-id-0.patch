@@ -1,0 +1,31 @@
+From 2e9e40729aa529655b4e512b15f84e8368a29c39 Mon Sep 17 00:00:00 2001
+From: Michael Niedermayer <michael@niedermayer.cc>
+Date: Sat, 21 Nov 2026 05:27:56 +0100
+Subject: [PATCH] avcodec/hevc/ps: reject layer_id_in_nuh[1] equal to 0
+
+F.7.4.3.1.1 requires layer_id_in_nuh[i] to be greater than
+layer_id_in_nuh[i - 1] for i greater than 0.
+
+Fixes: use after free
+Fixes: ikkOETXvcprD
+Fixes: ANT-2026-FB7FBKP5
+Found-by: Anthropic's OSS Scanner
+
+Use after free Replicated through UnModified FFmpeg with ASAN
+
+Signed-off-by: Michael Niedermayer <michael@niedermayer.cc>
+(cherry picked from commit 7562dbe0614f382d78e3a8032af277cb10f1eb53)
+
+diff --git a/libavcodec/hevc/ps.c b/libavcodec/hevc/ps.c
+index 9efeb09c66..8fff0e2079 100644
+--- a/libavcodec/hevc/ps.c
++++ b/libavcodec/hevc/ps.c
+@@ -578,7 +578,7 @@ static int decode_vps_ext(GetBitContext *gb, AVCodecContext *avctx, HEVCVPS *vps
+ 
+     if (get_bits1(gb)) { /* vps_nuh_layer_id_present_flag */
+         int layer_id_in_nuh = get_bits(gb, 6);
+-        if (layer_id_in_nuh >= FF_ARRAY_ELEMS(vps->layer_idx)) {
++        if (!layer_id_in_nuh || layer_id_in_nuh >= FF_ARRAY_ELEMS(vps->layer_idx)) {
+             av_log(avctx, AV_LOG_ERROR, "Invalid layer_id_in_nuh[1]: %d\n",
+                    layer_id_in_nuh);
+             return AVERROR_INVALIDDATA;

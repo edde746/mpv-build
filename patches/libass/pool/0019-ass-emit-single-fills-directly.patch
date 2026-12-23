@@ -5,18 +5,19 @@ source ref held by an image or snapshot can pin its bitmap directly.
 Also avoid log1p and frexp for a zero blur radius.
 
 diff --git a/libass/ass_render.c b/libass/ass_render.c
+index 170524a..8b3a8d7 100644
 --- a/libass/ass_render.c
 +++ b/libass/ass_render.c
-@@ -451,7 +451,7 @@
+@@ -405,7 +405,7 @@ void ass_renderer_done(ASS_Renderer *render_priv)
  static ASS_Image *my_draw_bitmap(RenderContext *state, unsigned char *bitmap,
                                   int bitmap_w, int bitmap_h, int stride,
                                   int dst_x, int dst_y, uint32_t color,
 -                                 CompositeHashValue *source)
 +                                 void *source)
  {
-     ASS_ImagePriv *img = image_pool_alloc(state->image_pool);
+     ASS_ImagePriv *img = malloc(sizeof(ASS_ImagePriv));
      if (!img) {
-@@ -601,7 +601,7 @@
+@@ -556,7 +556,7 @@ static ASS_Image **render_glyph_i(RenderContext *state,
                                    Bitmap *bm, int dst_x, int dst_y,
                                    uint32_t color, uint32_t color2, int brk,
                                    ASS_Image **tail, unsigned type,
@@ -25,7 +26,7 @@ diff --git a/libass/ass_render.c b/libass/ass_render.c
  {
      ASS_Renderer *render_priv = state->renderer;
      int i, j, x0, y0, x1, y1, cx0, cy0, cx1, cy1, sx, sy, zx, zy;
-@@ -709,7 +709,7 @@
+@@ -664,7 +664,7 @@ static ASS_Image **render_glyph_i(RenderContext *state,
  static ASS_Image **
  render_glyph(RenderContext *state, Bitmap *bm, int dst_x, int dst_y,
               uint32_t color, uint32_t color2, int brk, ASS_Image **tail,
@@ -34,7 +35,7 @@ diff --git a/libass/ass_render.c b/libass/ass_render.c
  {
      // Inverse clipping in use?
      if (state->clip_mode)
-@@ -2729,6 +2729,12 @@
+@@ -2684,6 +2684,12 @@ static void calculate_rotation_params(RenderContext *state, ASS_DRect *bbox,
  
  static int quantize_blur(double radius, int32_t *shadow_mask)
  {
@@ -47,29 +48,30 @@ diff --git a/libass/ass_render.c b/libass/ass_render.c
      // Gaussian filter kernel (1D):
      // G(x, r2) = exp(-x^2 / (2 * r2)) / sqrt(2 * pi * r2),
      // position unit is 1/64th of pixel, r = 64 * radius, r2 = r^2.
-@@ -2947,6 +2953,18 @@
-         drop_clipped_layers(state, info);
+@@ -2896,6 +2902,18 @@ static void render_and_combine_glyphs(RenderContext *state,
          if (!info->bitmap_count)
              continue;
-+
+ 
 +        // A single unfiltered fill is already at relative position (0, 0).
 +        // Pin the bitmap itself in emitted images and snapshots instead of
 +        // allocating, copying and caching an identical composite.
 +        if (info->bitmap_count == 1 && !info->filter.be &&
 +                !info->filter.blur_x && !info->filter.blur_y &&
 +                !(info->filter.flags & (FILTER_NONZERO_BORDER | FILTER_NONZERO_SHADOW)) &&
-+                !info->bitmaps[0].bm_o) {
-+            info->bm = info->bitmaps[0].bm;
++                !bitmaps[0].bm_o) {
++            info->bm = bitmaps[0].bm;
 +            info->image = info->bm;
 +            continue;
 +        }
- 
++
          CompositeHashKey key;
          key.filter = info->filter;
+         key.bitmap_count = info->bitmap_count;
 diff --git a/libass/ass_render.h b/libass/ass_render.h
+index a540688..2bcb81b 100644
 --- a/libass/ass_render.h
 +++ b/libass/ass_render.h
-@@ -64,7 +64,7 @@
+@@ -65,7 +65,7 @@ typedef struct shared_buffer SharedBuffer;
  
  typedef struct {
      ASS_Image result;
@@ -78,7 +80,7 @@ diff --git a/libass/ass_render.h b/libass/ass_render.h
      unsigned char *buffer;      // owned aligned buffer, ass_aligned_free'd on free
      SharedBuffer *shared;       // if set: shared read-only master, unref'd on free (buffer NULL)
      size_t ref_count;
-@@ -148,7 +148,7 @@
+@@ -132,7 +132,7 @@ typedef struct {
  
      int x, y;
      Bitmap *bm, *bm_o, *bm_s;   // glyphs, outline, shadow bitmaps
@@ -87,7 +89,7 @@ diff --git a/libass/ass_render.h b/libass/ass_render.h
  } CombinedBitmapInfo;
  
  typedef struct {
-@@ -354,10 +354,10 @@
+@@ -346,10 +346,10 @@ typedef struct {
  } CacheStore;
  
  // A cached image and each of its emitted clones independently hold a

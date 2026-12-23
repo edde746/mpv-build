@@ -1,5 +1,16 @@
+ass: parse override tags and split rasterizer segments faster
+
+Whole numbers and hex colors in a tag take one short loop instead of the
+general number parsers, a transform that is done or has not begun skips
+its interpolation, \fn, \b and \i look the font up only when they change
+it, and the two loops that split segments keep their counters in
+registers. One walk over an event's text also tells whether it depends on
+the time, which the layout cache of the next patch asks. Same output.
+
+Drop a hunk when upstream takes its equivalent.
+
 diff --git a/libass/ass_parse.c b/libass/ass_parse.c
-index 28d49e7..f5018d2 100644
+index e85fc5e..f4f4a16 100644
 --- a/libass/ass_parse.c
 +++ b/libass/ass_parse.c
 @@ -19,6 +19,7 @@
@@ -278,10 +289,10 @@ index 6c96eb1..bc2580d 100644
  
  
 diff --git a/libass/ass_rasterizer.c b/libass/ass_rasterizer.c
-index a0c958e..c023836 100644
+index 19f8cb2..38f9f2b 100644
 --- a/libass/ass_rasterizer.c
 +++ b/libass/ass_rasterizer.c
-@@ -452,41 +452,48 @@ static void polyline_split_horz(const struct segment *src, const size_t n_src[2]
+@@ -428,41 +428,48 @@ static void polyline_split_horz(const struct segment *src, const size_t n_src[2]
                                  struct segment *dst1, size_t n_dst1[2],
                                  int winding[2], int32_t x)
  {
@@ -361,7 +372,7 @@ index a0c958e..c023836 100644
      }
  }
  
-@@ -498,41 +505,44 @@ static void polyline_split_vert(const struct segment *src, const size_t n_src[2]
+@@ -474,41 +481,44 @@ static void polyline_split_vert(const struct segment *src, const size_t n_src[2]
                                  struct segment *dst1, size_t n_dst1[2],
                                  int winding[2], int32_t y)
  {
@@ -438,10 +449,10 @@ index a0c958e..c023836 100644
  }
  
 diff --git a/libass/ass_utils.h b/libass/ass_utils.h
-index 5b7cc7a..b078d50 100644
+index d8c0425..a2ee08d 100644
 --- a/libass/ass_utils.h
 +++ b/libass/ass_utils.h
-@@ -181,6 +181,15 @@ static inline long ass_lrint(double x)
+@@ -236,6 +236,15 @@ static inline long ass_lrint(double x)
      // Unlike GCC and Clang, Visual C++ can't inline lrint() without -fp:fast, so
      // we provide our own implementation
      return _mm_cvtsd_si32(_mm_set_sd(x));

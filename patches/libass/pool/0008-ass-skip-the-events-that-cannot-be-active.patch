@@ -32,7 +32,7 @@ scripts/test_libass_event_index.c renders through all of these and
 compares every frame with the events that are active.
 
 diff --git a/libass/ass.c b/libass/ass.c
-index f0feb94..c27dfbe 100644
+index 1efa07d..583cb62 100644
 --- a/libass/ass.c
 +++ b/libass/ass.c
 @@ -72,6 +72,7 @@ void ass_free_track(ASS_Track *track)
@@ -152,10 +152,10 @@ index f0feb94..c27dfbe 100644
 +    return priv->event_blocks;
 +}
 +
- // defined in ass_render.c; frees any cached layout snapshot before the struct
- void ass_render_priv_done(ASS_RenderPriv *priv);
- 
-@@ -1043,8 +1138,7 @@ static int process_events_line(ASS_Track *track, char *str)
+ void ass_free_event(ASS_Track *track, int eid)
+ {
+     ASS_Event *event = track->events + eid;
+@@ -1040,8 +1135,7 @@ static int process_events_line(ASS_Track *track, char *str)
              return 0;
          }
          // If something went wrong, discard the useless Event
@@ -165,7 +165,7 @@ index f0feb94..c27dfbe 100644
          return ret;
      } else if (!strncmp(str, "Comment:", 8)) {
          // Ignore Comments
-@@ -1360,8 +1454,7 @@ void ass_process_chunk(ASS_Track *track, const char *data, int size,
+@@ -1357,8 +1451,7 @@ void ass_process_chunk(ASS_Track *track, const char *data, int size,
  //              dump_events(tid);
      } while (0);
      // some error
@@ -175,7 +175,7 @@ index f0feb94..c27dfbe 100644
  
  cleanup:
      free(str);
-@@ -1379,6 +1472,8 @@ void ass_flush_events(ASS_Track *track)
+@@ -1376,6 +1469,8 @@ void ass_flush_events(ASS_Track *track)
              ass_free_event(track, eid);
          track->n_events = 0;
      }
@@ -184,7 +184,7 @@ index f0feb94..c27dfbe 100644
      free(track->parser_priv->read_order_bitmap);
      track->parser_priv->read_order_bitmap = NULL;
      track->parser_priv->read_order_elems = 0;
-@@ -1422,6 +1517,8 @@ void ass_prune_events(ASS_Track *track, long long deadline)
+@@ -1419,6 +1514,8 @@ void ass_prune_events(ASS_Track *track, long long deadline)
          }
      }
      track->n_events = n_kept;
@@ -234,10 +234,10 @@ index ac6ec50..1f425cb 100644
 +
  #endif /* LIBASS_PRIV_H */
 diff --git a/libass/ass_render.c b/libass/ass_render.c
-index 12526cf..c3a82c5 100644
+index e69744a..303d2b9 100644
 --- a/libass/ass_render.c
 +++ b/libass/ass_render.c
-@@ -4544,8 +4544,16 @@ ASS_Image *ass_render_frame(ASS_Renderer *priv, ASS_Track *track,
+@@ -4482,8 +4482,16 @@ ASS_Image *ass_render_frame(ASS_Renderer *priv, ASS_Track *track,
      }
  
      // render events separately

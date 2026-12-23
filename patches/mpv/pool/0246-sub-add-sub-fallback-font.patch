@@ -14,23 +14,14 @@ outlines FreeType can't read.
 --sub-fallback-font sets libass's default family on its own; empty (the
 default) keeps --sub-font there, as before. The OSD's renderer is
 unchanged.
----
- DOCS/man/options.rst | 7 +++++++
- options/options.c    | 2 ++
- options/options.h    | 1 +
- sub/ass_mp.c         | 7 ++++++-
- sub/ass_mp.h         | 1 +
- sub/osd_libass.c     | 2 +-
- sub/sd_ass.c         | 3 ++-
- 7 files changed, 20 insertions(+), 3 deletions(-)
 
 diff --git a/DOCS/man/options.rst b/DOCS/man/options.rst
-index 5b168ef..f79deb1 100644
+index 069a78856f..e78d3884fb 100644
 --- a/DOCS/man/options.rst
 +++ b/DOCS/man/options.rst
-@@ -3061,6 +3061,13 @@ Subtitles
-         This used to support fontconfig patterns. Starting with libass 0.13.0,
-         this stopped working.
+@@ -3137,6 +3137,13 @@ Subtitles
+         options) are ignored when ASS-subtitles are rendered, unless
+         ``--sub-ass=no`` is specified.
  
 +``--sub-fallback-font=<name>``
 +    The font family libass looks a character up in when the font a subtitle
@@ -43,10 +34,10 @@ index 5b168ef..f79deb1 100644
      Specify the sub font size. The unit is the size in scaled pixels at a
      window height of 720. The actual pixel size is scaled with the window
 diff --git a/options/options.c b/options/options.c
-index 26b4723..dfc2133 100644
+index b2ab162786..86e28ec01e 100644
 --- a/options/options.c
 +++ b/options/options.c
-@@ -330,6 +330,8 @@ const struct m_sub_options mp_subtitle_sub_opts = {
+@@ -335,6 +335,8 @@ const struct m_sub_options mp_subtitle_sub_opts = {
              .flags = UPDATE_SUB_HARD},
          {"sub-ass-styles", OPT_STRING(ass_styles_file),
              .flags = M_OPT_FILE | UPDATE_SUB_HARD},
@@ -56,7 +47,7 @@ index 26b4723..dfc2133 100644
              {"none", 0}, {"light", 1}, {"normal", 2}, {"native", 3})},
          {"sub-ass-hinting", OPT_REPLACED("sub-hinting")},
 diff --git a/options/options.h b/options/options.h
-index 53bc367..ce2f00d 100644
+index 07a431eb91..5a61c84ffe 100644
 --- a/options/options.h
 +++ b/options/options.h
 @@ -125,6 +125,7 @@ struct mp_subtitle_opts {
@@ -68,10 +59,10 @@ index 53bc367..ce2f00d 100644
      int sub_shaper;
      double ass_prune_delay;
 diff --git a/sub/ass_mp.c b/sub/ass_mp.c
-index eaeab81..d038842 100644
+index b8e9e5aeab..049e6fe65f 100644
 --- a/sub/ass_mp.c
 +++ b/sub/ass_mp.c
-@@ -81,7 +81,10 @@ void mp_ass_set_style(ASS_Style *style, double res_y,
+@@ -76,7 +76,10 @@ void mp_ass_set_style(ASS_Style *style, double res_y,
      style->Italic = opts->italic;
  }
  
@@ -82,7 +73,7 @@ index eaeab81..d038842 100644
                              struct mpv_global *global, struct mp_log *log)
  {
      void *tmp = talloc_new(NULL);
-@@ -98,7 +101,9 @@ void mp_ass_configure_fonts(ASS_Renderer *priv, struct osd_style_opts *opts,
+@@ -93,7 +96,9 @@ void mp_ass_configure_fonts(ASS_Renderer *priv, struct osd_style_opts *opts,
          font_provider = ASS_FONTPROVIDER_FONTCONFIG;
  
      mp_verbose(log, "Setting up fonts...\n");
@@ -94,10 +85,10 @@ index eaeab81..d038842 100644
  
      talloc_free(tmp);
 diff --git a/sub/ass_mp.h b/sub/ass_mp.h
-index da988d5..f4f5a0d 100644
+index ecc44231ec..6f1fd5ea4b 100644
 --- a/sub/ass_mp.h
 +++ b/sub/ass_mp.h
-@@ -49,6 +49,7 @@ void mp_ass_set_style(ASS_Style *style, double res_y,
+@@ -48,6 +48,7 @@ void mp_ass_set_style(ASS_Style *style, double res_y,
                        const struct osd_style_opts *opts);
  
  void mp_ass_configure_fonts(ASS_Renderer *priv, struct osd_style_opts *opts,
@@ -106,10 +97,10 @@ index da988d5..f4f5a0d 100644
  ASS_Library *mp_ass_init(struct mpv_global *global,
                           struct osd_style_opts *opts, struct mp_log *log);
 diff --git a/sub/osd_libass.c b/sub/osd_libass.c
-index 9507fa6..58af5a7 100644
+index db894f5cc2..c84b17641b 100644
 --- a/sub/osd_libass.c
 +++ b/sub/osd_libass.c
-@@ -55,7 +55,7 @@ static void create_ass_renderer(struct osd_state *osd, struct ass_state *ass)
+@@ -56,7 +56,7 @@ static void create_ass_renderer(struct osd_state *osd, struct ass_state *ass)
      if (!ass->render)
          abort();
  
@@ -119,19 +110,15 @@ index 9507fa6..58af5a7 100644
      ass_set_pixel_aspect(ass->render, 1.0);
  }
 diff --git a/sub/sd_ass.c b/sub/sd_ass.c
-index 3a57a1f..a86e576 100644
+index 01e633fd24..68735dbb4c 100644
 --- a/sub/sd_ass.c
 +++ b/sub/sd_ass.c
-@@ -303,7 +303,8 @@ static struct ass_render_state *get_renderer(struct sd *sd, int index)
-         MP_VERBOSE(sd, "libass rendering threads: %u\n", threads);
-     else
-         MP_WARN(sd, "libass built without threading support\n");
--    mp_ass_configure_fonts(r->renderer, sd->opts->sub_style, sd->global, sd->log);
-+    mp_ass_configure_fonts(r->renderer, sd->opts->sub_style,
-+                           sd->opts->sub_fallback_font, sd->global, sd->log);
-     set_renderer_cache_limits(sd, r->renderer);
-     r->packer = mp_ass_packer_alloc(r);
-     ctx->renderers[index] = r;
--- 
-2.56.0
-
+@@ -252,7 +252,7 @@ static void enable_output(struct sd *sd, bool enable)
+             MP_WARN(sd, "libass built without threading support\n");
+ 
+         mp_ass_configure_fonts(ctx->ass_renderer, sd->opts->sub_style,
+-                               sd->global, sd->log);
++                               sd->opts->sub_fallback_font, sd->global, sd->log);
+     }
+ }
+ 

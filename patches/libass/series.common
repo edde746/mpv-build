@@ -8,9 +8,9 @@
 #   fast blur          ASS_FEATURE_FAST_BLUR: kernels sized to the blur radius
 #   parse/rasterize    parser and rasterizer speedups, no API change
 #   threads            thread-safe caches, per-event threaded rendering
-#                      (ass_set_threads), the image pool, the static-event
-#                      layout cache, collision placement shared by renderers
-#                      that take turns on a track
+#                      (ass_set_threads), glyph indices kept per font, the
+#                      static-event layout cache, collision placement shared
+#                      by renderers that take turns on a track
 #                      (ass_renderer_share_placement), and the build-system
 #                      threading option;
 #                      fonts are looked up in event order, so the threads
@@ -27,13 +27,8 @@
 #                      can hold an image list (and its bitmaps) across renders
 # The rest renders the same bytes faster (compared frame by frame, on every
 # architecture, over a corpus of typeset episodes and libass' own tests):
-#   key padding        cache keys hashed member by member where the ABI pads
-#                      them (ARM EABI): the threads patch hashed the padding,
-#                      so ARMv7 missed its caches and re-rendered at random
 #   event blocks       a frame walks the blocks of 64 events whose time span
 #                      holds it, not every event of the track
-#   blur scratch       stripe buffers and the blur's input kept per thread,
-#                      a single cached bitmap blurred without a copy
 #   shadow shift       ass_shift_bitmap as passes the compiler vectorizes
 #   thread wakeups     workers woken only for events that need rendering;
 #                      the default thread count is the cores near the
@@ -56,15 +51,16 @@
 #   single fills       pin unfiltered single glyphs directly, not a second copy
 #   outline storage    borrow contour data, share a point buffer and take
 #                      shorter paths for affine transforms and tile splits
+# and one upstream bug:
+#   default font id    the application's fallback font file is one face, not
+#                      whatever the stack held
 0001-ass-fast-blur-kernels.patch
 0002-ass-parse-and-rasterize-faster.patch
-0003-ass-threaded-rendering-image-pool-and-layout-cache.patch
+0003-ass-threaded-rendering-and-layout-cache.patch
 0004-ass-cache-shaping-results.patch
 0005-ass-load-the-fonts-directory-once-per-library.patch
 0006-ass-export-frame-references.patch
-0007-ass-never-hash-the-padding-of-a-cache-key.patch
 0008-ass-skip-the-events-that-cannot-be-active.patch
-0009-ass-blur-in-scratch-memory.patch
 0010-ass-shift-shadows-a-row-at-a-time.patch
 0011-ass-wake-workers-only-for-events-to-render.patch
 0012-ass-parse-drawings-and-numbers-faster.patch
@@ -76,3 +72,4 @@
 0018-ass-parse-tag-integers-without-division.patch
 0019-ass-emit-single-fills-directly.patch
 0020-ass-trim-outline-temporaries.patch
+0021-ass-give-the-default-font-an-id.patch

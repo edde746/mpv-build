@@ -1,16 +1,8 @@
 diff --git a/audio/out/ao_avfoundation.m b/audio/out/ao_avfoundation.m
-index fd174fd..d5b25c8 100644
+index 3382fda126..83abd1b1ed 100644
 --- a/audio/out/ao_avfoundation.m
 +++ b/audio/out/ao_avfoundation.m
-@@ -22,6 +22,7 @@
- #include "common/common.h"
- #include "common/msg.h"
- #include "internal.h"
-+#include "options/m_option.h"
- #include "osdep/timer.h"
- #include "ta/ta_talloc.h"
- 
-@@ -108,6 +109,30 @@ - (void)invalidate;
+@@ -105,8 +105,36 @@ struct priv {
      int avp_last_item_status;    // last logged AVPlayerItemStatus
      int avp_last_tcs;            // last logged AVPlayerTimeControlStatus
      int avp_heartbeat;           // verbose position log divider
@@ -26,7 +18,7 @@ index fd174fd..d5b25c8 100644
 +    // 1.7s when measured against a local route -- and mpv multiplies the
 +    // software volume into the samples as it hands them over, so a volume
 +    // change stays inaudible until that backlog has drained. Bounding the
-+    // lookahead bounds that delay. 0 leaves the renderer's own depth alone.
++    // lookahead bounds that delay; see PCM_LOOKAHEAD_S.
 +    int64_t pcm_lookahead_ns;
 +    // One-shot, idle at DISPATCH_TIME_FOREVER. Owned here rather than being a
 +    // dispatch_after so teardown can cancel it: the handler dereferences the
@@ -36,28 +28,25 @@ index fd174fd..d5b25c8 100644
 +    // drain the queue, so without this the bound stays exceeded and the timer
 +    // wakes forever re-deciding not to feed. Only mutated on p->queue.
 +    bool feed_enabled;
-+    double opt_max_lookahead;
 +#endif
  };
  
++// The PCM lookahead, in seconds: well inside the renderer's own depth, so the
++// queue still absorbs scheduling jitter, while cutting the delay before a
++// volume change is audible to a fraction of what it was.
++#define PCM_LOOKAHEAD_S 0.5
++
  #define IEC61937_HEADER_SIZE 8
-@@ -572,12 +598,92 @@ static void avp_teardown_item(struct ao *ao)
+ #define IEC61937_AC3  0x01
+ #define IEC61937_EAC3 0x15
+@@ -588,12 +616,75 @@ static void avp_teardown_item(struct ao *ao)
      p->avp_start_seeked = false;
  }
  
 +#if TARGET_OS_OSX
-+static void feed(struct ao *ao);
++static void request_media_data(struct ao *ao);
 +
-+static void pcm_request_media_data(struct ao *ao)
-+{
-+    struct priv *p = ao->priv;
-+    [p->renderer requestMediaDataWhenReadyOnQueue:p->queue usingBlock:^{
-+        feed(ao);
-+    }];
-+}
-+
-+// Idle the one-shot timer. Runs on p->queue, or on the player thread while
-+// the queue is blocked in stop()/uninit(), so it never races the handler.
++// Idle the one-shot timer. On p->queue, so it never races the handler.
 +static void pcm_cancel_pending_feed(struct priv *p)
 +{
 +    if (p->feed_timer) {
@@ -83,7 +72,7 @@ index fd174fd..d5b25c8 100644
 +        return;
 +    if (!p->feed_timer) {
 +        // No timer to wake us: keep the renderer fed rather than stall.
-+        pcm_request_media_data(ao);
++        request_media_data(ao);
 +        return;
 +    }
 +    dispatch_source_set_timer(
@@ -92,26 +81,18 @@ index fd174fd..d5b25c8 100644
 +        DISPATCH_TIME_FOREVER, p->pcm_lookahead_ns / 10);
 +}
 +
-+// Turn the bounded PCM feed on or off. Serialized on p->queue so it cannot
-+// race the timer handler; start()/stop() already hold the queue when they
-+// call it, hence the reentrancy check.
++// Turn the bounded PCM feed on or off. On p->queue.
 +static void pcm_set_feeding(struct ao *ao, bool enabled)
 +{
 +    struct priv *p = ao->priv;
 +
-+    void (^block)(void) = ^{
-+        p->feed_enabled = enabled;
-+        pcm_cancel_pending_feed(p);
-+        if (enabled) {
-+            pcm_request_media_data(ao);
-+        } else {
-+            [p->renderer stopRequestingMediaData];
-+        }
-+    };
-+    if (dispatch_get_specific(&avfoundation_queue_key) == p)
-+        block();
-+    else
-+        dispatch_sync(p->queue, block);
++    p->feed_enabled = enabled;
++    pcm_cancel_pending_feed(p);
++    if (enabled) {
++        request_media_data(ao);
++    } else {
++        [p->renderer stopRequestingMediaData];
++    }
 +}
 +#endif  // TARGET_OS_OSX
 +
@@ -134,54 +115,69 @@ index fd174fd..d5b25c8 100644
      CMBlockBufferRef block_buffer = NULL;
      CMSampleBufferRef sample_buffer = NULL;
      OSStatus err;
-@@ -678,6 +783,14 @@ static void start(struct ao *ao)
+@@ -679,6 +770,21 @@ static void request_media_data(struct ao *ao)
+     }];
+ }
  
-     p->end_time_av = -1;
-     [p->synchronizer setRate:1];
++// Ask the renderer for audio again. On p->queue.
++static void pcm_arm_feeding(struct ao *ao)
++{
 +#if TARGET_OS_OSX
-+    // With no bound there is nothing to gate, so arm exactly as before rather
-+    // than routing the first arm through the queue.
++    struct priv *p = ao->priv;
++
++    // With no bound there is nothing to gate, so arm exactly as upstream.
 +    if (p->pcm_lookahead_ns) {
 +        pcm_set_feeding(ao, true);
 +        return;
 +    }
 +#endif
-     [p->renderer requestMediaDataWhenReadyOnQueue:p->queue usingBlock:^{
-         feed(ao);
-     }];
-@@ -697,6 +810,12 @@ static void stop(struct ao *ao)
-         [p->renderer stopRequestingMediaData];
-         [p->renderer flush];
-         [p->synchronizer setRate:0];
-+#if TARGET_OS_OSX
-+        // A frozen clock never drains the queue, so leave nothing scheduled;
-+        // start() turns feeding back on.
-+        p->feed_enabled = false;
-+        pcm_cancel_pending_feed(p);
-+#endif
-     };
-     if (dispatch_get_specific(&avfoundation_queue_key) == p)
-         stop_block();
-@@ -736,7 +855,18 @@ static bool set_pause(struct ao *ao, bool paused)
++    request_media_data(ao);
++}
++
+ static void start_queue(struct ao *ao)
+ {
+     struct priv *p = ao->priv;
+@@ -696,7 +802,7 @@ static void start_queue(struct ao *ao)
  
-     if (paused) {
-         [p->synchronizer setRate:0];
-+#if TARGET_OS_OSX
-+        // The clock is stopped, so the bound can never be undercut again on
-+        // its own. Stop asking rather than waking every half-bound to
-+        // rediscover that.
-+        if (p->pcm_lookahead_ns)
-+            pcm_set_feeding(ao, false);
-+#endif
-     } else {
-+#if TARGET_OS_OSX
-+        if (p->pcm_lookahead_ns)
-+            pcm_set_feeding(ao, true);
-+#endif
-         [p->synchronizer setRate:1];
-     }
+     p->end_time_av = -1;
+     [p->synchronizer setRate:1];
+-    request_media_data(ao);
++    pcm_arm_feeding(ao);
+ }
  
-@@ -990,6 +1120,35 @@ static int init(struct ao *ao)
+ static void stop_queue(struct ao *ao)
+@@ -713,6 +819,12 @@ static void stop_queue(struct ao *ao)
+     [p->renderer stopRequestingMediaData];
+     [p->renderer flush];
+     [p->synchronizer setRate:0];
++#if TARGET_OS_OSX
++    // A frozen clock never drains the queue, so leave nothing scheduled;
++    // start_queue() turns feeding back on.
++    p->feed_enabled = false;
++    pcm_cancel_pending_feed(p);
++#endif
+ }
+ 
+ static void avp_set_pause(struct ao *ao, bool paused)
+@@ -766,9 +878,16 @@ static bool set_pause(struct ao *ao, bool paused)
+         } else if (paused) {
+             [p->renderer stopRequestingMediaData];
+             [p->synchronizer setRate:0];
++#if TARGET_OS_OSX
++            // The clock is stopped, so the bound can never be undercut again
++            // on its own. Stop asking rather than waking every half-bound to
++            // rediscover that.
++            if (p->pcm_lookahead_ns)
++                pcm_set_feeding(ao, false);
++#endif
+         } else {
+             [p->synchronizer setRate:1];
+-            request_media_data(ao);
++            pcm_arm_feeding(ao);
+         }
+     });
+ 
+@@ -1027,6 +1146,32 @@ static int init(struct ao *ao)
          goto error;
      }
  
@@ -189,35 +185,32 @@ index fd174fd..d5b25c8 100644
 +    // --audio-buffer is documented as a minimum the device may exceed, so it
 +    // cannot double as this maximum; it only keeps the bound from dropping
 +    // under what the core was told to expect.
-+    if (p->opt_max_lookahead > 0) {
-+        p->pcm_lookahead_ns =
-+            (int64_t)(MPMAX(p->opt_max_lookahead, ao->def_buffer) * 1e9);
-+        p->feed_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
-+                                               p->queue);
-+        if (p->feed_timer) {
-+            dispatch_source_set_event_handler(p->feed_timer, ^{
-+                pcm_cancel_pending_feed(p);  // one-shot: idle before refeeding
-+                // A stop or pause may have landed between the fire and here.
-+                if (p->feed_enabled)
-+                    pcm_request_media_data(ao);
-+            });
-+            dispatch_source_set_timer(p->feed_timer, DISPATCH_TIME_FOREVER,
-+                                      DISPATCH_TIME_FOREVER, 0);
-+            // Left resumed for its whole life: releasing a suspended source
-+            // traps, and an idle timer costs nothing.
-+            dispatch_resume(p->feed_timer);
-+        } else {
-+            MP_WARN(ao, "no timer available; leaving the renderer's own "
-+                        "buffer depth alone\n");
-+            p->pcm_lookahead_ns = 0;
-+        }
++    p->pcm_lookahead_ns = (int64_t)(MPMAX(PCM_LOOKAHEAD_S, ao->def_buffer) * 1e9);
++    p->feed_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
++                                           p->queue);
++    if (p->feed_timer) {
++        dispatch_source_set_event_handler(p->feed_timer, ^{
++            pcm_cancel_pending_feed(p);  // one-shot: idle before refeeding
++            // A stop or pause may have landed between the fire and here.
++            if (p->feed_enabled)
++                request_media_data(ao);
++        });
++        dispatch_source_set_timer(p->feed_timer, DISPATCH_TIME_FOREVER,
++                                  DISPATCH_TIME_FOREVER, 0);
++        // Left resumed for its whole life: releasing a suspended source
++        // traps, and an idle timer costs nothing.
++        dispatch_resume(p->feed_timer);
++    } else {
++        MP_WARN(ao, "no timer available; leaving the renderer's own "
++                    "buffer depth alone\n");
++        p->pcm_lookahead_ns = 0;
 +    }
 +#endif
 +
      if (ao->device && ao->device[0]) {
  #if TARGET_OS_OSX
          [p->renderer setAudioOutputDeviceUniqueID:(NSString*)cfstr_from_cstr(ao->device)];
-@@ -1054,6 +1213,13 @@ static int init(struct ao *ao)
+@@ -1091,6 +1236,13 @@ error:
          dispatch_release(p->avp_timer);
          p->avp_timer = NULL;
      }
@@ -231,7 +224,7 @@ index fd174fd..d5b25c8 100644
      if (p->loader) {
          [p->loader invalidate];
          [p->loader release];
-@@ -1093,6 +1259,19 @@ static void uninit(struct ao *ao)
+@@ -1130,6 +1282,19 @@ static void uninit(struct ao *ao)
          [p->player release];
          dispatch_release(p->queue);
      } else {
@@ -251,23 +244,3 @@ index fd174fd..d5b25c8 100644
          [p->renderer release];
          [p->synchronizer release];
          dispatch_release(p->queue);
-@@ -1123,4 +1302,19 @@ static void uninit(struct ao *ao)
-     .set_pause      = set_pause,
-     .list_devs      = ca_get_device_list,
-     .priv_size      = sizeof(struct priv),
-+    .priv_defaults  = &(const struct priv){
-+        // Well inside the renderer's own depth, so the queue still absorbs
-+        // scheduling jitter, while cutting the delay before a volume change
-+        // is audible to a fraction of what it was.
-+#if TARGET_OS_OSX
-+        .opt_max_lookahead = 0.5,
-+#endif
-+    },
-+    .options = (const struct m_option[]) {
-+#if TARGET_OS_OSX
-+        {"max-lookahead", OPT_DOUBLE(opt_max_lookahead), M_RANGE(0, 10)},
-+#endif
-+        {0}
-+    },
-+    .options_prefix = "ao-avfoundation",
- };

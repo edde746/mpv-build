@@ -27,7 +27,7 @@ Fixes: https://code.ffmpeg.org/FFmpeg/FFmpeg/issues/26199
 Signed-off-by: Jun Zhao <barryjzhao@tencent.com>
 
 Applied after patches 0080 to 0082, one hunk moved below 0081's last_io.
-The same comparison sat in n8.0.1's reconnect test, where it took every
+The same comparison sits in n8.0.4's reconnect test, where it takes every
 clean end of such a body for a dropped connection: with reconnect set, a
 chunked HLS playlist behind a proxy was requested over and over and no
 segment ever was (edde746/plezy#2406), and with reconnect_streamed a body
@@ -36,10 +36,10 @@ A server that drops a stream of unknown length by closing the connection
 cleanly therefore ends it now, unless reconnect_at_eof is set.
 
 diff --git a/libavformat/http.c b/libavformat/http.c
-index 4bc3818..2d18517 100644
+index c656b04975..157ab40e33 100644
 --- a/libavformat/http.c
 +++ b/libavformat/http.c
-@@ -1840,8 +1840,14 @@ static int http_buf_read(URLContext *h, uint8_t *buf, int size)
+@@ -1964,8 +1964,14 @@ static int http_buf_read(URLContext *h, uint8_t *buf, int size)
              int err;
  
              do {
@@ -55,7 +55,7 @@ index 4bc3818..2d18517 100644
              } while (!*line);    /* skip CR LF from last chunk */
  
              s->chunksize = strtoull(line, NULL, 16);
-@@ -1864,11 +1870,11 @@ static int http_buf_read(URLContext *h, uint8_t *buf, int size)
+@@ -1988,11 +1994,11 @@ static int http_buf_read(URLContext *h, uint8_t *buf, int size)
                  /* a partial reply that ends at its range end is continued */
                  int more = s->range_end && s->off == s->range_end &&
                             s->range_end < requested_end(s);
@@ -71,7 +71,7 @@ index 4bc3818..2d18517 100644
                      s->chunkend = !more;
                  } else {
                      av_log(h, AV_LOG_DEBUG, "Last chunk received, closing conn\n");
-@@ -1902,8 +1908,18 @@ static int http_buf_read(URLContext *h, uint8_t *buf, int size)
+@@ -2026,8 +2032,18 @@ static int http_buf_read(URLContext *h, uint8_t *buf, int size)
          len = ffurl_read(s->hd, buf, size);
          if (len > 0)
              s->last_io = av_gettime_relative();
@@ -91,7 +91,7 @@ index 4bc3818..2d18517 100644
              av_log(h, AV_LOG_ERROR,
                     "Stream ends prematurely at %"PRIu64", should be %"PRIu64"\n",
                     s->off, target_end
-@@ -2025,8 +2041,11 @@ static int http_read_stream(URLContext *h, uint8_t *buf, int size)
+@@ -2149,8 +2165,11 @@ static int http_read_stream(URLContext *h, uint8_t *buf, int size)
      if (s->end_of_resource)
          return AVERROR_EOF;
  
@@ -105,7 +105,7 @@ index 4bc3818..2d18517 100644
  
      if (s->end_chunked_post && !s->end_header) {
          err = http_read_header(h);
-@@ -2044,7 +2063,11 @@ retry:
+@@ -2168,7 +2187,11 @@ retry:
      while (read_ret < 0) {
          uint64_t target = h->is_streamed ? 0 : s->off;
          uint64_t file_end = requested_end(s);
@@ -118,7 +118,7 @@ index 4bc3818..2d18517 100644
  
          if (read_ret == AVERROR_EXIT)
              break;
-@@ -2088,7 +2111,17 @@ retry:
+@@ -2212,7 +2235,17 @@ retry:
          reconnect_delay = 1 + 2*reconnect_delay;
          conn_attempts++;
          seek_ret = http_seek_internal(h, target, SEEK_SET, 1);

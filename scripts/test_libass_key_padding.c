@@ -1,12 +1,11 @@
 // Behavioral regression for the libass series' cache key hashes: a key must
-// hash the same whatever its padding holds. The series hashes a key's members
-// as byte runs, and where the ABI pads between two members (ARM EABI aligns a
-// double to 8 bytes, so every key that starts with a pointer and a size has
-// four bytes of padding on ARMv7) the run used to include the padding, which
-// is whatever the stack held before: equal keys hashed differently, the glyph
-// was looked up in another bucket, and its outline, bitmap and blur were made
-// again. The frame came out the same but was reported as changed, on other
-// threads always.
+// hash the same whatever its padding holds. Where the ABI pads between two
+// members (ARM EABI aligns a double to 8 bytes, so every key that starts with
+// a pointer and a size has four bytes of padding on ARMv7), hashing a key's
+// bytes takes in what the stack held before: equal keys hash differently, the
+// glyph is looked up in another bucket, and its outline, bitmap and blur are
+// made again. The frame comes out the same but is reported as changed, on
+// other threads always.
 //
 // Drop the image snapshot before each render so that even a finished \t
 // takes the full pipeline and looks its glyphs up again. Fill

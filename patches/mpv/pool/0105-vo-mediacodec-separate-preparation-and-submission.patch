@@ -8,11 +8,48 @@ relied on it: at a change of size or format the core asks to be woken once
 the last old frame is done, and without audio to wake it, playback stood
 still there. It wakes the VO thread now.
 
+diff --git a/DOCS/man/vo.rst b/DOCS/man/vo.rst
+index d32cb555f5..1eae643f0b 100644
+--- a/DOCS/man/vo.rst
++++ b/DOCS/man/vo.rst
+@@ -691,8 +691,8 @@ Available video output drivers are:
+     Renders ``IMGFMT_MEDIACODEC`` frames directly to an ``android.view.Surface``
+     with per-frame presentation timestamps, and renders subtitles/OSD into a
+     second, transparent ``android.view.Surface``. Requires
+-    ``--wid=(intptr_t)(*android.view.Surface)`` and, for OSD/subtitles,
+-    ``--vo-mediacodec-osd-surface=(intptr_t)(*android.view.Surface)``.
++    ``--wid=(uintptr_t)(*android.view.Surface)`` and, for OSD/subtitles,
++    ``--vo-mediacodec-osd-surface=(uintptr_t)(*android.view.Surface)``.
+     Hardware sessions require ``--hwdec=mediacodec`` (not ``-copy``); software
+     frames are rejected, since copying them in would connect the Surface as a
+     CPU producer and prevent a GL VO from binding it later.
+@@ -761,7 +761,7 @@ Available video output drivers are:
+ ``mediacodec_embed`` (Android)
+     Renders ``IMGFMT_MEDIACODEC`` frames directly to an ``android.view.Surface``.
+     Requires ``--hwdec=mediacodec`` for hardware decoding, along with
+-    ``--vo=mediacodec_embed`` and ``--wid=(intptr_t)(*android.view.Surface)``.
++    ``--vo=mediacodec_embed`` and ``--wid=(uintptr_t)(*android.view.Surface)``.
+ 
+     Since this video output driver uses native decoding and rendering routines,
+     many of mpv's features (subtitle rendering, OSD/OSC, video filters, etc)
+diff --git a/video/out/android_common.c b/video/out/android_common.c
+index 6b9ef67db1..9db80ebca3 100644
+--- a/video/out/android_common.c
++++ b/video/out/android_common.c
+@@ -48,7 +48,7 @@ bool vo_android_init(struct vo *vo)
+         MP_FATAL(ctx, "Missing surface pointer\n");
+         goto fail;
+     }
+-    jobject surface = (jobject)(intptr_t)vo->opts->WinID;
++    jobject surface = (jobject)(uintptr_t)vo->opts->WinID;
+     ctx->native_window = ANativeWindow_fromSurface(env, surface);
+     if (!ctx->native_window) {
+         MP_FATAL(ctx, "Failed to create ANativeWindow\n");
 diff --git a/video/out/vo.c b/video/out/vo.c
+index c5f603d522..27b169f15c 100644
 --- a/video/out/vo.c
 +++ b/video/out/vo.c
-@@ -820,7 +820,12 @@
-     struct vo_internal *in = vo->in;
+@@ -926,6 +926,11 @@ void vo_request_wakeup_on_done(struct vo *vo)
      mp_mutex_lock(&vo->in->lock);
      if (still_displaying(vo)) {
          in->wakeup_on_done = true;
@@ -24,8 +61,8 @@ diff --git a/video/out/vo.c b/video/out/vo.c
      } else {
          wakeup_core(vo);
      }
-@@ -915,6 +920,45 @@
-     mp_mutex_unlock(&in->lock);
+@@ -1155,6 +1160,45 @@ static void wait_until(int64_t target, bool exact)
+     while (mp_time_ns() < target) {}
  }
  
 +// Called locked. Preparation may start early without blocking the event loop
@@ -70,27 +107,27 @@ diff --git a/video/out/vo.c b/video/out/vo.c
  static bool render_frame(struct vo *vo)
  {
      struct vo_internal *in = vo->in;
-@@ -924,6 +968,9 @@
-     update_display_fps(vo);
+@@ -1165,6 +1209,9 @@ static bool render_frame(struct vo *vo)
  
      mp_mutex_lock(&in->lock);
-+
+ 
 +    if (!prepare_queued_frame(vo))
 +        goto done;
- 
++
+     int64_t sync_target = 0;
      if (in->frame_queued) {
-         talloc_free(in->current_frame);
-@@ -950,7 +997,8 @@
-     int64_t end_time = pts + duration;
+         if (in->frame_queued->display_synced &&
+@@ -1195,6 +1242,9 @@ static bool render_frame(struct vo *vo)
  
      // Time at which we should flip_page on the VO.
--    int64_t target = frame->display_synced ? 0 : pts - in->flip_queue_offset;
-+    int64_t target = frame->display_synced || vo->driver->prepare_frame
-+                   ? 0 : pts - in->flip_queue_offset;
+     int64_t target = frame->display_synced ? sync_target : pts - in->flip_queue_offset;
++    // prepare_frame() did the waiting.
++    if (vo->driver->prepare_frame)
++        target = 0;
  
-     // "normal" strict drop threshold.
-     in->dropped_frame = duration >= 0 && end_time < now;
-@@ -992,6 +1040,11 @@
+     // A display with a variable refresh rate refreshes when a frame is
+     // presented, below its maximum rate, and shows it after its lag alone. A
+@@ -1317,6 +1367,11 @@ static bool render_frame(struct vo *vo)
  
      if (in->dropped_frame) {
          in->drop_count += 1;
@@ -102,7 +139,9 @@ diff --git a/video/out/vo.c b/video/out/vo.c
          wakeup_core(vo);
      } else {
          in->rendering = true;
-@@ -1183,12 +1236,5 @@
+@@ -1505,14 +1560,7 @@ static MP_THREAD_VOID vo_thread(void *ptr)
+         int64_t wakeup_core_after = 0;
+ 
          mp_mutex_lock(&in->lock);
 -        if (in->wakeup_pts) {
 -            if (in->wakeup_pts > now) {
@@ -113,13 +152,14 @@ diff --git a/video/out/vo.c b/video/out/vo.c
 -            }
 -        }
 +        wait_until = vo_wakeup_deadline(vo, now, wait_until);
-         if (vo->want_redraw && !in->want_redraw) {
+         if (vo->want_redraw) {
              in->want_redraw = true;
              wakeup_core(vo);
 diff --git a/video/out/vo.h b/video/out/vo.h
+index 1ad5d69c23..a72f93dcf9 100644
 --- a/video/out/vo.h
 +++ b/video/out/vo.h
-@@ -394,6 +394,16 @@
+@@ -411,6 +411,16 @@ struct vo_driver {
      struct mp_image *(*get_image_ts)(struct vo *vo, int imgfmt, int w, int h,
                                       int stride_align, int flags);
  
@@ -136,22 +176,11 @@ diff --git a/video/out/vo.h b/video/out/vo.h
      /* Render the given frame. Note that this is also called when repeating
       * or redrawing frames.
       *
-diff --git a/video/out/android_common.c b/video/out/android_common.c
---- a/video/out/android_common.c
-+++ b/video/out/android_common.c
-@@ -48,7 +48,7 @@
-         MP_FATAL(ctx, "Missing surface pointer\n");
-         goto fail;
-     }
--    jobject surface = (jobject)(intptr_t)vo->opts->WinID;
-+    jobject surface = (jobject)(uintptr_t)vo->opts->WinID;
-     ctx->native_window = ANativeWindow_fromSurface(env, surface);
-     if (!ctx->native_window) {
-         MP_FATAL(ctx, "Failed to create ANativeWindow\n");
 diff --git a/video/out/vo_mediacodec_embed.c b/video/out/vo_mediacodec_embed.c
+index 985b52660f..f13bf19ef2 100644
 --- a/video/out/vo_mediacodec_embed.c
 +++ b/video/out/vo_mediacodec_embed.c
-@@ -31,14 +31,16 @@
+@@ -31,14 +31,16 @@ struct priv {
  
  static AVBufferRef *create_mediacodec_device_ref(struct vo *vo)
  {
@@ -170,26 +199,3 @@ diff --git a/video/out/vo_mediacodec_embed.c b/video/out/vo_mediacodec_embed.c
  
      if (av_hwdevice_ctx_init(device_ref) < 0)
          av_buffer_unref(&device_ref);
-diff --git a/DOCS/man/vo.rst b/DOCS/man/vo.rst
---- a/DOCS/man/vo.rst
-+++ b/DOCS/man/vo.rst
-@@ -727,8 +727,8 @@
-     Renders ``IMGFMT_MEDIACODEC`` frames directly to an ``android.view.Surface``
-     with per-frame presentation timestamps, and renders subtitles/OSD into a
-     second, transparent ``android.view.Surface``. Requires
--    ``--wid=(intptr_t)(*android.view.Surface)`` and, for OSD/subtitles,
--    ``--vo-mediacodec-osd-surface=(intptr_t)(*android.view.Surface)``.
-+    ``--wid=(uintptr_t)(*android.view.Surface)`` and, for OSD/subtitles,
-+    ``--vo-mediacodec-osd-surface=(uintptr_t)(*android.view.Surface)``.
-     Hardware sessions require ``--hwdec=mediacodec`` (not ``-copy``); software
-     frames are rejected, since copying them in would connect the Surface as a
-     CPU producer and prevent a GL VO from binding it later.
-@@ -797,7 +797,7 @@
- ``mediacodec_embed`` (Android)
-     Renders ``IMGFMT_MEDIACODEC`` frames directly to an ``android.view.Surface``.
-     Requires ``--hwdec=mediacodec`` for hardware decoding, along with
--    ``--vo=mediacodec_embed`` and ``--wid=(intptr_t)(*android.view.Surface)``.
-+    ``--vo=mediacodec_embed`` and ``--wid=(uintptr_t)(*android.view.Surface)``.
- 
-     Since this video output driver uses native decoding and rendering routines,
-     many of mpv's features (subtitle rendering, OSD/OSC, video filters, etc)

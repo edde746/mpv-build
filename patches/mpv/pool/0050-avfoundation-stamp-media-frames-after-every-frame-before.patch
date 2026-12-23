@@ -3,7 +3,7 @@ vo_avfoundation: stamp a media-time frame after every frame before it
 On media time (iOS and iPadOS, picture in picture's clock) each frame's
 sample is stamped with its timestamp. VOCTRL_RESET's flush drops the
 samples the display layer still holds, but not the ones CoreMedia already
-took for display, up to queue-lead-ms ahead of where the old file was; a
+took for display, up to a queue lead ahead of where the old file was; a
 seek's timebase jump never showed them, but the next file's timestamps
 start over. Skip from an episode a second in, and a second into the next
 one the frame of the skipped episode at that timestamp flashed in place of
@@ -31,10 +31,10 @@ the iPhone 17 simulator under Plezy: a frame of the skipped episode at
 test_avf_media_stamp.sh checks the rule.
 
 diff --git a/video/out/vo_avfoundation.m b/video/out/vo_avfoundation.m
-index 90644fc..5293bd0 100644
+index b768b45dbc..25cb6cb2ed 100644
 --- a/video/out/vo_avfoundation.m
 +++ b/video/out/vo_avfoundation.m
-@@ -596,6 +596,10 @@ struct priv {
+@@ -575,6 +575,10 @@ struct priv {
      // Latest host stamp given to a video frame; see avf_host_present_ns().
      int64_t last_host_present_ns;
      int64_t next_media_pts_ns;
@@ -45,14 +45,14 @@ index 90644fc..5293bd0 100644
      bool next_media_pts_valid;
      double next_timebase_rate;
      bool next_timebase_rate_valid;
-@@ -1146,6 +1150,29 @@ static int64_t avf_host_present_ns(int64_t last_ns, int64_t target_ns,
+@@ -1069,6 +1073,29 @@ static int64_t avf_host_present_ns(int64_t last_ns, int64_t target_ns,
  }
  // --- end avf host present stamp ---
  
 +// --- avf media stamp (host-testable; keep freestanding) ---
 +// Media stamps never go back either. On media time a frame's sample is
 +// stamped with its timestamp, and a reset's flush leaves the samples
-+// CoreMedia already took for display, up to queue-lead-ms ahead of where the
++// CoreMedia already took for display, up to a queue lead ahead of where the
 +// old file or position was. The next file's timestamps start over (at 0, or
 +// at a resume point), so when its clock reached those stamps a frame of the
 +// file before showed in the middle of the new one (skip an episode a second
@@ -72,10 +72,10 @@ index 90644fc..5293bd0 100644
 +}
 +// --- end avf media stamp ---
 +
- // Slack over queue-lead-ms for avf_host_present_ns()'s window: how far ahead
+ // Slack over the queue lead for avf_host_present_ns()'s window: how far ahead
  // of a new frame's target an already queued frame can be stamped.
  #define AVF_HOST_PRESENT_SLACK_NS MP_TIME_MS_TO_NS(50)
-@@ -5612,9 +5639,26 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
+@@ -4928,9 +4955,26 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
          p->last_host_present_ns = p->next_present_host_ns;
      }
      p->next_media_pts_valid = media_pts_is_valid(pts);

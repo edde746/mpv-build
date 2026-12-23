@@ -47,7 +47,7 @@ typedef struct AVCodecContext {
 typedef struct AVPacket {
     uint8_t *data;
     int size;
-    int64_t pts;
+    int64_t pts, dts;
     int flags;
 } AVPacket;
 
@@ -119,11 +119,15 @@ typedef struct MediaCodecAsyncOutput { int32_t index; } MediaCodecAsyncOutput;
 
 // Presentation-order recovery (mediacodec_reorder.h), recorded: what the
 // production send hands it and how often the codec flush resets it.
+enum { FF_MEDIACODEC_REORDER_OFF = -1 };
 typedef struct MediaCodecReorder {
+    int mode;
     int flushes;
     int recorded;
     int64_t recorded_pts;
 } MediaCodecReorder;
+
+#include "mediacodec_input_types.inc"
 
 typedef struct MediaCodecDecContext {
     atomic_int refcount;
@@ -149,7 +153,12 @@ typedef struct MediaCodecDecContext {
     int64_t newest_input_pts;
     int pending_drops;
     MediaCodecReorder reorder;
-    unsigned input_times_next; // diagnostic input-time ring (0028)
+    MediaCodecInputTime input_times[FF_MEDIACODEC_INPUT_TIMES];
+    unsigned input_times_next;
+    int64_t last_output_pts;
+    enum MediaCodecTimestamps timestamps;
+    bool eos_due;
+    int64_t eos_deadline;
 } MediaCodecDecContext;
 
 static void ff_mediacodec_reorder_flush(MediaCodecReorder *r)
@@ -158,15 +167,26 @@ static void ff_mediacodec_reorder_flush(MediaCodecReorder *r)
 }
 
 static void mediacodec_dec_reorder_input(AVCodecContext *avctx, MediaCodecDecContext *s,
-                                         int64_t pts, const uint8_t *data, int size)
+                                         int64_t pts)
 {
     s->reorder.recorded++;
     s->reorder.recorded_pts = pts;
 }
 
-// Diagnostic timing (0028) is not what this harness exercises.
-static void mediacodec_dec_input_time_record(MediaCodecDecContext *s, int64_t pts)
+static int ff_mediacodec_reorder_pending(const MediaCodecReorder *r)
 {
+    return 0;
+}
+
+// Time is not what this harness exercises.
+static int64_t mediacodec_monotonic_ns(void)
+{
+    return 0;
+}
+
+static int64_t av_gettime_relative(void)
+{
+    return 0;
 }
 
 // The wait on a notification: the test offers every slot ahead of the call

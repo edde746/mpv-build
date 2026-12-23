@@ -39,7 +39,7 @@ process play passthrough (before: "passthrough disabled after an earlier
 player failure").
 
 diff --git a/audio/out/ao.c b/audio/out/ao.c
-index 0fd3c87..4fc4490 100644
+index 0fd3c87090..4fc44904b4 100644
 --- a/audio/out/ao.c
 +++ b/audio/out/ao.c
 @@ -388,6 +388,13 @@ void ao_request_reload(struct ao *ao)
@@ -57,7 +57,7 @@ index 0fd3c87..4fc4490 100644
  void ao_hotplug_event(struct ao *ao)
  {
 diff --git a/audio/out/ao.h b/audio/out/ao.h
-index ce044fd..c3d4918 100644
+index fc835d63f0..78cad7cdd7 100644
 --- a/audio/out/ao.h
 +++ b/audio/out/ao.h
 @@ -43,6 +43,9 @@ enum aocontrol {
@@ -70,7 +70,7 @@ index ce044fd..c3d4918 100644
  };
  
  enum {
-@@ -105,6 +108,7 @@ struct mp_async_queue;
+@@ -106,6 +109,7 @@ struct mp_async_queue;
  struct mp_async_queue *ao_get_queue(struct ao *ao);
  int ao_query_and_reset_events(struct ao *ao, int events);
  void ao_request_reload(struct ao *ao);
@@ -79,19 +79,18 @@ index ce044fd..c3d4918 100644
  
  struct ao_hotplug;
 diff --git a/audio/out/ao_avfoundation.m b/audio/out/ao_avfoundation.m
-index 6e93a4e..efb820e 100644
+index f0fb722c58..42a879ac49 100644
 --- a/audio/out/ao_avfoundation.m
 +++ b/audio/out/ao_avfoundation.m
-@@ -181,17 +181,8 @@ - (void)invalidate;
- // legal E-AC-3 rate (6.144 Mb/s) is 768 KiB/s.
- #define AVP_ES_LEAD_BYTES_PER_S (768 * 1024)
+@@ -181,16 +181,6 @@ struct priv {
+ // E-AC-3 rate, 6.144 Mb/s) + slack.
+ #define AVP_ES_RING_BYTES    (9 * 1024 * 1024)
  
 -// A failed compressed AO must reject its immediate reload so mpv can decode
 -// to PCM. A later successful PCM initialization clears this process-local
 -// handoff, allowing another track or playback session to try native audio.
 -static _Atomic bool spdif_format_latch[2];
- static char avfoundation_queue_key;
- 
+-
 -static int spdif_latch_index(int format)
 -{
 -    return format == AF_FORMAT_S_EAC3;
@@ -100,7 +99,7 @@ index 6e93a4e..efb820e 100644
  static void feed_avp(struct ao *ao);
  
  static int64_t CMTimeGetNanoseconds(CMTime time)
-@@ -242,8 +233,8 @@ static void avp_timer_arm(struct priv *p)
+@@ -241,8 +231,8 @@ static void avp_timer_arm(struct priv *p)
          AVP_TICK_NS, AVP_TICK_NS / 2);
  }
  
@@ -111,7 +110,7 @@ index 6e93a4e..efb820e 100644
  static void spdif_reload(struct ao *ao)
  {
      struct priv *p = ao->priv;
-@@ -251,10 +242,9 @@ static void spdif_reload(struct ao *ao)
+@@ -250,10 +240,9 @@ static void spdif_reload(struct ao *ao)
      if (p->spdif_reload_requested)
          return;
      p->spdif_reload_requested = true;
@@ -123,9 +122,9 @@ index 6e93a4e..efb820e 100644
  }
  
  // Playhead position on the elementary-stream timeline. AVPlayerItem's
-@@ -1135,11 +1125,6 @@ static int init(struct ao *ao)
-         return CONTROL_ERROR;
-     }
+@@ -1157,11 +1146,6 @@ static int init(struct ao *ao)
+     AudioChannelLayout *layout = NULL;
+     bool spdif = af_fmt_is_spdif(ao->format);
  
 -    if (!spdif) {
 -        atomic_store(&spdif_format_latch[0], false);
@@ -135,7 +134,7 @@ index 6e93a4e..efb820e 100644
  #if TARGET_OS_IPHONE
      AVAudioSession *instance = AVAudioSession.sharedInstance;
      [instance setCategory:AVAudioSessionCategoryPlayback error:nil];
-@@ -1201,11 +1186,6 @@ static int init(struct ao *ao)
+@@ -1222,11 +1206,6 @@ static int init(struct ao *ao)
  #endif
              goto error;
          }
@@ -148,7 +147,7 @@ index 6e93a4e..efb820e 100644
  
          if ((p->player = [[AVPlayer alloc] init]) == nil) {
 diff --git a/audio/out/ao_spatial.m b/audio/out/ao_spatial.m
-index e889485..3551e7e 100644
+index e889485ab6..3551e7e502 100644
 --- a/audio/out/ao_spatial.m
 +++ b/audio/out/ao_spatial.m
 @@ -23,10 +23,9 @@
@@ -173,7 +172,7 @@ index e889485..3551e7e 100644
  #include "common/msg.h"
  #include "internal.h"
  #include "ao_spatial.h"
-@@ -74,11 +72,6 @@
+@@ -74,11 +72,6 @@ struct priv {
      bool reload_requested;
  };
  
@@ -215,7 +214,7 @@ index e889485..3551e7e 100644
  
      int64_t now = ns_from_time([p->synchronizer currentTime]);
 diff --git a/audio/out/internal.h b/audio/out/internal.h
-index 7b64ea3..cc51549 100644
+index 67748b55b6..41de663c82 100644
 --- a/audio/out/internal.h
 +++ b/audio/out/internal.h
 @@ -61,7 +61,8 @@ struct ao {
@@ -229,7 +228,7 @@ index 7b64ea3..cc51549 100644
  
      // Float gain multiplicator
 diff --git a/common/global.h b/common/global.h
-index 7a029b0..c05b70e 100644
+index 8e4a18296d..6cdbea552d 100644
 --- a/common/global.h
 +++ b/common/global.h
 @@ -1,8 +1,6 @@
@@ -241,10 +240,10 @@ index 7a029b0..c05b70e 100644
  // This should be accessed by glue code only, never normal code.
  // The only purpose of this is to make mpv library-safe.
  // Think hard before adding new members.
-@@ -13,9 +11,6 @@ struct mpv_global {
-     char *configdir;
+@@ -14,9 +12,6 @@ struct mpv_global {
      struct stats_base *stats;
      struct demux_packet_pool *packet_pool;
+     struct curl_ctx *curl;
 -    // Per-player failure state must survive destruction/recreation of its AO.
 -    // Only ao_spatial reads/writes it (on the AO and player threads).
 -    atomic_bool spatial_format_latch[2];
@@ -252,10 +251,10 @@ index 7a029b0..c05b70e 100644
  
  #endif
 diff --git a/player/audio.c b/player/audio.c
-index c7e5650..e581066 100644
+index 397eb7f8fc..85e13cbb6f 100644
 --- a/player/audio.c
 +++ b/player/audio.c
-@@ -355,6 +355,17 @@ static void ao_chain_set_ao(struct ao_chain *ao_c, struct ao *ao)
+@@ -361,6 +361,17 @@ static void ao_chain_set_ao(struct ao_chain *ao_c, struct ao *ao)
      mp_filter_wakeup(ao_c->ao_filter);
  }
  
@@ -273,7 +272,7 @@ index c7e5650..e581066 100644
  static int reinit_audio_filters_and_output(struct MPContext *mpctx)
  {
      struct MPOpts *opts = mpctx->opts;
-@@ -467,11 +478,7 @@ static int reinit_audio_filters_and_output(struct MPContext *mpctx)
+@@ -485,11 +496,7 @@ static int reinit_audio_filters_and_output(struct MPContext *mpctx)
      if (!mpctx->ao) {
          // If spdif was used, try to fallback to PCM.
          if (spdif_fallback && ao_c->track && ao_c->track->dec) {
@@ -286,7 +285,7 @@ index c7e5650..e581066 100644
                  goto init_error;
              reset_audio_state(mpctx);
              mp_output_chain_reset_harder(ao_c->filter);
-@@ -871,12 +878,45 @@ void audio_start_ao(struct MPContext *mpctx)
+@@ -922,12 +929,45 @@ void audio_start_ao(struct MPContext *mpctx)
      mp_wakeup_core(mpctx);
  }
  
@@ -335,10 +334,10 @@ index c7e5650..e581066 100644
      update_throttle(mpctx);
  
 diff --git a/player/main.c b/player/main.c
-index 51acf4d..37eb6b1 100644
+index 3e409794e1..2fbb19d602 100644
 --- a/player/main.c
 +++ b/player/main.c
-@@ -285,8 +285,6 @@ struct MPContext *mp_create(void)
+@@ -289,8 +289,6 @@ struct MPContext *mp_create(void)
      mp_mutex_init(&mpctx->abort_lock);
  
      mpctx->global = talloc_zero(mpctx, struct mpv_global);

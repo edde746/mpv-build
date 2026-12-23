@@ -3,7 +3,7 @@ Date: Thu, 5 Nov 2026 14:00:00 +0100
 Subject: [PATCH] vo: queue slack for VOs that present by timestamp
 
 vo_avfoundation hands frames to AVSampleBufferDisplayLayer with their
-presentation time, queue-lead-ms ahead. vo.c still schedules them like
+presentation time, a queue lead ahead. vo.c still schedules them like
 a VO that flips at display time: the VO thread sleeps until the frame
 is due (minus the lead and --video-timing-offset), wakes the core to
 queue it, then sleeps again until the flip time. Those timed waits are
@@ -22,10 +22,10 @@ when nothing else woke the core first. --avfoundation-queue-slack-ms
 sets it; default 0 keeps the old timing.
 
 diff --git a/video/out/vo.c b/video/out/vo.c
-index e3635b2..b109ee1 100644
+index cf298d6293..6232599d99 100644
 --- a/video/out/vo.c
 +++ b/video/out/vo.c
-@@ -162,6 +162,7 @@ struct vo_internal {
+@@ -182,6 +182,7 @@ struct vo_internal {
      int64_t num_successive_vsyncs;
  
      int64_t flip_queue_offset; // queue flip events at most this much in advance
@@ -33,9 +33,9 @@ index e3635b2..b109ee1 100644
      int64_t timing_offset;     // same (but from options; not VO configured)
  
      int64_t delayed_count;
-@@ -851,9 +852,15 @@ bool vo_is_ready_for_frame(struct vo *vo, int64_t next_pts)
-         next_pts -= in->timing_offset;
-         next_pts -= in->flip_queue_offset;
+@@ -958,9 +959,15 @@ bool vo_is_ready_for_frame(struct vo *vo, int64_t next_pts)
+         // The lead presents the frame that much earlier, see check_timed_frame_late().
+         next_pts -= (int64_t)(in->vsync_interval * in->late.lead / 2);
          int64_t now = mp_time_ns();
 -        if (next_pts > now)
 +        // With slack, a core wakeup shortly before the frame is due takes it
@@ -51,18 +51,18 @@ index e3635b2..b109ee1 100644
              in->wakeup_pts = next_pts;
              // If we have to wait, update the vo thread's timer.
              if (!r)
-@@ -954,6 +961,10 @@ static bool render_frame(struct vo *vo)
+@@ -1197,6 +1204,10 @@ static bool render_frame(struct vo *vo)
  
      // Time at which we should flip_page on the VO.
-     int64_t target = frame->display_synced ? 0 : pts - in->flip_queue_offset;
+     int64_t target = frame->display_synced ? sync_target : pts - in->flip_queue_offset;
 +    // A VO with queue slack presents by timestamp: flip a frame queued early
 +    // right away instead of on a timer of its own.
 +    if (target && in->queue_slack)
 +        target -= in->timing_offset + in->queue_slack;
  
-     // "normal" strict drop threshold.
-     in->dropped_frame = duration >= 0 && end_time < now;
-@@ -1348,6 +1359,14 @@ void vo_set_queue_params(struct vo *vo, int64_t offset_ns, int num_req_frames)
+     // A display with a variable refresh rate refreshes when a frame is
+     // presented, below its maximum rate, and shows it after its lag alone. A
+@@ -1706,6 +1717,14 @@ void vo_set_queue_params(struct vo *vo, int64_t offset_ns, int num_req_frames,
      mp_mutex_unlock(&in->lock);
  }
  
@@ -78,13 +78,13 @@ index e3635b2..b109ee1 100644
  {
      struct vo_internal *in = vo->in;
 diff --git a/video/out/vo.h b/video/out/vo.h
-index 160d860..18a3b0c 100644
+index 1ad5d69c23..8bc98c8da3 100644
 --- a/video/out/vo.h
 +++ b/video/out/vo.h
-@@ -549,6 +549,13 @@ void vo_event(struct vo *vo, int event);
- int vo_query_and_reset_events(struct vo *vo, int events);
+@@ -569,6 +569,13 @@ int vo_query_and_reset_events(struct vo *vo, int events);
  struct mp_image *vo_get_current_frame(struct vo *vo);
- void vo_set_queue_params(struct vo *vo, int64_t offset_ns, int num_req_frames);
+ void vo_set_queue_params(struct vo *vo, int64_t offset_ns, int num_req_frames,
+                          int num_frame_refs);
 +// For VOs that present frames by their timestamp: accept a frame up to
 +// slack_ns before it is due if the core is awake anyway, and flip it at once
 +// instead of waiting for the flip queue offset. Saves the VO thread's timer
@@ -93,64 +93,63 @@ index 160d860..18a3b0c 100644
 +// the audio clock makes on most core wakeups. 0 disables.
 +void vo_set_queue_slack(struct vo *vo, int64_t slack_ns);
  int vo_get_num_req_frames(struct vo *vo);
+ int vo_get_num_frame_refs(struct vo *vo);
  double vo_get_vsync_interval(struct vo *vo);
- double vo_get_estimated_vsync_interval(struct vo *vo);
 diff --git a/video/out/vo_avfoundation.m b/video/out/vo_avfoundation.m
-index 50bf220..80d6b71 100644
+index be4625b396..d7ff27a77f 100644
 --- a/video/out/vo_avfoundation.m
 +++ b/video/out/vo_avfoundation.m
-@@ -189,6 +189,7 @@ struct avfoundation_opts {
-     bool composite_osd;
+@@ -261,6 +261,7 @@ enum avf_presentation_mode {
+ 
+ struct avfoundation_opts {
      bool pip_composite_osd;
-     int queue_lead_ms;
 +    int queue_slack_ms;
      int presentation;
-     int osd_max_height;
      bool osd_video_res;
-@@ -1490,6 +1491,7 @@ static void update_avfoundation_options(struct vo *vo)
-     bool old_composite_osd = p->opts->composite_osd;
+ };
+@@ -1523,11 +1524,15 @@ static void update_avfoundation_options(struct vo *vo)
+         return;
+ 
      bool old_pip_composite_osd = p->opts->pip_composite_osd;
-     int old_queue_lead_ms = p->opts->queue_lead_ms;
 +    int old_queue_slack_ms = p->opts->queue_slack_ms;
-     int old_osd_max_height = p->opts->osd_max_height;
      bool old_osd_video_res = p->opts->osd_video_res;
  
-@@ -1498,6 +1500,8 @@ static void update_avfoundation_options(struct vo *vo)
+     if (!m_config_cache_update(p->opts_cache))
+         return;
  
-     if (old_queue_lead_ms != p->opts->queue_lead_ms)
-         vo_set_queue_params(vo, MP_TIME_MS_TO_NS(p->opts->queue_lead_ms), 1);
 +    if (old_queue_slack_ms != p->opts->queue_slack_ms)
 +        vo_set_queue_slack(vo, MP_TIME_MS_TO_NS(p->opts->queue_slack_ms));
- 
++
      bool composite_changed =
-         old_composite_osd != p->opts->composite_osd ||
-@@ -4221,6 +4225,7 @@ static int preinit(struct vo *vo)
+         old_pip_composite_osd != p->opts->pip_composite_osd;
+     bool osd_scale_changed = old_osd_video_res != p->opts->osd_video_res;
+@@ -4085,6 +4090,7 @@ static int preinit(struct vo *vo)
      });
      [displayLayer release];
-     vo_set_queue_params(vo, MP_TIME_MS_TO_NS(p->opts->queue_lead_ms), 1);
+     vo_set_queue_params(vo, AVF_QUEUE_LEAD_NS, 1, 2);
 +    vo_set_queue_slack(vo, MP_TIME_MS_TO_NS(p->opts->queue_slack_ms));
      p->ready_queue = dispatch_queue_create("avfoundation ready",
          dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
                                                  QOS_CLASS_USER_INTERACTIVE, 0));
-@@ -4817,9 +4822,11 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
+@@ -4614,9 +4620,11 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
      p->next_pts = pts;
      p->next_present_host_ns = frame->pts > 0 ? frame->pts : mp_time_ns();
      if (p->presentation_host) {
 +        // Queue slack lets a frame be stamped that much further ahead.
          p->next_present_host_ns = avf_host_present_ns(
              p->last_host_present_ns, p->next_present_host_ns,
--            MP_TIME_MS_TO_NS(p->opts->queue_lead_ms) + AVF_HOST_PRESENT_SLACK_NS);
-+            MP_TIME_MS_TO_NS(p->opts->queue_lead_ms + p->opts->queue_slack_ms) +
+-            AVF_QUEUE_LEAD_NS + AVF_HOST_PRESENT_SLACK_NS);
++            AVF_QUEUE_LEAD_NS + MP_TIME_MS_TO_NS(p->opts->queue_slack_ms) +
 +            AVF_HOST_PRESENT_SLACK_NS);
          p->last_host_present_ns = p->next_present_host_ns;
      }
      p->next_media_pts_valid = media_pts_is_valid(pts);
-@@ -5119,6 +5126,10 @@ static const struct m_option avfoundation_options[] = {
-     {"composite-osd", OPT_BOOL(composite_osd)},
+@@ -4932,6 +4940,10 @@ static const struct m_option priv_options[] = {
+ #define OPT_BASE_STRUCT struct avfoundation_opts
+ static const struct m_option avfoundation_options[] = {
      {"pip-composite-osd", OPT_BOOL(pip_composite_osd)},
-     {"queue-lead-ms", OPT_INT(queue_lead_ms), M_RANGE(0, 1000)},
 +    // Frames are presented by timestamp, so one may go to the layer up to
-+    // this much earlier than queue-lead-ms on a wakeup the player makes
++    // this much earlier than its queue lead on a wakeup the player makes
 +    // anyway (audio, decoding), instead of on a VO timer of its own.
 +    {"queue-slack-ms", OPT_INT(queue_slack_ms), M_RANGE(0, 1000)},
      {"presentation", OPT_CHOICE(presentation,

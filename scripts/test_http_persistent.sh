@@ -5,7 +5,10 @@
 # range requests (patch 0080) against servers that keep connections alive,
 # close them, ignore Range, send chunked bodies, redirect, cut a reply
 # short, stall, slow down or leave out the size (patches 0081, 0082 and 0083), and the
-# unchanged wire behaviour without the new options.
+# unchanged wire behaviour without the new options. Then test_http_reconnect.c:
+# a server that drops the connection in the middle of the file and comes back
+# 35 s later, answers with an error, stays away (patch 0084) or starts over
+# (patch 0085).
 # Pass an already patched FFmpeg tree for offline use, otherwise fetch the
 # pinned Android source.
 set -euo pipefail
@@ -32,8 +35,10 @@ mkdir -p "$build"
 make -C "$build" -j"$(getconf _NPROCESSORS_ONLN)" libavformat/libavformat.a libavcodec/libavcodec.a \
     libavutil/libavutil.a >"$workdir/make.log" 2>&1 || { tail -50 "$workdir/make.log"; exit 1; }
 
-cc -O1 -g -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -pthread \
-    -I"$build" -I"$source_dir" -o "$workdir/test" "$root/scripts/test_http_persistent.c" \
-    "$build/libavformat/libavformat.a" "$build/libavcodec/libavcodec.a" "$build/libavutil/libavutil.a" \
-    -lm -lpthread
-"$workdir/test"
+for test in test_http_persistent test_http_reconnect; do
+    cc -O1 -g -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -pthread \
+        -I"$build" -I"$source_dir" -o "$workdir/$test" "$root/scripts/$test.c" \
+        "$build/libavformat/libavformat.a" "$build/libavcodec/libavcodec.a" "$build/libavutil/libavutil.a" \
+        -lm -lpthread
+    "$workdir/$test"
+done

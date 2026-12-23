@@ -1,0 +1,24 @@
+From: Kacper Michajłow <kasper93@gmail.com>
+Date: Sun Nov 22 10:33:48 2026 +0100
+Subject: [PATCH] csputils: fix target-gamut=auto limiting the gamut to BT.709
+
+mp_parse_raw_primaries() passed auto on to pl_raw_primaries_get(),
+which returns the BT.709 primaries for it. Since 793ab6dcb0 the option
+is a string, so an explicit auto limited the gamut, and as an empty
+value is rejected it was not possible to change it back at runtime.
+
+Backport of upstream mpv c2a42f414fcb5f8a21c9cd9a311d65932a5ef0cc, which landed after the pin; drop it when the pin moves past it.
+
+diff --git a/video/csputils.c b/video/csputils.c
+index 695f23fc2c..b082cea95f 100644
+--- a/video/csputils.c
++++ b/video/csputils.c
+@@ -590,6 +590,8 @@ int mp_parse_raw_primaries(struct mp_log *log, const char *str,
+     int ret = m_option_type_choice.parse(log, &choice_opt, bstr0("target-gamut"),
+                                          bstr0(str), &prim_choice);
+     if (ret >= 0) {
++        if (!prim_choice)
++            return 0;
+         *out = *pl_raw_primaries_get(prim_choice);
+     } else if (ret != M_OPT_MISSING_PARAM) {
+         mp_info(log, "    Rx,Ry,Gx,Gy,Bx,By,Wx,Wy (custom CIE xy primaries)\n");

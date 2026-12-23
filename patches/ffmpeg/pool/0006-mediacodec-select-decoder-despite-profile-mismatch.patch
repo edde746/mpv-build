@@ -1,3 +1,17 @@
+Subject: [PATCH] avcodec/mediacodec: use a decoder that does not list the profile
+
+FFmpeg takes a MediaCodec decoder only when it lists the stream's exact
+profile. Devices list a superset constant and leave out the base one, and
+the stream then decoded in software. Keep the first decoder of the mime type
+as a last resort; an exact match still wins, and the Dolby Vision probe stays
+strict. The H.264 profiles over 8 bits, 4:2:2 or 4:4:4 stay refused: a
+decoder of the usual ones may put out garbage for them without an error.
+
+n9.1 does the fallback itself when the caller sets
+AV_HWACCEL_FLAG_ALLOW_PROFILE_MISMATCH (c23123630e), as mpv does. Drop at
+n9.1, except profile_needs_listing: upstream falls back for those H.264
+profiles too.
+
 diff --git a/libavcodec/mediacodec_wrapper.c b/libavcodec/mediacodec_wrapper.c
 index d662a26..02b132c 100644
 --- a/libavcodec/mediacodec_wrapper.c

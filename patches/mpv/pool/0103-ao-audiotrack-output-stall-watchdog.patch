@@ -1,5 +1,5 @@
 diff --git a/audio/out/ao.c b/audio/out/ao.c
-index 4e5e9e3..896dd6a 100644
+index 4e5e9e3df7..896dd6a2e2 100644
 --- a/audio/out/ao.c
 +++ b/audio/out/ao.c
 @@ -384,6 +384,12 @@ void ao_request_reload(struct ao *ao)
@@ -16,7 +16,7 @@ index 4e5e9e3..896dd6a 100644
  void ao_hotplug_event(struct ao *ao)
  {
 diff --git a/audio/out/ao.h b/audio/out/ao.h
-index fc835d6..b88a6a1 100644
+index fc835d63f0..b88a6a1730 100644
 --- a/audio/out/ao.h
 +++ b/audio/out/ao.h
 @@ -43,6 +43,10 @@ enum aocontrol {
@@ -39,7 +39,7 @@ index fc835d6..b88a6a1 100644
  
  struct ao_hotplug;
 diff --git a/audio/out/ao_audiotrack.c b/audio/out/ao_audiotrack.c
-index fff2f3d..80e78db 100644
+index bbc6e35513..04d1558c51 100644
 --- a/audio/out/ao_audiotrack.c
 +++ b/audio/out/ao_audiotrack.c
 @@ -22,6 +22,8 @@
@@ -96,8 +96,8 @@ index fff2f3d..80e78db 100644
  
      // Route polling for passthrough tracks (see AudioTrack_checkRouteChange)
      jint routed_device;      // 0 = none observed yet
-@@ -101,11 +134,40 @@ struct priv {
-     bool cfg_route_reload;
+@@ -99,11 +132,40 @@ struct priv {
+     bool cfg_pcm_float;
      int cfg_session_id;
  
 -    bool thread_terminate;
@@ -138,7 +138,7 @@ index fff2f3d..80e78db 100644
  };
  
  static struct JNIByteBuffer {
-@@ -142,6 +204,7 @@ static struct JNIAudioTrack {
+@@ -140,6 +202,7 @@ static struct JNIAudioTrack {
      jmethodID getMinBufferSize;
      jmethodID isDirectPlaybackSupported;
      jmethodID getRoutedDevice;
@@ -146,7 +146,7 @@ index fff2f3d..80e78db 100644
      jmethodID getNativeOutputSampleRate;
      jint STATE_INITIALIZED;
      jint PLAYSTATE_STOPPED;
-@@ -178,6 +241,7 @@ static const struct MPJniField AudioTrack_mapping[] = {
+@@ -176,6 +239,7 @@ static const struct MPJniField AudioTrack_mapping[] = {
      {"isDirectPlaybackSupported", "(Landroid/media/AudioFormat;Landroid/media/AudioAttributes;)Z", MP_JNI_STATIC_METHOD, OFFSET(isDirectPlaybackSupported), 0},
      {"getNativeOutputSampleRate", "(I)I", MP_JNI_STATIC_METHOD, OFFSET(getNativeOutputSampleRate), 1},
      {"getRoutedDevice", "()Landroid/media/AudioDeviceInfo;", MP_JNI_METHOD, OFFSET(getRoutedDevice), 0},
@@ -154,7 +154,7 @@ index fff2f3d..80e78db 100644
      {"WRITE_BLOCKING", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(WRITE_BLOCKING), 0},
      {"WRITE_NON_BLOCKING", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(WRITE_NON_BLOCKING), 0},
      {"STATE_INITIALIZED", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(STATE_INITIALIZED), 1},
-@@ -343,6 +407,28 @@ static const struct {
+@@ -341,6 +405,28 @@ static const struct {
  };
  #undef ENTRY
  
@@ -183,7 +183,7 @@ index fff2f3d..80e78db 100644
  static int AudioTrack_New(struct ao *ao)
  {
      struct priv *p = ao->priv;
-@@ -403,16 +489,34 @@ static int AudioTrack_New(struct ao *ao)
+@@ -401,16 +487,34 @@ static int AudioTrack_New(struct ao *ao)
              p->cfg_session_id
          );
      }
@@ -220,7 +220,7 @@ index fff2f3d..80e78db 100644
          return -1;
      }
  
-@@ -433,20 +537,6 @@ static int AudioTrack_New(struct ao *ao)
+@@ -431,20 +535,6 @@ static int AudioTrack_New(struct ao *ao)
      return 0;
  }
  
@@ -241,7 +241,7 @@ index fff2f3d..80e78db 100644
  static void AudioTrack_resetPlayheadSmoothing(struct priv *p)
  {
      p->smooth_count = 0;
-@@ -458,6 +548,70 @@ static void AudioTrack_resetPlayheadSmoothing(struct priv *p)
+@@ -456,6 +546,70 @@ static void AudioTrack_resetPlayheadSmoothing(struct priv *p)
      p->smooth_reported_ns = 0;
  }
  
@@ -312,7 +312,7 @@ index fff2f3d..80e78db 100644
  // A direct/offload track's playback head advances in HAL-period steps (8192
  // frames at 192 kHz), larger than a 24p frame. Like media3's
  // AudioTrackPositionTracker: average the last (head - clock) offsets, bound
-@@ -642,15 +796,6 @@ static double AudioTrack_getLatency(struct ao *ao, int64_t *sample_time)
+@@ -640,15 +794,6 @@ static double AudioTrack_getLatency(struct ao *ao, int64_t *sample_time)
      return MPCLAMP(delay, 0.0, 2.0);
  }
  
@@ -328,7 +328,7 @@ index fff2f3d..80e78db 100644
  #define IEC61937_AC3  0x01
  #define IEC61937_DTS1 0x0b
  #define IEC61937_DTS2 0x0c
-@@ -845,6 +990,13 @@ static int AudioTrack_unwrapIEC61937(struct ao *ao, uint8_t *dst,
+@@ -843,6 +988,13 @@ static int AudioTrack_unwrapIEC61937(struct ao *ao, uint8_t *dst,
                  break;
              }
              p->raw_state = p->raw_payload_left > 0 ? RAW_PAYLOAD : RAW_SYNC_PA;
@@ -342,10 +342,18 @@ index fff2f3d..80e78db 100644
              break;
          }
      }
-@@ -1025,6 +1177,60 @@ static void AudioTrack_checkRouteChange(struct ao *ao)
+@@ -1023,6 +1175,68 @@ static void AudioTrack_checkRouteChange(struct ao *ao)
      }
  }
  
++// The native DEAD_OBJECT (-EPIPE), which some devices' AudioTrack.write
++// returns untranslated.
++#define ERROR_NATIVE_DEAD_OBJECT (-32)
++static bool write_found_track_dead(int ret)
++{
++    return ret == AudioManager.ERROR_DEAD_OBJECT || ret == ERROR_NATIVE_DEAD_OBJECT;
++}
++
 +// Charge one recovery against the current failure episode. Returns false
 +// once the budget is spent, after asking the core to end playback.
 +static bool AudioTrack_beginRecovery(struct ao *ao, const char *why)
@@ -403,7 +411,7 @@ index fff2f3d..80e78db 100644
  static MP_THREAD_VOID ao_thread(void *arg)
  {
      struct ao *ao = arg;
-@@ -1032,7 +1238,26 @@ static MP_THREAD_VOID ao_thread(void *arg)
+@@ -1030,7 +1244,26 @@ static MP_THREAD_VOID ao_thread(void *arg)
      JNIEnv *env = MP_JNI_GET_ENV(ao);
      mp_thread_set_name("ao/audiotrack");
      mp_mutex_lock(&p->lock);
@@ -431,7 +439,7 @@ index fff2f3d..80e78db 100644
          AudioTrack_checkRouteChange(ao);
          int state = AudioTrack.PLAYSTATE_PAUSED;
          if (p->audiotrack) {
-@@ -1048,16 +1273,41 @@ static MP_THREAD_VOID ao_thread(void *arg)
+@@ -1046,19 +1279,45 @@ static MP_THREAD_VOID ao_thread(void *arg)
              ts += MP_TIME_S_TO_NS(delay);
              int samples = p->raw_pending ? 0 :
                  ao_read_data(ao, &p->chunk, read_samples, ts, NULL, false, false);
@@ -460,25 +468,32 @@ index fff2f3d..80e78db 100644
 +            }
              if (ret >= 0) {
                  p->written_frames += ret / ao->sstride;
-             } else if (ret == AudioManager.ERROR_DEAD_OBJECT) {
+-            } else if (ret == AudioManager.ERROR_DEAD_OBJECT) {
 -                MP_WARN(ao, "AudioTrack.write failed with ERROR_DEAD_OBJECT. Recreating AudioTrack...\n");
 -                if (AudioTrack_Recreate(ao) < 0) {
 -                    MP_ERR(ao, "AudioTrack_Recreate failed\n");
+-                }
+             } else {
+-                MP_ERR(ao, "AudioTrack.write failed with %d\n", ret);
 +                // A route change kills a direct track, and each HDMI mode
 +                // switch is one. A track that has played had a working
 +                // output, so losing it is not a failed recovery and costs
-+                // none of the budget; one that dies before it plays does.
-+                if (p->track_played) {
-+                    MP_WARN(ao, "AudioTrack.write failed with ERROR_DEAD_OBJECT; "
-+                            "recreating the AudioTrack\n");
++                // none of the budget; one that dies before it plays does,
++                // and so does any other error: a track that refuses a write
++                // refuses the next one too, and each would cost the core a
++                // chunk of its queue.
++                char why[48];
++                snprintf(why, sizeof(why), "AudioTrack.write failed with %d", ret);
++                if (write_found_track_dead(ret) && p->track_played) {
++                    MP_WARN(ao, "%s; recreating the AudioTrack\n", why);
 +                    AudioTrack_recreateOrFail(ao);
-+                } else if (AudioTrack_beginRecovery(ao,
-+                               "AudioTrack.write failed with ERROR_DEAD_OBJECT")) {
++                } else if (AudioTrack_beginRecovery(ao, why)) {
 +                    AudioTrack_recreateOrFail(ao);
-                 }
-             } else {
-                 MP_ERR(ao, "AudioTrack.write failed with %d\n", ret);
-@@ -1070,25 +1320,161 @@ static MP_THREAD_VOID ao_thread(void *arg)
++                }
+             }
+         } else {
+             mp_cond_timedwait(&p->wakeup, &p->lock, MP_TIME_MS_TO_NS(300));
+@@ -1068,25 +1327,161 @@ static MP_THREAD_VOID ao_thread(void *arg)
      MP_THREAD_RETURN();
  }
  
@@ -641,7 +656,7 @@ index fff2f3d..80e78db 100644
      if (p->audiotrack) {
          MP_JNI_CALL_VOID(p->audiotrack, AudioTrack.release);
          MP_JNI_EXCEPTION_LOG(ao);
-@@ -1105,6 +1491,9 @@ static void uninit(struct ao *ao)
+@@ -1103,6 +1498,9 @@ static void uninit(struct ao *ao)
  
      MP_JNI_GLOBAL_FREEP(&p->timestamp);
  
@@ -651,7 +666,7 @@ index fff2f3d..80e78db 100644
      mp_cond_destroy(&p->wakeup);
      mp_mutex_destroy(&p->lock);
  
-@@ -1120,6 +1509,10 @@ static int init(struct ao *ao)
+@@ -1118,6 +1516,10 @@ static int init(struct ao *ao)
  
      mp_mutex_init(&p->lock);
      mp_cond_init(&p->wakeup);
@@ -662,7 +677,7 @@ index fff2f3d..80e78db 100644
  
      if (init_jni(ao) < 0)
          return -1;
-@@ -1333,6 +1726,12 @@ static int init(struct ao *ao)
+@@ -1335,6 +1737,12 @@ static int init(struct ao *ao)
      }
      p->thread_created = true;
  
@@ -675,7 +690,7 @@ index fff2f3d..80e78db 100644
      return 1;
  
  error:
-@@ -1343,46 +1742,54 @@ error:
+@@ -1345,46 +1753,54 @@ error:
  static void stop(struct ao *ao)
  {
      struct priv *p = ao->priv;
@@ -753,10 +768,10 @@ index fff2f3d..80e78db 100644
      mp_cond_signal(&p->wakeup);
  }
 diff --git a/player/audio.c b/player/audio.c
-index 2fd7b87..9508008 100644
+index 397eb7f8fc..fedba49530 100644
 --- a/player/audio.c
 +++ b/player/audio.c
-@@ -891,6 +891,19 @@ void fill_audio_out_buffers(struct MPContext *mpctx)
+@@ -926,6 +926,19 @@ void fill_audio_out_buffers(struct MPContext *mpctx)
  {
      struct MPOpts *opts = mpctx->opts;
  

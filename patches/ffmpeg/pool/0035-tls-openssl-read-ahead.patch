@@ -21,10 +21,10 @@ one until more data arrives. The unread rest of a record already waited
 in OpenSSL the same way before.
 
 diff --git a/libavformat/tls_openssl.c b/libavformat/tls_openssl.c
-index 75229ea..16783e3 100644
+index 06453d54a2..cc3de593f3 100644
 --- a/libavformat/tls_openssl.c
 +++ b/libavformat/tls_openssl.c
-@@ -947,6 +947,11 @@ static int tls_open(URLContext *h, const char *uri, int flags, AVDictionary **op
+@@ -948,6 +948,11 @@ static int tls_open(URLContext *h, const char *uri, int flags, AVDictionary **op
          goto fail;
      }
      SSL_set_ex_data(p->ssl, 0, p);
@@ -35,4 +35,4 @@ index 75229ea..16783e3 100644
 +    SSL_set_default_read_buffer_len(p->ssl, 64 * 1024);
      SSL_CTX_set_info_callback(p->ctx, openssl_info_callback);
      init_bio_method(h);
-     if (!c->listen && !c->numerichost) {
+     if (!c->listen) {

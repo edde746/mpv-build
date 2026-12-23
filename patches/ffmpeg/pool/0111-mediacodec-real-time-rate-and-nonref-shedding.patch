@@ -1,8 +1,23 @@
+Subject: [PATCH] avcodec/mediacodec: real-time rates, and shed non-reference frames before decoding
+
+A hardware decoder decodes everything it is handed, so a player that falls
+behind cannot catch up by discarding frames afterwards. With skip_frame at
+AVDISCARD_NONREF or above, take the shown frames nothing references out of
+the input (mediacodec_shed.c: H.264, HEVC, VP9 and AV1), and report how many
+were shed and how many of those the codec's output has yet to pass
+(av_mediacodec_input_drop_stats), so the host does not ask twice.
+
+frame_rate passes the stream's rate as the format's frame-rate key, and
+av_mediacodec_set_operating_rate() re-declares the operating rate of a
+running decoder, for a change of playback speed; patch 0024 implements the
+parameter update for the Java wrapper, the only one that has it. Private to
+this repository's players.
+
 diff --git a/configure b/configure
-index 539747c..f40b86e 100755
+index 86f52db..9ccc4e8 100755
 --- a/configure
 +++ b/configure
-@@ -3399,6 +3399,7 @@ av1_amf_encoder_deps="amf"
+@@ -3400,6 +3400,7 @@ av1_amf_encoder_deps="amf"
  av1_amf_decoder_deps="amf"
  av1_cuvid_decoder_deps="cuvid CUVIDAV1PICPARAMS"
  av1_mediacodec_decoder_deps="mediacodec"
@@ -11,7 +26,7 @@ index 539747c..f40b86e 100755
  av1_mediacodec_encoder_select="extract_extradata_bsf"
  av1_mf_encoder_deps="mediafoundation"
 diff --git a/libavcodec/Makefile b/libavcodec/Makefile
-index c6d8108..e048f23 100644
+index 396d79c..4606502 100644
 --- a/libavcodec/Makefile
 +++ b/libavcodec/Makefile
 @@ -137,7 +137,7 @@ OBJS-$(CONFIG_LPC)                     += lpc.o
@@ -33,10 +48,10 @@ index c6d8108..e048f23 100644
  SKIPHEADERS-$(CONFIG_NVDEC)            += nvdec.h
  SKIPHEADERS-$(CONFIG_NVENC)            += nvenc.h
 diff --git a/libavcodec/mediacodec.c b/libavcodec/mediacodec.c
-index e5873dd..1ed0ee6 100644
+index 26ae9c8..9d19d8a 100644
 --- a/libavcodec/mediacodec.c
 +++ b/libavcodec/mediacodec.c
-@@ -198,6 +198,38 @@ int av_mediacodec_set_wakeup_callback(AVCodecContext *avctx,
+@@ -202,6 +202,38 @@ int av_mediacodec_set_wakeup_callback(AVCodecContext *avctx,
      return 0;
  }
  
@@ -72,10 +87,10 @@ index e5873dd..1ed0ee6 100644
 +    return 0;
 +}
 +
- int av_mediacodec_hwdevice_set_surface(AVBufferRef *device_ref, void *surface)
- {
-     AVHWDeviceContext *device = device_ref ? (AVHWDeviceContext *)device_ref->data : NULL;
-@@ -273,6 +305,17 @@ int av_mediacodec_set_wakeup_callback(AVCodecContext *avctx,
+ // Devices on which MediaCodec.setOutputSurface() leaves the video black, crashes
+ // or leaks, by Build.DEVICE or Build.MODEL, up to the API level given.
+ // Media3's list, taken whole: evaluateDeviceNeedsSetOutputSurfaceWorkaround in
+@@ -366,6 +398,17 @@ int av_mediacodec_set_wakeup_callback(AVCodecContext *avctx,
      return AVERROR(ENOSYS);
  }
  
@@ -94,10 +109,10 @@ index e5873dd..1ed0ee6 100644
  {
      return AVERROR(ENOSYS);
 diff --git a/libavcodec/mediacodec.h b/libavcodec/mediacodec.h
-index 14e3e6f..4c67672 100644
+index 3c63c44..8e9f3c4 100644
 --- a/libavcodec/mediacodec.h
 +++ b/libavcodec/mediacodec.h
-@@ -157,6 +157,32 @@ const char *av_mediacodec_rendered_source(const AVMediaCodecBuffer *buffer);
+@@ -158,6 +158,32 @@ const char *av_mediacodec_rendered_source(const AVMediaCodecBuffer *buffer);
  int av_mediacodec_set_wakeup_callback(AVCodecContext *avctx,
                                        void (*wakeup)(void *opaque), void *opaque);
  
@@ -110,8 +125,8 @@ index 14e3e6f..4c67672 100644
 + * measuring decode time.
 + *
 + * @return 0 when the platform accepted the parameter, AVERROR(ENOSYS) when
-+ * `avctx` is not an opened MediaCodec decoder or the platform predates
-+ * runtime parameters (NDK below API 26), another negative value otherwise.
++ * `avctx` is not an opened MediaCodec decoder or it runs on the NDK wrapper,
++ * another negative value otherwise.
 + */
 +int av_mediacodec_set_operating_rate(AVCodecContext *avctx, int rate);
 +
@@ -691,75 +706,18 @@ index 0000000..383fd87
 +int ff_mediacodec_shed_vp9_droppable(const uint8_t *data, int size);
 +
 +#endif /* AVCODEC_MEDIACODEC_SHED_H */
-diff --git a/libavcodec/mediacodec_wrapper.c b/libavcodec/mediacodec_wrapper.c
-index 403be32..ff89b69 100644
---- a/libavcodec/mediacodec_wrapper.c
-+++ b/libavcodec/mediacodec_wrapper.c
-@@ -1932,6 +1932,7 @@ typedef struct FFAMediaCodecNdk {
-     media_status_t (*signalEndOfInputStream)(AMediaCodec *);
-     media_status_t (*setAsyncNotifyCallback)(AMediaCodec *,
-             struct AMediaCodecOnAsyncNotifyCallback callback, void *userdata);
-+    media_status_t (*setParameters)(AMediaCodec *, const AMediaFormat *);
- 
-     // Available since API level 33. Declared locally: the NDK typedef is
-     // guarded by __ANDROID_API__, and the symbol is resolved at run time.
-@@ -2178,6 +2179,7 @@ static inline FFAMediaCodec *ndk_codec_create(int method, const char *arg) {
-     GET_SYMBOL(signalEndOfInputStream)
-     GET_SYMBOL(setAsyncNotifyCallback)
-     GET_SYMBOL(setOnFrameRenderedCallback)
-+    GET_SYMBOL(setParameters)
- 
- #undef GET_SYMBOL
- 
-@@ -2625,6 +2627,28 @@ static int mediacodec_ndk_setOutputSurface(FFAMediaCodec *ctx, FFANativeWindow *
-     return 0;
- }
- 
-+// A parameter update for a running codec (API 26). The platform answers
-+// only for keys it refuses outright; a component that ignores a key
-+// answers OK, so a caller that cares has to measure.
-+static int mediacodec_ndk_setParameters(FFAMediaCodec *ctx, const FFAMediaFormat *params)
-+{
-+    FFAMediaCodecNdk *codec = (FFAMediaCodecNdk *)ctx;
-+    const FFAMediaFormatNdk *format = (const FFAMediaFormatNdk *)params;
-+    media_status_t status;
-+
-+    if (!codec->setParameters)
-+        return AVERROR(ENOSYS);
-+    if (!format || !format->impl)
-+        return AVERROR(EINVAL);
-+
-+    status = codec->setParameters(codec->impl, format->impl);
-+    if (status != AMEDIA_OK) {
-+        av_log(codec, AV_LOG_WARNING, "setParameters failed, %d\n", status);
-+        return AVERROR_EXTERNAL;
-+    }
-+    return 0;
-+}
-+
- static const FFAMediaFormat media_format_ndk = {
-     .class = &amediaformat_ndk_class,
- 
-@@ -2689,6 +2713,7 @@ static const FFAMediaCodec media_codec_ndk = {
-     .setAsyncNotifyCallback = mediacodec_ndk_setAsyncNotifyCallback,
-     .setOnFrameRenderedCallback = mediacodec_ndk_setOnFrameRenderedCallback,
-     .setOutputSurface = mediacodec_ndk_setOutputSurface,
-+    .setParameters = mediacodec_ndk_setParameters,
- };
- 
- FFAMediaFormat *ff_AMediaFormat_new(int ndk)
 diff --git a/libavcodec/mediacodec_wrapper.h b/libavcodec/mediacodec_wrapper.h
-index 911069e..1cdf601 100644
+index 67e4b4a..c3aa3ed 100644
 --- a/libavcodec/mediacodec_wrapper.h
 +++ b/libavcodec/mediacodec_wrapper.h
-@@ -255,6 +255,11 @@ struct FFAMediaCodec {
-     // Java API 23 / NDK API 26: repoint a running surface-configured decoder
-     // at another Surface. NULL when the platform lacks the entry point.
+@@ -256,6 +256,11 @@ struct FFAMediaCodec {
+     // Java API 23: repoint a running surface-configured decoder at another
+     // Surface. NULL on the NDK wrapper.
      int (*setOutputSurface)(FFAMediaCodec *codec, FFANativeWindow *window);
 +
-+    // NDK API 26: hand a running codec a parameter update (an AMediaFormat
-+    // of the keys to change). NULL where the platform lacks the entry point
-+    // and on the Java wrapper, which carries no Bundle bridge.
++    // Java API 19: hand a running codec a parameter update (an AMediaFormat of
++    // the keys to change). A component that ignores a key answers OK, so a
++    // caller that cares has to measure. NULL on the NDK wrapper.
 +    int (*setParameters)(FFAMediaCodec *codec, const FFAMediaFormat *params);
  };
  
@@ -768,7 +726,7 @@ index 911069e..1cdf601 100644
      return codec->setOutputSurface(codec, window);
  }
  
-+// ENOSYS on the Java wrapper and on an NDK below API 26.
++// ENOSYS on the NDK wrapper.
 +static inline int ff_AMediaCodec_setParameters(FFAMediaCodec *codec,
 +                                               const FFAMediaFormat *params)
 +{
@@ -779,12 +737,12 @@ index 911069e..1cdf601 100644
 +
  int ff_Build_SDK_INT(AVCodecContext *avctx);
  
- enum FFAMediaFormatColorRange {
+ /**
 diff --git a/libavcodec/mediacodecdec.c b/libavcodec/mediacodecdec.c
-index fcaeb4f..947cf8c 100644
+index 2210cac..195960f 100644
 --- a/libavcodec/mediacodecdec.c
 +++ b/libavcodec/mediacodecdec.c
-@@ -45,6 +45,7 @@
+@@ -46,6 +46,7 @@
  #include "hwconfig.h"
  #include "internal.h"
  #include "jni.h"
@@ -792,7 +750,7 @@ index fcaeb4f..947cf8c 100644
  #include "mediacodec_wrapper.h"
  #include "mediacodecdec_common.h"
  
-@@ -60,8 +61,9 @@ typedef struct MediaCodecH264DecContext {
+@@ -61,8 +62,9 @@ typedef struct MediaCodecH264DecContext {
      int amlogic_mpeg2_api23_workaround;
  
      int use_ndk_codec;
@@ -803,7 +761,7 @@ index fcaeb4f..947cf8c 100644
      int dolby_vision;
      int dv_p7_mode;
      int dv_filter; // DV_FILTER_*
-@@ -73,6 +75,11 @@ typedef struct MediaCodecH264DecContext {
+@@ -74,6 +76,11 @@ typedef struct MediaCodecH264DecContext {
      AVBufferRef *dv_out;
      uint8_t *dv_sei_scratch;
      unsigned dv_sei_scratch_size;
@@ -815,7 +773,7 @@ index fcaeb4f..947cf8c 100644
  } MediaCodecH264DecContext;
  
  // convert: rewrite UNSPEC62 to profile 8.1 and drop UNSPEC63; strip: drop both
-@@ -95,6 +102,10 @@ static av_cold int mediacodec_decode_close(AVCodecContext *avctx)
+@@ -96,6 +103,10 @@ static av_cold int mediacodec_decode_close(AVCodecContext *avctx)
      av_packet_unref(&s->buffered_pkt);
      av_buffer_unref(&s->dv_out);
      av_freep(&s->dv_sei_scratch);
@@ -826,7 +784,7 @@ index fcaeb4f..947cf8c 100644
  
      return 0;
  }
-@@ -271,6 +282,9 @@ static int hevc_set_extradata(AVCodecContext *avctx, FFAMediaFormat *format)
+@@ -272,6 +283,9 @@ static int hevc_set_extradata(AVCodecContext *avctx, FFAMediaFormat *format)
  
          avctx->profile = sps->ptl.general_ptl.profile_idc;
          avctx->level   = sps->ptl.general_ptl.level_idc;
@@ -836,7 +794,7 @@ index fcaeb4f..947cf8c 100644
  
          if ((ret = h2645_ps_to_nalu(vps->data, vps->data_size, &vps_data, &vps_data_size)) < 0 ||
              (ret = h2645_ps_to_nalu(sps->data, sps->data_size, &sps_data, &sps_data_size)) < 0 ||
-@@ -806,6 +820,15 @@ static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
+@@ -808,6 +822,15 @@ static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
      if (s->use_ndk_codec < 0)
          s->use_ndk_codec = !av_jni_get_java_vm(avctx);
  
@@ -852,7 +810,7 @@ index fcaeb4f..947cf8c 100644
      format = ff_AMediaFormat_new(s->use_ndk_codec);
      if (!format) {
          av_log(avctx, AV_LOG_ERROR, "Failed to create media format\n");
-@@ -939,6 +962,9 @@ static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
+@@ -941,6 +964,9 @@ static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
      }
      if (s->operating_rate > 0)
          ff_AMediaFormat_setInt32(format, "operating-rate", s->operating_rate);
@@ -862,7 +820,7 @@ index fcaeb4f..947cf8c 100644
  
      s->ctx = av_mallocz(sizeof(*s->ctx));
      if (!s->ctx) {
-@@ -1080,6 +1106,25 @@ static int mediacodec_receive_frame(AVCodecContext *avctx, AVFrame *frame)
+@@ -1082,6 +1108,25 @@ static int mediacodec_receive_frame(AVCodecContext *avctx, AVFrame *frame)
              }
          }
  #endif
@@ -888,7 +846,7 @@ index fcaeb4f..947cf8c 100644
          if (ret == AVERROR_EOF) {
              AVPacket null_pkt = { 0 };
              ret = ff_mediacodec_dec_send(avctx, s->ctx, &null_pkt, true);
-@@ -1101,6 +1146,8 @@ static void mediacodec_decode_flush(AVCodecContext *avctx)
+@@ -1103,6 +1148,8 @@ static void mediacodec_decode_flush(AVCodecContext *avctx)
      MediaCodecH264DecContext *s = avctx->priv_data;
  
      av_packet_unref(&s->buffered_pkt);
@@ -897,7 +855,7 @@ index fcaeb4f..947cf8c 100644
  
      ff_mediacodec_dec_flush(avctx, s->ctx);
      s->ctx->key_wait = 0;
-@@ -1139,6 +1186,8 @@ static const AVOption ff_mediacodec_vdec_options[] = {
+@@ -1141,6 +1188,8 @@ static const AVOption ff_mediacodec_vdec_options[] = {
                     OFFSET(use_ndk_codec), AV_OPT_TYPE_BOOL, {.i64 = -1}, -1, 1, VD },
      { "operating_rate", "The desired operating rate that the codec will need to operate at, zero for unspecified",
              OFFSET(operating_rate), AV_OPT_TYPE_INT, {.i64 = 0}, 0, INT_MAX, VD },
@@ -907,10 +865,10 @@ index fcaeb4f..947cf8c 100644
                        OFFSET(dolby_vision), AV_OPT_TYPE_BOOL, {.i64 = 1}, 0, 1, VD },
      { "dv_p7_mode", "Dolby Vision profile 7 handling",
 diff --git a/libavcodec/mediacodecdec_common.c b/libavcodec/mediacodecdec_common.c
-index d946d31..4527376 100644
+index a88759a..222f32e 100644
 --- a/libavcodec/mediacodecdec_common.c
 +++ b/libavcodec/mediacodecdec_common.c
-@@ -783,6 +783,8 @@ static int mediacodec_dec_flush_codec(AVCodecContext *avctx, MediaCodecDecContex
+@@ -779,6 +779,8 @@ static int mediacodec_dec_flush_codec(AVCodecContext *avctx, MediaCodecDecContex
      atomic_fetch_add(&s->serial, 1);
      atomic_init(&s->hw_buffer_count, 0);
      s->current_input_buffer = -1;
@@ -919,7 +877,7 @@ index d946d31..4527376 100644
  
      status = ff_AMediaCodec_flush(codec);
      if (status < 0) {
-@@ -1178,6 +1180,20 @@ int ff_mediacodec_dec_receive(AVCodecContext *avctx, MediaCodecDecContext *s,
+@@ -1170,6 +1172,20 @@ int ff_mediacodec_dec_receive(AVCodecContext *avctx, MediaCodecDecContext *s,
                  " flags=%" PRIu32 "\n", index, info.offset, info.size,
                  info.presentationTimeUs, info.flags);
  
@@ -940,7 +898,7 @@ index d946d31..4527376 100644
          if (info.flags & ff_AMediaCodec_getBufferFlagEndOfStream(codec)) {
              s->eos = 1;
          }
-@@ -1311,3 +1327,30 @@ int ff_mediacodec_dec_is_flushing(AVCodecContext *avctx, MediaCodecDecContext *s
+@@ -1303,3 +1319,30 @@ int ff_mediacodec_dec_is_flushing(AVCodecContext *avctx, MediaCodecDecContext *s
  {
      return s->flushing;
  }
@@ -972,7 +930,7 @@ index d946d31..4527376 100644
 +    *pending = s->pending_drops;
 +}
 diff --git a/libavcodec/mediacodecdec_common.h b/libavcodec/mediacodecdec_common.h
-index 549b310..b680c6f 100644
+index a4bbfa2..d431611 100644
 --- a/libavcodec/mediacodecdec_common.h
 +++ b/libavcodec/mediacodecdec_common.h
 @@ -41,6 +41,10 @@

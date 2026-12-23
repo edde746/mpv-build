@@ -1,0 +1,390 @@
+Subject: [PATCH] avcodec/mediacodec: do not turn a missing PTS into 0
+
+MediaCodec has no value for "no timestamp", and FFmpeg queues such a packet at
+0. The codec echoes that with the frame, and a player takes it for a time:
+H.264 in AVI, where no packet has a PTS, came out with every frame at 0, and
+the pictures an MPEG program stream leaves unstamped came out at 0 among
+others that are not.
+
+While no packet has had a PTS, queue the DTS and hand them to the frames in
+display order, which is what 0026 does for decode-order timestamps; the
+stream is known to need it, so it starts with the first frame. A DTS precedes
+the PTS by the stream's reordering delay (has_b_frames), so each frame gets the
+one that many places on, as FFmpeg's own decoders pass out the DTS of the
+packet that completes the reordering. mpv takes that delay off again for AVI,
+whose DTS start at 0. The last frames, which no DTS is left for, have none.
+
+In a stream that has some PTS, a packet without one is queued with its DTS, or
+just after the packet before it, only as a key: the frame that comes back with
+it gets AV_NOPTS_VALUE, as from FFmpeg's own decoders, and the player
+interpolates. The key is made different from the timestamp of every other
+recent packet; a P-frame's DTS is often the PTS of a B-frame before it.
+
+The ring of recent access units is 0028's. Private to this repository's
+players. scripts/test_mediacodec_eos.c covers it.
+
+diff --git a/libavcodec/mediacodec_reorder.c b/libavcodec/mediacodec_reorder.c
+index c93c96f..922329e 100644
+--- a/libavcodec/mediacodec_reorder.c
++++ b/libavcodec/mediacodec_reorder.c
+@@ -64,6 +64,14 @@ void ff_mediacodec_reorder_flush(MediaCodecReorder *r)
+     r->last_in = r->last_out = AV_NOPTS_VALUE;
+ }
+ 
++void ff_mediacodec_reorder_decode_times(MediaCodecReorder *r, int delay)
++{
++    if (r->mode == FF_MEDIACODEC_REORDER_ARMED) {
++        r->mode = FF_MEDIACODEC_REORDER_ON;
++        r->lead = delay;
++    }
++}
++
+ void ff_mediacodec_reorder_input(MediaCodecReorder *r, int64_t pts)
+ {
+     MediaCodecReorderSlot *s;
+@@ -189,7 +197,8 @@ int64_t ff_mediacodec_reorder_output(MediaCodecReorder *r, int64_t pts)
+     at = rank_position(r, r->next);
+     if (at < r->count) {
+         if (r->mode == FF_MEDIACODEC_REORDER_ON) {
+-            out = slot_at(r, at)->pts;
++            at  = rank_position(r, r->next + r->lead);
++            out = at < r->count ? slot_at(r, at)->pts : AV_NOPTS_VALUE;
+             r->recovered++;
+         }
+         r->next++;
+diff --git a/libavcodec/mediacodec_reorder.h b/libavcodec/mediacodec_reorder.h
+index c453d29..260ed71 100644
+--- a/libavcodec/mediacodec_reorder.h
++++ b/libavcodec/mediacodec_reorder.h
+@@ -40,7 +40,10 @@
+  * order a decoder outputs frames in, which is what VLC does for the same
+  * files. A stream that ever queues a timestamp at or below its predecessor
+  * orders its own timestamps (or is discontinuous), and the module then stays
+- * out of the way for the rest of the session.
++ * out of the way for the rest of the session. A stream without any timestamps
++ * but DTS (H.264 in AVI) is known to be in decode order, so its first frame on
++ * is presented that way, and as many frame times later as the stream reorders:
++ * a DTS precedes the PTS by that.
+  *
+  * Frames the decoder never outputs (HEVC RASL pictures after a seek to a CRA,
+  * for one) would shift every later assignment, so a frame is written off once
+@@ -69,6 +72,7 @@ typedef struct MediaCodecReorder {
+     int mode;
+     const char *off_reason;  // why the mode is OFF, NULL otherwise
+     int depth;               // frames that may follow a later-decoded one in output
++    int lead;                // how many timestamps later than its own a frame is given
+     int64_t last_in;         // last queued timestamp since the flush
+     int64_t last_out;        // last output timestamp since the flush
+ 
+@@ -95,12 +99,19 @@ void ff_mediacodec_reorder_init(MediaCodecReorder *r, int depth, int enabled);
+ /** The codec was flushed: every queued frame is gone. The mode is kept. */
+ void ff_mediacodec_reorder_flush(MediaCodecReorder *r);
+ 
++/**
++ * The timestamps queued from here on are DTS: do not watch, recover. `delay` is
++ * the stream's reordering delay in frames (has_b_frames).
++ */
++void ff_mediacodec_reorder_decode_times(MediaCodecReorder *r, int delay);
++
+ /** An access unit was queued to the codec with timestamp `pts`. */
+ void ff_mediacodec_reorder_input(MediaCodecReorder *r, int64_t pts);
+ 
+ /**
+  * The codec output a frame with timestamp `pts`; call once per frame, in
+- * output order. Returns the timestamp to present it at.
++ * output order. Returns the timestamp to present it at, AV_NOPTS_VALUE when
++ * that has not been queued (the last frames of a stream with DTS only).
+  */
+ int64_t ff_mediacodec_reorder_output(MediaCodecReorder *r, int64_t pts);
+ 
+diff --git a/libavcodec/mediacodecdec_common.c b/libavcodec/mediacodecdec_common.c
+index 8c24b93..e4c5063 100644
+--- a/libavcodec/mediacodecdec_common.c
++++ b/libavcodec/mediacodecdec_common.c
+@@ -153,39 +153,53 @@ static void mediacodec_dec_reorder_changed(AVCodecContext *avctx, MediaCodecDecC
+ {
+     if (s->reorder.mode == FF_MEDIACODEC_REORDER_ON)
+         av_log(avctx, AV_LOG_INFO,
++               "%s; presenting frames at the queued timestamps in presentation order\n",
++               s->timestamps == MEDIACODEC_TS_DTS ? "The stream has decode timestamps only" :
+                "Timestamps arrive in decode order but frames come out reordered "
+-               "(B-frames muxed without composition offsets); presenting frames "
+-               "at the queued timestamps in presentation order\n");
++               "(B-frames muxed without composition offsets)");
+     else if (was == FF_MEDIACODEC_REORDER_ON)
+         av_log(avctx, AV_LOG_WARNING, "Presentation-order recovery stopped: %s\n",
+                s->reorder.off_reason);
+ }
+ 
++static MediaCodecInputTime *mediacodec_dec_input_find(MediaCodecDecContext *s, int64_t pts);
++
+ // The time a frame is presented at, in the packet time base: the timestamp
+ // the codec echoes back with it, or, when the container's timestamps are in
+-// decode order, the queued timestamps taken in presentation order.
++// decode order, the queued timestamps taken in presentation order. None for a
++// frame whose packet lacked the PTS others had: the player interpolates it.
+ static int64_t mediacodec_dec_frame_pts(AVCodecContext *avctx, MediaCodecDecContext *s,
+                                         int64_t presentation_time_us)
+ {
+     int was = s->reorder.mode;
+-    int64_t pts = ff_mediacodec_reorder_output(&s->reorder,
+-                                               mediacodec_dec_untag_pts(s, presentation_time_us));
++    int64_t pts;
++
++    if (s->timestamps == MEDIACODEC_TS_MIXED) {
++        const MediaCodecInputTime *in = mediacodec_dec_input_find(s, presentation_time_us);
++        if (in && in->no_pts)
++            return AV_NOPTS_VALUE;
++    }
+ 
++    pts = ff_mediacodec_reorder_output(&s->reorder,
++                                       mediacodec_dec_untag_pts(s, presentation_time_us));
+     if (s->reorder.mode != was)
+         mediacodec_dec_reorder_changed(avctx, s, was);
+-    if (avctx->pkt_timebase.num && avctx->pkt_timebase.den)
++    if (pts != AV_NOPTS_VALUE && avctx->pkt_timebase.num && avctx->pkt_timebase.den)
+         return av_rescale_q(pts, AV_TIME_BASE_Q, avctx->pkt_timebase);
+     return pts;
+ }
+ 
+ // Records an access unit just queued to the codec with timestamp `pts` (in
+-// microseconds, untagged; AV_NOPTS_VALUE when the packet had none).
++// microseconds, untagged).
+ static void mediacodec_dec_reorder_input(AVCodecContext *avctx, MediaCodecDecContext *s,
+                                          int64_t pts)
+ {
+     int was = s->reorder.mode;
+ 
+-    ff_mediacodec_reorder_input(&s->reorder, pts);
++    if (s->timestamps == MEDIACODEC_TS_DTS)
++        ff_mediacodec_reorder_decode_times(&s->reorder, avctx->has_b_frames);
++    ff_mediacodec_reorder_input(&s->reorder, s->timestamps == MEDIACODEC_TS_MIXED ?
++                                             AV_NOPTS_VALUE : pts);
+     if (s->reorder.mode != was)
+         mediacodec_dec_reorder_changed(avctx, s, was);
+ }
+@@ -438,12 +452,12 @@ static int64_t mediacodec_monotonic_ns(void)
+     return ts.tv_sec * INT64_C(1000000000) + ts.tv_nsec;
+ }
+ 
+-// Remember when the access unit with this (tagged) timestamp went in.
+-static void mediacodec_dec_input_time_record(MediaCodecDecContext *s, int64_t pts)
++// Remember the access unit queued with this (tagged) timestamp.
++static void mediacodec_dec_input_record(MediaCodecDecContext *s, int64_t pts, bool no_pts)
+ {
+-    unsigned slot = s->input_times_next++ % FF_MEDIACODEC_INPUT_TIMES;
+-    s->input_times[slot].pts = pts;
+-    s->input_times[slot].ns = mediacodec_monotonic_ns();
++    s->input_times[s->input_times_next++ % FF_MEDIACODEC_INPUT_TIMES] = (MediaCodecInputTime){
++        .pts = pts, .ns = mediacodec_monotonic_ns(), .no_pts = no_pts,
++    };
+ }
+ 
+ // An output of a decoder that deinterlaces by itself (Amlogic, Tegra,
+@@ -453,23 +467,62 @@ static void mediacodec_dec_input_time_record(MediaCodecDecContext *s, int64_t pt
+ // than a frame earlier.
+ #define MEDIACODEC_INPUT_TIME_MAX_GAP_US 50000
+ 
+-// When the access unit an output came from went in: the one with its
+-// timestamp or, for a field the decoder split out, the one it follows; 0 when
+-// that has aged out of the ring or never had a timestamp. Tagged timestamps
+-// of one flush generation differ in microseconds.
+-static int64_t mediacodec_dec_input_time_find(const MediaCodecDecContext *s, int64_t pts)
++// The access unit an output came from: the one with its timestamp or, for a
++// field the decoder split out, the one it follows; NULL when that has aged out
++// of the ring. Tagged timestamps of one flush generation differ in
++// microseconds.
++static MediaCodecInputTime *mediacodec_dec_input_find(MediaCodecDecContext *s, int64_t pts)
+ {
+     unsigned count = FFMIN(s->input_times_next, FF_MEDIACODEC_INPUT_TIMES);
+-    int64_t best_pts = INT64_MIN, best_ns = 0;
++    MediaCodecInputTime *best = NULL;
+     for (unsigned i = 1; i <= count; i++) {
+-        unsigned slot = (s->input_times_next - i) % FF_MEDIACODEC_INPUT_TIMES;
+-        int64_t in = s->input_times[slot].pts;
+-        if (in <= pts && pts - in < MEDIACODEC_INPUT_TIME_MAX_GAP_US && in > best_pts) {
+-            best_pts = in;
+-            best_ns = s->input_times[slot].ns;
+-        }
++        MediaCodecInputTime *in =
++            &s->input_times[(s->input_times_next - i) % FF_MEDIACODEC_INPUT_TIMES];
++        if (in->pts <= pts && pts - in->pts < MEDIACODEC_INPUT_TIME_MAX_GAP_US &&
++            (!best || in->pts > best->pts))
++            best = in;
++    }
++    return best;
++}
++
++// The timestamp (in microseconds, untagged) to queue an access unit with.
++// MediaCodec has no value for a missing one, and what it is given it echoes:
++// a packet without a PTS goes in with its DTS or, without that either, just
++// after the packet before it. While no packet has had a PTS, presentation-order
++// recovery makes PTS of the DTS. In a stream
++// that has some PTS a made-up value would be taken for one, so it is only a
++// key for the frame to be recognised by (mediacodec_dec_frame_pts), no other
++// recent access unit's.
++static int64_t mediacodec_dec_input_pts(AVCodecContext *avctx, MediaCodecDecContext *s,
++                                        const AVPacket *pkt)
++{
++    int64_t pts = pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts;
++    enum MediaCodecTimestamps has = pkt->pts != AV_NOPTS_VALUE ? MEDIACODEC_TS_PTS :
++                                    pkt->dts != AV_NOPTS_VALUE ? MEDIACODEC_TS_DTS :
++                                    MEDIACODEC_TS_MIXED;
++    bool taken;
++
++    if (has != s->timestamps && s->timestamps != MEDIACODEC_TS_MIXED) {
++        s->timestamps = s->timestamps == MEDIACODEC_TS_UNKNOWN ? has : MEDIACODEC_TS_MIXED;
++        if (s->timestamps == MEDIACODEC_TS_MIXED)
++            av_log(avctx, AV_LOG_WARNING, "Some packets have no PTS; "
++                   "their frames are returned without one\n");
++    }
++
++    if (pts == AV_NOPTS_VALUE)
++        pts = s->newest_input_pts + 1;
++    else if (avctx->pkt_timebase.num && avctx->pkt_timebase.den)
++        pts = av_rescale_q(pts, avctx->pkt_timebase, AV_TIME_BASE_Q);
++
++    if (pkt->pts == AV_NOPTS_VALUE && s->timestamps == MEDIACODEC_TS_MIXED) {
++        do {
++            const MediaCodecInputTime *in =
++                mediacodec_dec_input_find(s, mediacodec_dec_tag_pts(s, pts));
++            taken = in && in->pts == mediacodec_dec_tag_pts(s, pts);
++            pts += taken;
++        } while (taken);
+     }
+-    return best_ns;
++    return pts;
+ }
+ 
+ // Whether the caller prefers the container's side data of this type over what
+@@ -1735,7 +1788,7 @@ int ff_mediacodec_dec_send(AVCodecContext *avctx, MediaCodecDecContext *s,
+     FFAMediaCodec *codec = s->codec;
+     int status;
+     int64_t input_dequeue_timeout_us = wait ? INPUT_DEQUEUE_TIMEOUT_US : 0;
+-    int64_t pts, media_pts;
++    int64_t pts, tagged_pts;
+ 
+     if (s->flushing) {
+         av_log(avctx, AV_LOG_ERROR, "Decoder is flushing and cannot accept new buffer "
+@@ -1811,25 +1864,13 @@ int ff_mediacodec_dec_send(AVCodecContext *avctx, MediaCodecDecContext *s,
+             return pkt->size;
+         }
+ 
+-        pts = pkt->pts;
+-        if (pts == AV_NOPTS_VALUE) {
+-            av_log(avctx, AV_LOG_WARNING, "Input packet is missing PTS\n");
+-            pts = 0;
+-        }
+-        if (pts && avctx->pkt_timebase.num && avctx->pkt_timebase.den) {
+-            pts = av_rescale_q(pts, avctx->pkt_timebase, AV_TIME_BASE_Q);
+-        }
+-        media_pts = pkt->pts == AV_NOPTS_VALUE ? AV_NOPTS_VALUE : pts;
+-        if (!need_draining && media_pts != AV_NOPTS_VALUE)
+-            s->newest_input_pts = media_pts;
+-        pts = mediacodec_dec_tag_pts(s, pts);
+-
+         if (need_draining) {
+             uint32_t flags = ff_AMediaCodec_getBufferFlagEndOfStream(codec);
+ 
+             av_log(avctx, AV_LOG_DEBUG, "Sending End Of Stream signal\n");
+ 
+-            status = ff_AMediaCodec_queueInputBuffer(codec, index, 0, 0, pts, flags);
++            status = ff_AMediaCodec_queueInputBuffer(codec, index, 0, 0,
++                                                     mediacodec_dec_tag_pts(s, 0), flags);
+             if (status < 0) {
+                 av_log(avctx, AV_LOG_ERROR, "Failed to queue input empty buffer (status = %d)\n", status);
+                 return AVERROR_EXTERNAL;
+@@ -1842,20 +1883,24 @@ int ff_mediacodec_dec_send(AVCodecContext *avctx, MediaCodecDecContext *s,
+             return 0;
+         }
+ 
++        pts = mediacodec_dec_input_pts(avctx, s, pkt);
++        tagged_pts = mediacodec_dec_tag_pts(s, pts);
++        s->newest_input_pts = pts;
++
+         size = FFMIN(pkt->size - offset, size);
+         memcpy(data, pkt->data + offset, size);
+         offset += size;
+ 
+-        status = ff_AMediaCodec_queueInputBuffer(codec, index, 0, size, pts, 0);
++        status = ff_AMediaCodec_queueInputBuffer(codec, index, 0, size, tagged_pts, 0);
+         if (status < 0) {
+             av_log(avctx, AV_LOG_ERROR, "Failed to queue input buffer (status = %d)\n", status);
+             return AVERROR_EXTERNAL;
+         }
+-        mediacodec_dec_input_time_record(s, pts);
+-        mediacodec_dec_reorder_input(avctx, s, media_pts);
++        mediacodec_dec_input_record(s, tagged_pts, pkt->pts == AV_NOPTS_VALUE);
++        mediacodec_dec_reorder_input(avctx, s, pts);
+ 
+         av_log(avctx, AV_LOG_TRACE,
+-               "Queued input buffer %zd size=%zd ts=%"PRIi64"\n", index, size, pts);
++               "Queued input buffer %zd size=%zd ts=%"PRIi64"\n", index, size, tagged_pts);
+     }
+ 
+     if (offset == 0)
+@@ -1934,7 +1979,9 @@ again:
+ 
+         if (info.size) {
+             if (s->surface) {
+-                timing.input_ns = mediacodec_dec_input_time_find(s, info.presentationTimeUs);
++                const MediaCodecInputTime *in =
++                    mediacodec_dec_input_find(s, info.presentationTimeUs);
++                timing.input_ns = in ? in->ns : 0;
+                 timing.dequeue_ns = mediacodec_monotonic_ns();
+                 timing.held_buffers = atomic_load(&s->hw_buffer_count);
+                 if ((ret = mediacodec_wrap_hw_buffer(avctx, s, index, &info, &timing, frame)) < 0) {
+diff --git a/libavcodec/mediacodecdec_common.h b/libavcodec/mediacodecdec_common.h
+index 84383e6..e3740b7 100644
+--- a/libavcodec/mediacodecdec_common.h
++++ b/libavcodec/mediacodecdec_common.h
+@@ -54,6 +54,20 @@
+ // plus what the codec holds in flight.
+ #define FF_MEDIACODEC_INPUT_TIMES 64
+ 
++// What the packets of a session carry for a timestamp.
++enum MediaCodecTimestamps {
++    MEDIACODEC_TS_UNKNOWN,  // nothing queued yet
++    MEDIACODEC_TS_PTS,      // every one a PTS
++    MEDIACODEC_TS_DTS,      // none a PTS, every one a DTS
++    MEDIACODEC_TS_MIXED,    // some neither, or some a PTS and some not
++};
++
++typedef struct MediaCodecInputTime {
++    int64_t pts;   // the tagged timestamp the codec echoes on output
++    int64_t ns;    // when the access unit was queued
++    bool no_pts;   // the packet had no PTS: `pts` is made up
++} MediaCodecInputTime;
++
+ typedef struct MediaCodecDecContext {
+ 
+     AVCodecContext *avctx;
+@@ -124,9 +138,10 @@ typedef struct MediaCodecDecContext {
+     // Flush generation, folded into every timestamp handed to the codec so
+     // that output the codec finished before a flush is recognised after it.
+     int async_generation;
+-    // Media time (in microseconds) of the last access unit queued with a
+-    // timestamp. Decoding thread only.
++    // The timestamp (in microseconds, untagged) of the last access unit
++    // queued. Decoding thread only.
+     int64_t newest_input_pts;
++    enum MediaCodecTimestamps timestamps;
+ 
+     // Host wakeup, see av_mediacodec_set_wakeup_callback. With one set the
+     // decoder never blocks the caller: a stalled codec answers EAGAIN on both
+@@ -172,13 +187,9 @@ typedef struct MediaCodecDecContext {
+     // (mediacodec_reorder.h). Decoding thread only.
+     MediaCodecReorder reorder;
+ 
+-    // When each recent access unit was queued, keyed by the tagged
+-    // timestamp the codec echoes on output (AVMediaCodecBufferTiming).
++    // The recent access units, by the timestamp each was queued with.
+     // Decoding thread only.
+-    struct {
+-        int64_t pts;
+-        int64_t ns;
+-    } input_times[FF_MEDIACODEC_INPUT_TIMES];
++    MediaCodecInputTime input_times[FF_MEDIACODEC_INPUT_TIMES];
+     unsigned input_times_next;
+ } MediaCodecDecContext;
+ 

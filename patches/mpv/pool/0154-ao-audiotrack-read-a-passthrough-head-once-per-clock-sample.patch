@@ -28,42 +28,25 @@ which is when it is held in a write.
 The "playhead step" line gains reads=, the polls since the anchor that
 read the head, and measures the head against the clock of its own read:
 a reused head has aged, not moved. A pause logs the read and reuse
-counts so far. --audiotrack-head-reuse=no restores a read per pass.
+counts so far.
 
---- a/DOCS/man/ao.rst
-+++ b/DOCS/man/ao.rst
-@@ -230,6 +230,16 @@
- 
-     The following global options are supported by this audio output:
- 
-+    ``--audiotrack-head-reuse=<yes|no>``
-+        A passthrough (bitstream) track's clock averages samples of the
-+        track's playback head, one every 30 ms, and runs on the system clock
-+        in between. With ``yes`` (default) the head is read once per sample;
-+        on a direct track each read is a call into the audio server, which
-+        asks the HAL under the output's lock. ``no`` reads it on every pass of
-+        the output's writer, several times per sample, as before the option
-+        existed. The clock is the same either way. Read when the audio output
-+        opens.
-+
-     ``--audiotrack-stream-silence-limit=<0-86400>``
-         With ``--audio-stream-silence=yes``, a passthrough (bitstream) track is
-         kept running while the player has no audio for it - across pauses,
+diff --git a/audio/out/ao_audiotrack.c b/audio/out/ao_audiotrack.c
+index 217b08cf7d..3991bbf431 100644
 --- a/audio/out/ao_audiotrack.c
 +++ b/audio/out/ao_audiotrack.c
-@@ -66,6 +66,11 @@
+@@ -66,6 +66,11 @@ static int jni_static_use_count = 0;
  // HAL restarts the bitstream first; 55-72 ms on a DTS track in the wild.
  #define RESUME_HEAD_WAIT_NS MP_TIME_MS_TO_NS(250)
  #define RESUME_HEAD_POLL_NS MP_TIME_MS_TO_NS(2)
 +// How often a passthrough track's clock samples the playback head; it runs
 +// on the system clock in between (AudioTrack_smoothPlayhead), and the worker
-+// reads the head no more often than that (--audiotrack-head-reuse). media3's
-+// AudioTrackPositionTracker samples at the same interval.
++// reads the head no more often than that. media3's AudioTrackPositionTracker
++// samples at the same interval.
 +#define HEAD_SAMPLE_NS MP_TIME_MS_TO_NS(30)
  
  // android.os.Process.THREAD_PRIORITY_AUDIO: the niceness of the platform's
  // own audio client threads.
-@@ -290,6 +295,16 @@
+@@ -291,6 +296,16 @@ struct priv {
      int64_t smooth_head;      // smooth_last_head, unwrapped
      int64_t smooth_reported;  // last returned estimate, unwrapped
      int64_t smooth_reported_ns;
@@ -80,7 +63,7 @@ counts so far. --audiotrack-head-reuse=no restores a read per pass.
  
      // Playhead-step diagnostic (see AudioTrack_observePlayheadStep). The
      // anchor is where the clock last was; the counters describe the polls
-@@ -299,6 +314,7 @@
+@@ -300,6 +315,7 @@ struct priv {
      double step_est_offset;   // smoothed estimate - clock, frames, at the anchor
      double step_head_offset;  // unwrapped raw head - clock, frames, at the anchor
      unsigned step_polls;
@@ -88,15 +71,7 @@ counts so far. --audiotrack-head-reuse=no restores a read per pass.
      unsigned step_limited;    // polls the drift limiter clamped
      unsigned step_resets;     // times the smoothing window was reset
      int64_t step_logged_ns;   // rate limit
-@@ -317,6 +333,7 @@
-     bool cfg_pcm_float;
-     bool cfg_raw_passthrough;
-     bool cfg_route_reload;
-+    bool cfg_head_reuse;
-     int cfg_session_id;
-     bool cfg_normalize;
-     int cfg_silence_limit;      // seconds of silence per pause; 0 for no limit
-@@ -1222,9 +1239,10 @@
+@@ -874,9 +890,10 @@ static int AudioTrack_Recreate(struct ao *ao)
  
  // A direct/offload track's playback head advances in HAL-period steps (8192
  // frames at 192 kHz), larger than a 24p frame. Like media3's
@@ -110,7 +85,7 @@ counts so far. --audiotrack-head-reuse=no restores a read per pass.
  static uint32_t AudioTrack_smoothPlayhead(struct ao *ao, uint32_t head,
                                          int64_t *sample_time)
  {
-@@ -1238,9 +1256,11 @@
+@@ -890,9 +907,11 @@ static uint32_t AudioTrack_smoothPlayhead(struct ao *ao, uint32_t head,
  
      p->smooth_head += (int32_t)(head - p->smooth_last_head);
      p->smooth_last_head = head;
@@ -124,7 +99,7 @@ counts so far. --audiotrack-head-reuse=no restores a read per pass.
      {
          p->smooth_offset[p->smooth_next] = p->smooth_head - clock;
          p->smooth_next = (p->smooth_next + 1) % MP_ARRAY_SIZE(p->smooth_offset);
-@@ -1385,8 +1405,32 @@
+@@ -1044,8 +1063,31 @@ static uint32_t AudioTrack_getPlaybackHeadPosition(struct ao *ao,
          //MP_VERBOSE(ao, "position = %u via getTimestamp (state = %d / time= %"PRId64")\n", pos, state, time);
      }
      if (!use_timestamp) {
@@ -145,8 +120,7 @@ counts so far. --audiotrack-head-reuse=no restores a read per pass.
 +        // resume, a counter that restarted.
 +        const bool passthrough = p->format == AudioFormat.ENCODING_IEC61937 ||
 +                                 p->raw_passthrough;
-+        p->head_fresh = !(p->cfg_head_reuse && passthrough &&
-+                          !p->head_reset_pending && p->smooth_count &&
++        p->head_fresh = !(passthrough && !p->head_reset_pending && p->smooth_count &&
 +                          mp_time_ns() - p->smooth_sampled < HEAD_SAMPLE_NS);
 +        uint32_t raw = p->last_head_raw;
 +        if (p->head_fresh) {
@@ -159,7 +133,7 @@ counts so far. --audiotrack-head-reuse=no restores a read per pass.
          *sample_time = mp_time_ns();
          if (p->head_reset_pending) {
              // First read of this epoch: after a flush() the counter may not
-@@ -1432,9 +1476,11 @@
+@@ -1104,9 +1146,11 @@ static uint32_t AudioTrack_getPlaybackHeadPosition(struct ao *ao,
  //
  // A line names the raw getPlaybackHeadPosition, written_frames and the
  // smoothed estimate, how far the estimate and the raw head moved against the
@@ -174,7 +148,7 @@ counts so far. --audiotrack-head-reuse=no restores a read per pass.
  // previous probe). The probe is observation only: the passthrough clock
  // never reads p->timestamp, so filling it here feeds nothing.
  //
-@@ -1455,13 +1501,14 @@
+@@ -1127,13 +1171,14 @@ static void AudioTrack_observePlayheadStep(struct ao *ao, uint32_t estimate)
      int64_t now = mp_time_ns();
      double clock = MP_TIME_NS_TO_S(now) * ao->samplerate;
      double est_offset = (double)p->smooth_reported - clock;
@@ -190,7 +164,7 @@ counts so far. --audiotrack-head-reuse=no restores a read per pass.
          return;
      }
      p->step_polls++;
-@@ -1488,13 +1535,14 @@
+@@ -1160,13 +1205,14 @@ static void AudioTrack_observePlayheadStep(struct ao *ao, uint32_t estimate)
      }
      double ms = 1000.0 / ao->samplerate;
      MP_VERBOSE(ao, "playhead step: est=%+dms head=%+dms over %dms; raw=%u written=%u "
@@ -207,7 +181,7 @@ counts so far. --audiotrack-head-reuse=no restores a read per pass.
                 ts_ok, fpos, (long long)nano,
                 ts_ok && nano ? (int)((mp_raw_time_ns() - nano) / 1000000) : -1,
                 advancing);
-@@ -3765,7 +3813,10 @@
+@@ -3422,7 +3468,10 @@ static MP_THREAD_VOID ao_thread(void *arg)
  // pull the worker out of AudioTrack.write and have it rebuild the track, or
  // once that has been tried, tell the core to end playback. Head samples
  // also refresh the progress clock, so a slow device that still drains keeps
@@ -219,7 +193,7 @@ counts so far. --audiotrack-head-reuse=no restores a read per pass.
  static MP_THREAD_VOID monitor_thread(void *arg)
  {
      struct ao *ao = arg;
-@@ -3782,11 +3833,15 @@
+@@ -3439,11 +3488,15 @@ static MP_THREAD_VOID monitor_thread(void *arg)
      int underruns = 0;
      int underrun_generation = -1;
      int64_t underrun_logged_ns = 0;
@@ -230,12 +204,12 @@ counts so far. --audiotrack-head-reuse=no restores a read per pass.
          if (atomic_load(&p->monitor_terminate))
              break;
 +        const unsigned seq = atomic_load(&p->head_read_seq);
-+        const bool worker_read = p->cfg_head_reuse && seq != head_seq;
++        const bool worker_read = seq != head_seq;
 +        head_seq = seq;
          if (atomic_load(&p->failed) || !atomic_load(&p->play_requested)) {
              have_head = false;
              continue;
-@@ -3797,8 +3852,13 @@
+@@ -3454,8 +3507,13 @@ static MP_THREAD_VOID monitor_thread(void *arg)
          bool sampled = false;
          int underrun_delta = 0;
          if (p->audiotrack) {
@@ -251,7 +225,7 @@ counts so far. --audiotrack-head-reuse=no restores a read per pass.
              if (sampled && AudioTrack.getUnderrunCount) {
                  if (p->track_generation != underrun_generation) {
                      underrun_generation = p->track_generation;
-@@ -4461,6 +4521,10 @@
+@@ -4117,6 +4175,10 @@ static bool set_pause(struct ao *ao, bool paused)
      p->timestamp_stable = 0;
      AudioTrack_resetPlayheadSmoothing(p);
      p->step_anchored = false;
@@ -262,21 +236,3 @@ counts so far. --audiotrack-head-reuse=no restores a read per pass.
      mp_mutex_unlock(&p->lock);
      return true;
  }
-@@ -4480,12 +4544,17 @@
-         .cfg_pcm_float = 1,
-         .cfg_raw_passthrough = 1,
-         .cfg_route_reload = 1,
-+        .cfg_head_reuse = 1,
-         .cfg_silence_limit = 60,
-     },
-     .options   = (const struct m_option[]) {
-         {"pcm-float", OPT_BOOL(cfg_pcm_float)},
-         {"raw-passthrough", OPT_BOOL(cfg_raw_passthrough)},
-         {"route-reload", OPT_BOOL(cfg_route_reload)},
-+        // A passthrough track's worker reads the playback head once per
-+        // sample its clock takes and reuses it in between
-+        // (AudioTrack_getPlaybackHeadPosition); "no" reads it on every pass.
-+        {"head-reuse", OPT_BOOL(cfg_head_reuse)},
-         {"session-id", OPT_INT(cfg_session_id)},
-         // With --audio-stream-silence on a passthrough track: seconds of
-         // silence in one feed before the track is stood down; 0 feeds for

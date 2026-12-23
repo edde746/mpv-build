@@ -14,6 +14,7 @@ struct mp_osd_res {
     int w, h;
     int mt, mb, ml, mr;
     double display_par;
+    bool srgb_plane;
 };
 
 #include "mediacodec_geometry_core.inc"

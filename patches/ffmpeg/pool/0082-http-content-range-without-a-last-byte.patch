@@ -18,8 +18,8 @@ each seek fails with AVERROR_INVALIDDATA, with or without
 multiple_requests, because the parser runs for every reply. Where a
 request is bounded (initial_request_size), wrong bytes are returned after
 some of those seeks as well. For the third, UINT64_MAX + 1 wraps to 0 and
-even the first reply is refused, so the file does not open. n8.0.1 read
-only the start and the total of a Content-Range: it read the first two
+even the first reply is refused, so the file does not open. n8.0.4 reads
+only the start and the total of a Content-Range: it reads the first two
 correctly, and nothing of the third (EOF at once).
 
 A last byte is now taken only when digits follow the '-', end at the '/'
@@ -44,9 +44,10 @@ requests. This should go upstream with 0080's parser; drop it once the
 pin has it.
 
 diff --git a/libavformat/http.c b/libavformat/http.c
+index 79385a2e18..c656b04975 100644
 --- a/libavformat/http.c
 +++ b/libavformat/http.c
-@@ -166,6 +166,12 @@
+@@ -167,6 +167,12 @@ typedef struct HTTPContext {
      int end_of_resource; /* The end of an unknown-size resource was reached */
      /* Reply is a partial response with unknown total ("bytes A-B/" + '*'). */
      int content_range_unknown_size;
@@ -59,7 +60,7 @@ diff --git a/libavformat/http.c b/libavformat/http.c
  } HTTPContext;
  
  #define OFFSET(x) offsetof(HTTPContext, x)
-@@ -952,9 +958,19 @@
+@@ -982,9 +988,19 @@ static int parse_content_range(URLContext *h, const char *p)
          p     += 6;
          s->off = strtoull(p, NULL, 10);
          s->range_end = 0;
@@ -82,7 +83,7 @@ diff --git a/libavformat/http.c b/libavformat/http.c
                  av_log(h, AV_LOG_ERROR, "Invalid Content-Range: end %"PRIu64" before start %"PRIu64"\n",
                         s->range_end - 1, s->off);
                  return AVERROR_INVALIDDATA;
-@@ -1310,9 +1326,10 @@
+@@ -1430,9 +1446,10 @@ static int process_line(URLContext *h, char *line, int line_count, int *parsed_h
          if (!av_strcasecmp(tag, "Location")) {
              if ((ret = parse_location(s, p)) < 0)
                  return ret;
@@ -96,7 +97,7 @@ diff --git a/libavformat/http.c b/libavformat/http.c
          } else if (!av_strcasecmp(tag, "Content-Range")) {
              if ((ret = parse_content_range(h, p)) < 0)
                  return ret;
-@@ -1485,6 +1502,9 @@
+@@ -1612,6 +1629,9 @@ static int http_read_header(URLContext *h)
      s->chunksize = UINT64_MAX;
      s->filesize_from_content_range = UINT64_MAX;
      s->content_range_unknown_size = 0;
@@ -106,7 +107,7 @@ diff --git a/libavformat/http.c b/libavformat/http.c
  
      for (;;) {
          int parsed_http_code = 0;
-@@ -1516,6 +1536,22 @@
+@@ -1643,6 +1663,22 @@ static int http_read_header(URLContext *h)
      if (http_err)
          return http_err;
  
@@ -129,7 +130,7 @@ diff --git a/libavformat/http.c b/libavformat/http.c
      // filesize from Content-Range can always be used, even if using chunked Transfer-Encoding
      if (s->filesize_from_content_range != UINT64_MAX)
          s->filesize = s->filesize_from_content_range;
-@@ -1812,6 +1848,16 @@
+@@ -1939,6 +1975,16 @@ static int http_buf_read(URLContext *h, uint8_t *buf, int size)
                      s->chunksize);
  
              if (!s->chunksize) {
@@ -146,7 +147,7 @@ diff --git a/libavformat/http.c b/libavformat/http.c
                  /* a partial reply that ends at its range end is continued */
                  int more = s->range_end && s->off == s->range_end &&
                             s->range_end < requested_end(s);
-@@ -2253,6 +2299,7 @@
+@@ -2378,6 +2424,7 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
      URLContext *old_hd = NULL;
      uint64_t old_off = s->off;
      uint64_t old_range_end = s->range_end;
@@ -154,7 +155,7 @@ diff --git a/libavformat/http.c b/libavformat/http.c
      uint64_t old_chunksize = s->chunksize;
      int old_chunkend = s->chunkend;
      int old_willclose = s->willclose;
-@@ -2357,6 +2404,7 @@
+@@ -2476,6 +2523,7 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
              s->buf_end = s->buffer + old_buf_size;
              s->hd      = old_hd;
              s->range_end = old_range_end;

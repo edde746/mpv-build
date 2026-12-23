@@ -6,7 +6,7 @@
 //
 // mpv's stream layer reads a media file the way walk() does: the headers at
 // the start, the index at the end, then a cluster in the middle, later a seek
-// backwards and one to the very end. n8.0.1 opened a connection for each of
+// backwards and one to the very end. n8.0.4 opens a connection for each of
 // those seeks. With the backport a seek reuses the connection when the reply
 // in progress ends within short_seek_size bytes, which a bounded request
 // (initial_request_size) makes the common case while a file is opened.
@@ -501,7 +501,7 @@ int main(void)
     port = start_server(0);
     port_b = start_server(1);
 
-    // The wire as n8.0.1 left it: a connection per seek (the seek to the very
+    // The wire as n8.0.4 has it: a connection per seek (the seek to the very
     // end sends nothing), every request open-ended and "Connection: close".
     run_walk("legacy", "/plain", LEGACY, 6, 6);
     if (nb_close_headers != 6 || nb_open_ended != 6)

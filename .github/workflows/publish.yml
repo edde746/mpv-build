@@ -74,9 +74,6 @@ jobs:
       - name: Test AO PCM lookahead
         run: ./scripts/test_ao_pcm_lookahead.sh
 
-      - name: Test AO compressed-audio option
-        run: ./scripts/test_ao_compressed_audio_option.sh
-
       - name: Test AO probe refusal
         run: ./scripts/test_ao_probe_refusal.sh
 
@@ -164,11 +161,14 @@ jobs:
       - name: Test a paused MediaCodec decoder with the output buffers held
         run: bash ./scripts/test_mediacodec_paused.sh
 
-      - name: Test MediaCodec output crop transitions
-        run: bash ./scripts/test_mediacodec_crop.sh
-
       - name: Test MediaCodec static HDR metadata on decoded frames
         run: bash ./scripts/test_mediacodec_hdr.sh
+
+      - name: Test the colour a MediaCodec decoder is configured with
+        run: bash ./scripts/test_mediacodec_configure.sh
+
+      - name: Test a MediaCodec decoder's surface swap and release
+        run: bash ./scripts/test_mediacodec_surface.sh
 
       - name: Test MediaCodec rendered-frame feedback ring
         run: bash ./scripts/test_mediacodec_rendered.sh
@@ -197,6 +197,18 @@ jobs:
       - name: Test what demux_mkv reads behind the clusters, and when
         run: bash ./scripts/test_demux_mkv_defer_tags.sh
 
+      - name: Test where demux_mkv lands without Cues, and what it reads for it
+        run: bash ./scripts/test_demux_mkv_bisect.sh
+
+      - name: Test which program of a file is selected
+        run: bash ./scripts/test_demux_programs.sh
+
+      - name: Test the subtitle lines that come back after a style change
+        run: bash ./scripts/test_sub_redecode.sh
+
+      - name: Test that subtitles follow a change of the picture's place
+        run: bash ./scripts/test_sd_ass_resize.sh
+
       - name: Test the bytes demuxer-cache-state reports during a low level seek
         run: bash ./scripts/test_demux_raw_input_bytes.sh
 
@@ -209,7 +221,10 @@ jobs:
       - name: Test the codec profile the demuxers publish at load
         run: bash ./scripts/test_demux_codec_profile.sh
 
-      - name: Test PGS palette cache across an epoch
+      - name: Test the container's colour reaching the decoder
+        run: bash ./scripts/test_codec_params_color.sh
+
+      - name: Test the colours of PGS subtitles
         run: bash ./scripts/test_pgs_palette.sh
 
       - name: Test TrueHD MAT padding across a seamless-branch timing jump
@@ -223,6 +238,9 @@ jobs:
 
       - name: Test the certificate identity a numeric TLS host is checked against
         run: bash ./scripts/test_tls_numeric_host.sh
+
+      - name: Test a seek while a read over HTTP is blocked
+        run: bash ./scripts/test_seek_interrupt.sh
 
       # The mpv-android AAR's JNI glue (platforms/android/lib/src/main/cpp)
       # against fakes, compiled with the patched mpv and FFmpeg headers.

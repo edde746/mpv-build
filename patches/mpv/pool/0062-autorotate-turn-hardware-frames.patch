@@ -32,7 +32,7 @@ captured with hwdec=videotoolbox and hwdec=no: mean difference 0.5 to 0.6 of
 display layer still holds among them.
 
 diff --git a/filters/f_auto_filters.c b/filters/f_auto_filters.c
-index b0c618f..efc7822 100644
+index 9055cb56df..788ff63646 100644
 --- a/filters/f_auto_filters.c
 +++ b/filters/f_auto_filters.c
 @@ -2,6 +2,8 @@
@@ -54,7 +54,7 @@ index b0c618f..efc7822 100644
  #include "video/fmt-conversion.h"
  #include "video/mp_image.h"
  #include "video/mp_image_pool.h"
-@@ -332,6 +337,45 @@ struct rotate_priv {
+@@ -354,6 +359,45 @@ struct rotate_priv {
      int target_rotate;
  };
  
@@ -100,7 +100,7 @@ index b0c618f..efc7822 100644
  static void rotate_process(struct mp_filter *f)
  {
      struct rotate_priv *p = f->priv;
-@@ -376,19 +420,7 @@ static void rotate_process(struct mp_filter *f)
+@@ -398,19 +442,7 @@ static void rotate_process(struct mp_filter *f)
          return;
      }
  
@@ -122,19 +122,19 @@ index b0c618f..efc7822 100644
      if (p->sub.filter) {
          MP_INFO(f, "Inserting rotation filter.\n");
 diff --git a/meson.build b/meson.build
-index a0fa4fb..1c92351 100644
+index 8f9af90892..c0e38e1cf1 100644
 --- a/meson.build
 +++ b/meson.build
-@@ -833,7 +833,7 @@ if features['spatial-audio']
+@@ -880,7 +880,7 @@ if features['spatial-audio']
  endif
  
  vo_avfoundation_frameworks = ['AVFoundation', 'CoreMedia', 'CoreVideo',
--                             'CoreImage', 'QuartzCore', 'Metal']
-+                             'CoreImage', 'QuartzCore', 'Metal', 'VideoToolbox']
+-                             'QuartzCore', 'Metal']
++                             'QuartzCore', 'Metal', 'VideoToolbox']
  if cc.has_header('UIKit/UIKit.h')
      vo_avfoundation_frameworks += ['UIKit']
  elif cc.has_header('AppKit/AppKit.h')
-@@ -844,7 +844,8 @@ vo_avfoundation = dependency('appleframeworks', modules: vo_avfoundation_framewo
+@@ -891,7 +891,8 @@ vo_avfoundation = dependency('appleframeworks', modules: vo_avfoundation_framewo
  features += {'vo-avfoundation': vo_avfoundation.found()}
  if features['vo-avfoundation']
      dependencies += vo_avfoundation
@@ -146,7 +146,7 @@ index a0fa4fb..1c92351 100644
  
 diff --git a/video/filter/vf_vtrotate.c b/video/filter/vf_vtrotate.c
 new file mode 100644
-index 0000000..b534a8a
+index 0000000000..b534a8a0e0
 --- /dev/null
 +++ b/video/filter/vf_vtrotate.c
 @@ -0,0 +1,258 @@
@@ -410,7 +410,7 @@ index 0000000..b534a8a
 +}
 diff --git a/video/filter/vf_vtrotate.h b/video/filter/vf_vtrotate.h
 new file mode 100644
-index 0000000..0757096
+index 0000000000..07570969e4
 --- /dev/null
 +++ b/video/filter/vf_vtrotate.h
 @@ -0,0 +1,8 @@

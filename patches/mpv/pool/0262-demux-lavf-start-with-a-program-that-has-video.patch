@@ -1,0 +1,49 @@
+From: edde746 <86283021+edde746@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 20:00:00 +0100
+Subject: [PATCH] demux_lavf: start with a program that has video
+
+Programs are editions now, and only the tracks of the selected one are listed.
+Outside HLS, where the bitrate decides, the first program with any track was
+selected: a radio station that comes before the television programs of a DVB
+multiplex played alone, without a picture, where the first video track of the
+file used to be selected. Neither app has a menu for editions.
+
+Select the first program with video, and the first with any track if none has.
+
+test_demux_programs.sh covers it. Not upstream.
+
+diff --git a/demux/demux_lavf.c b/demux/demux_lavf.c
+index b8dc08e..307df42 100644
+--- a/demux/demux_lavf.c
++++ b/demux/demux_lavf.c
+@@ -1106,7 +1106,7 @@ static void build_editions(demuxer_t *demuxer)
+     qsort(progs, avfc->nb_programs, sizeof(progs[0]), cmp_avprogram);
+     bool *nonempty = talloc_zero_array(progs, bool, avfc->nb_programs);
+ 
+-    int first_nonempty = -1;
++    int first_nonempty = -1, first_video = -1;
+     for (unsigned i = 0; i < avfc->nb_programs; i++) {
+         AVProgram *prog = progs[i];
+ 
+@@ -1163,6 +1163,8 @@ static void build_editions(demuxer_t *demuxer)
+         nonempty[i] = track_count > 0;
+         if (track_count > 0 && first_nonempty < 0)
+             first_nonempty = demuxer->num_editions;
++        if (video_count > 0 && first_video < 0)
++            first_video = demuxer->num_editions;
+ 
+         MP_TARRAY_APPEND(demuxer, demuxer->editions, demuxer->num_editions, ed);
+     }
+@@ -1198,7 +1200,11 @@ static void build_editions(demuxer_t *demuxer)
+             selected = best;
+     }
+ 
+-    demuxer->edition = selected >= 0 ? selected : first_nonempty >= 0 ? first_nonempty : 0;
++    // Else the first with video: a multiplex can have radio programs before it.
++    if (selected < 0)
++        selected = first_video >= 0 ? first_video : first_nonempty;
++
++    demuxer->edition = MPMAX(selected, 0);
+ 
+     talloc_free(progs);
+ }

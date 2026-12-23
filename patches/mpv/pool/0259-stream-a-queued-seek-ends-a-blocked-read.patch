@@ -1,0 +1,245 @@
+From: edde746 <86283021+edde746@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 18:30:00 +0100
+Subject: [PATCH] stream: let a queued seek end a blocked read
+
+48e6c35c0e lets a seek interrupt demux_lavf's nested streams (HLS, DASH). A
+file over plain HTTP is read through stream_lavf, where the seek waited until
+the server answered, the read timed out (20 s with the timeout hosts set) or
+the next reconnect, whose waits grow up to minutes.
+
+The demuxer now lets its stream ask whether a seek is queued, too. An
+interrupted read is neither an error nor the end of the file: the stream
+clears both, and reads on from where it stopped if the seek turns out to
+need no low level seek. demux_mkv does not take a part of the Cues for the
+whole index, and reads them again at the next seek.
+
+Each low level seek has a second before the next one may end it. Otherwise
+seeks that arrive faster than the server answers would each open a
+connection, and none would show a frame.
+
+Needs FFmpeg patch 0049, which lets an interrupted http or TLS read go on.
+test_seek_interrupt.sh and test_demux_mkv_defer_tags.sh cover it. Not
+upstream.
+
+diff --git a/demux/demux.c b/demux/demux.c
+index 2ee3491..a65c53b 100644
+--- a/demux/demux.c
++++ b/demux/demux.c
+@@ -253,6 +253,8 @@ struct demux_internal {
+ 
+     // (fields for debugging)
+     double seeking_in_progress; // low level seek state
++    int64_t seek_start_time;    // when the last low level seek started; demuxer
++                                // thread only
+     int low_level_seeks;        // number of started low level seeks
+     double demux_ts;            // last demuxed DTS or PTS
+ 
+@@ -1145,8 +1147,11 @@ static void demux_shutdown(struct demux_internal *in)
+     talloc_free(in->cache);
+     in->cache = NULL;
+ 
+-    if (in->owns_stream)
++    if (in->owns_stream) {
+         free_stream(demuxer->stream);
++    } else if (demuxer->stream) {
++        demuxer->stream->interrupted = NULL;
++    }
+     demuxer->stream = NULL;
+ }
+ 
+@@ -2621,6 +2626,7 @@ static void execute_seek(struct demux_internal *in)
+     in->eof = false;
+     in->seeking = false;
+     in->seeking_in_progress = pts;
++    in->seek_start_time = mp_time_ns();
+     in->demux_ts = MP_NOPTS_VALUE;
+     in->low_level_seeks += 1;
+     in->after_seek = true;
+@@ -3558,6 +3564,11 @@ struct parent_stream_info {
+     char *server_filename;
+ };
+ 
++static bool stream_read_interrupted(void *ctx)
++{
++    return demux_read_interrupted(ctx);
++}
++
+ static struct demuxer *open_given_type(struct mpv_global *global,
+                                        struct mp_log *log,
+                                        const struct demuxer_desc *desc,
+@@ -3684,6 +3695,12 @@ static struct demuxer *open_given_type(struct mpv_global *global,
+ 
+         demux_update(demuxer, MP_NOPTS_VALUE);
+ 
++        // (demuxer->stream is NULL if opening freed it.)
++        if (demuxer->stream) {
++            demuxer->stream->interrupted = stream_read_interrupted;
++            demuxer->stream->interrupted_ctx = in->d_thread;
++        }
++
+         demuxer = sub ? sub : demuxer;
+         return demuxer;
+     }
+@@ -5007,12 +5024,19 @@ bool demux_cancel_test(struct demuxer *demuxer)
+     return mp_cancel_test(demuxer->cancel);
+ }
+ 
++// Over a network a low level seek usually costs a connection. It has this long
++// to deliver before the next queued seek may abort it, or what reads from its
++// target: seeks that are queued faster than the server answers (scrubbing) would
++// open and drop a connection each, and none would arrive.
++#define MIN_SEEK_TIME_NS MP_TIME_S_TO_NS(1)
++
+ // Returns true if a blocking read should be aborted as soon as possible,
+-// because its result will be discarded anyway.
++// because its result will be discarded anyway. Demuxer thread only.
+ bool demux_read_interrupted(struct demuxer *demuxer)
+ {
+     struct demux_internal *in = demuxer->in;
+-    return atomic_load_explicit(&in->seeking, memory_order_relaxed) ||
++    return (atomic_load_explicit(&in->seeking, memory_order_relaxed) &&
++            mp_time_ns() - in->seek_start_time >= MIN_SEEK_TIME_NS) ||
+            atomic_load_explicit(&in->thread_terminate, memory_order_relaxed) ||
+            demux_cancel_test(demuxer);
+ }
+diff --git a/demux/demux_lavf.c b/demux/demux_lavf.c
+index 675d280..b8dc08e 100644
+--- a/demux/demux_lavf.c
++++ b/demux/demux_lavf.c
+@@ -1943,6 +1943,11 @@ static void demux_seek_lavf(demuxer_t *demuxer, double seek_pts, int flags)
+     if (priv->linearize_ts < 0)
+         priv->linearize_ts = 0;
+ 
++    // A read this seek interrupted ended in EOF, which would also end a seek
++    // of the format to a position close ahead.
++    if (priv->pb)
++        priv->pb->eof_reached = 0;
++
+     if (!(flags & SEEK_FORWARD))
+         avsflags = AVSEEK_FLAG_BACKWARD;
+ 
+diff --git a/demux/demux_mkv.c b/demux/demux_mkv.c
+index f333730..59201e4 100644
+--- a/demux/demux_mkv.c
++++ b/demux/demux_mkv.c
+@@ -1104,6 +1104,11 @@ static int demux_mkv_read_cues(demuxer_t *demuxer)
+     struct ebml_parse_ctx parse_ctx = {demuxer->log};
+     if (ebml_read_element(s, &parse_ctx, &cues, &ebml_cues_desc) < 0)
+         return -1;
++    if (s->eof && demux_read_interrupted(demuxer)) {
++        // Not the end of the file: the part that was read is no index of it.
++        talloc_free(parse_ctx.talloc_ctx);
++        return -1;
++    }
+ 
+     for (int i = 0; i < cues.n_cue_point; i++) {
+         struct ebml_cue_point *cuepoint = &cues.cue_point[i];
+@@ -1613,6 +1618,12 @@ static void read_deferred_cues(demuxer_t *demuxer)
+         if (!lowest)
+             break;
+         read_deferred_element(demuxer, lowest);
++        if (!mkv_d->index_complete && demux_read_interrupted(demuxer)) {
++            // The seek that is waiting reads them again.
++            lowest->parsed = false;
++            mkv_d->tags_deferred = with_tags;
++            return;
++        }
+     }
+ 
+     if (with_tags)
+diff --git a/stream/stream.c b/stream/stream.c
+index f4702a8..a8d4d56 100644
+--- a/stream/stream.c
++++ b/stream/stream.c
+@@ -740,7 +740,7 @@ static bool stream_seek_unbuffered(stream_t *s, int64_t newpos)
+             return false;
+         }
+         if (s->seek(s, newpos) <= 0) {
+-            int level = mp_cancel_test(s->cancel) ? MSGL_V : MSGL_ERR;
++            int level = stream_interrupted(s) ? MSGL_V : MSGL_ERR;
+             MP_MSG(s, level, "Seek failed (to %lld, size %lld)\n",
+                    (long long)newpos, (long long)stream_get_size(s));
+             return false;
+@@ -801,6 +801,13 @@ bool stream_seek_skip(stream_t *s, int64_t pos)
+         : stream_seek(s, pos);
+ }
+ 
++// Whether a blocking read or seek should be given up.
++bool stream_interrupted(stream_t *s)
++{
++    return mp_cancel_test(s->cancel) ||
++           (s->interrupted && s->interrupted(s->interrupted_ctx));
++}
++
+ int stream_control(stream_t *s, int cmd, void *arg)
+ {
+     return s->control ? s->control(s, cmd, arg) : STREAM_UNSUPPORTED;
+diff --git a/stream/stream.h b/stream/stream.h
+index 380dd95..99c9151 100644
+--- a/stream/stream.h
++++ b/stream/stream.h
+@@ -338,6 +338,12 @@ typedef struct stream {
+ 
+     struct mp_cancel *cancel;   // cancellation notification
+ 
++    // Set by the demuxer that reads the stream. If this returns true, what a
++    // running read or seek returns is discarded, so a blocked one should fail
++    // at once. Unlike with cancel, the stream is used again afterwards.
++    bool (*interrupted)(void *ctx);
++    void *interrupted_ctx;
++
+     // Read statistic for fill_buffer calls. All bytes read by fill_buffer() are
+     // added to this. The user can reset this as needed (atomic_exchange()).
+     // Atomic so that another thread can read it while this stream's thread is
+@@ -413,6 +419,7 @@ struct bstr stream_read_file(const char *filename, void *talloc_ctx,
+ struct bstr stream_read_file2(const char *filename, void *talloc_ctx,
+                               int flags, struct mpv_global *global, int max_size);
+ 
++bool stream_interrupted(stream_t *s);
+ int stream_control(stream_t *s, int cmd, void *arg);
+ void free_stream(stream_t *s);
+ 
+diff --git a/stream/stream_lavf.c b/stream/stream_lavf.c
+index 85f8876..62834c4 100644
+--- a/stream/stream_lavf.c
++++ b/stream/stream_lavf.c
+@@ -54,9 +54,21 @@ static const char *const http_like[] =
+ static int open_f(stream_t *stream);
+ static struct mp_tags *read_icy(stream_t *stream);
+ 
++// An interrupted read (see interrupt_cb()) leaves an error and EOF behind in the
++// AVIOContext, which end every read, and every seek that reads up to a position
++// close ahead. The stream is not at its end: continue where the read stopped.
++static void clear_interruption(AVIOContext *avio)
++{
++    if (avio->error == AVERROR_EXIT) {
++        avio->error = 0;
++        avio->eof_reached = 0;
++    }
++}
++
+ static int fill_buffer(stream_t *s, void *buffer, int max_len)
+ {
+     AVIOContext *avio = s->priv;
++    clear_interruption(avio);
+     int r = avio_read_partial(avio, buffer, max_len);
+     return (r <= 0) ? -1 : r;
+ }
+@@ -74,6 +86,7 @@ static int write_buffer(stream_t *s, void *buffer, int len)
+ static int seek(stream_t *s, int64_t newpos)
+ {
+     AVIOContext *avio = s->priv;
++    clear_interruption(avio);
+     if (avio_seek(avio, newpos, SEEK_SET) < 0) {
+         return 0;
+     }
+@@ -147,8 +160,7 @@ static int control(stream_t *s, int cmd, void *arg)
+ 
+ static int interrupt_cb(void *ctx)
+ {
+-    struct stream *stream = ctx;
+-    return mp_cancel_test(stream->cancel);
++    return stream_interrupted(ctx);
+ }
+ 
+ static const char * const prefix[] = { "lavf://", "ffmpeg://" };

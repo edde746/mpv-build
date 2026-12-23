@@ -6,7 +6,7 @@ The reference white is applied when a frame is mapped, and the queue
 was only reset when the option changed. It can also be changed
 externally when `auto` is used.
 
-Backport of upstream mpv 09cf7a11f27d9caed31b3e8a6c9ddc45ed788c95, which landed after the linux pin.
+Backport of upstream mpv 09cf7a11f27d9caed31b3e8a6c9ddc45ed788c95, which landed after the pin; drop it when the pin moves past it.
 
 diff --git a/video/out/gpu_next/video.c b/video/out/gpu_next/video.c
 index b675bf8..cfd0ee5 100644

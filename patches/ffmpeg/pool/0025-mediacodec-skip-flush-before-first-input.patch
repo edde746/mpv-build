@@ -16,10 +16,10 @@ flush clears the mark. Once any slot has been handed out, including the one
 an oversized access unit is dropped from, flushing is unchanged.
 
 diff --git a/libavcodec/mediacodecdec_common.c b/libavcodec/mediacodecdec_common.c
-index b4ef2be..88ea150 100644
+index a1789d3..f44c654 100644
 --- a/libavcodec/mediacodecdec_common.c
 +++ b/libavcodec/mediacodecdec_common.c
-@@ -1022,7 +1022,8 @@ void ff_mediacodec_dec_released(MediaCodecDecContext *s)
+@@ -1046,7 +1046,8 @@ void ff_mediacodec_dec_released(MediaCodecDecContext *s)
  }
  
  // A free input slot: the index, AVERROR(EAGAIN) when none is available within
@@ -29,7 +29,7 @@ index b4ef2be..88ea150 100644
  ssize_t ff_mediacodec_dec_dequeue_input(MediaCodecDecContext *s, int64_t timeout_us)
  {
      int32_t index;
-@@ -1034,6 +1035,7 @@ ssize_t ff_mediacodec_dec_dequeue_input(MediaCodecDecContext *s, int64_t timeout
+@@ -1058,6 +1059,7 @@ ssize_t ff_mediacodec_dec_dequeue_input(MediaCodecDecContext *s, int64_t timeout
              return AVERROR(EAGAIN);
          if (idx < 0)
              return AVERROR_EXTERNAL;
@@ -37,7 +37,7 @@ index b4ef2be..88ea150 100644
          s->progress++;
          return idx;
      }
-@@ -1043,7 +1045,10 @@ ssize_t ff_mediacodec_dec_dequeue_input(MediaCodecDecContext *s, int64_t timeout
+@@ -1067,7 +1069,10 @@ ssize_t ff_mediacodec_dec_dequeue_input(MediaCodecDecContext *s, int64_t timeout
      if (ret >= 0)
          ret = av_fifo_read(s->async_input, &index, 1) >= 0 ? 0 : AVERROR(EAGAIN);
      ff_mutex_unlock(&s->async_lock);
@@ -49,7 +49,7 @@ index b4ef2be..88ea150 100644
  }
  
  enum {
-@@ -1128,6 +1133,7 @@ static int mediacodec_dec_flush_codec(AVCodecContext *avctx, MediaCodecDecContex
+@@ -1154,6 +1159,7 @@ static int mediacodec_dec_flush_codec(AVCodecContext *avctx, MediaCodecDecContex
      atomic_fetch_add(&s->serial, 1);
      atomic_init(&s->hw_buffer_count, 0);
      s->current_input_buffer = -1;
@@ -57,7 +57,7 @@ index b4ef2be..88ea150 100644
      // Every shed frame the codec had yet to pass is moot after a flush.
      s->pending_drops = 0;
  
-@@ -1649,6 +1655,17 @@ int ff_mediacodec_dec_receive(AVCodecContext *avctx, MediaCodecDecContext *s,
+@@ -1693,6 +1699,17 @@ again:
  */
  int ff_mediacodec_dec_flush(AVCodecContext *avctx, MediaCodecDecContext *s)
  {
@@ -76,10 +76,10 @@ index b4ef2be..88ea150 100644
          int ret;
  
 diff --git a/libavcodec/mediacodecdec_common.h b/libavcodec/mediacodecdec_common.h
-index 459493a..6903095 100644
+index 4607553..5b60d49 100644
 --- a/libavcodec/mediacodecdec_common.h
 +++ b/libavcodec/mediacodecdec_common.h
-@@ -79,6 +79,9 @@ typedef struct MediaCodecDecContext {
+@@ -82,6 +82,9 @@ typedef struct MediaCodecDecContext {
  
      uint64_t output_buffer_count;
      ssize_t current_input_buffer;

@@ -6,6 +6,7 @@
     "platforms/windows/package.sh",
     "platforms/windows/pin_packages.py",
     "platforms/windows/packages.json",
+    "platforms/ffmpeg-deny.txt",
     "scripts/symbols.py",
     "scripts/licenses.py"
   ],

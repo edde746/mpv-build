@@ -1,0 +1,204 @@
+From: edde746 <86283021+edde746@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 21:30:00 +0100
+Subject: [PATCH] avformat/hls: open the next segment ahead of time only once
+
+With http_multiple, the request for the next segment goes out when a segment
+starts. One that failed was sent again on every read of the segment, and with
+reconnect_on_network_error or reconnect_on_http_error it was retried for
+minutes while the segment at hand, already open, was not read.
+
+The four commits by Kacper Michajłow that end this, from FFmpeg master
+(ccad224ab3, ba6d6af9be, 412143cd64 and 4d0fc2d7f7), on n8.0.4: the attempt is
+made once and without retries, the segment is opened the normal way when it is
+reached, and the read offset of the segment at hand stays its own. Drop it when
+the pin moves past them.
+
+test_hls_persistent.sh covers it.
+
+diff --git a/libavformat/hls.c b/libavformat/hls.c
+index 1015fb0..a9426fd 100644
+--- a/libavformat/hls.c
++++ b/libavformat/hls.c
+@@ -1437,6 +1437,11 @@ static int open_input(HLSContext *c, struct playlist *pls, struct segment *seg,
+     if (c->http_persistent)
+         av_dict_set(&opts, "multiple_requests", "1", 0);
+ 
++    /* If opening a segment ahead of time fails, it is opened again when it is
++     * reached, so the request is not retried here. */
++    if (in == &pls->input_next)
++        av_dict_set(&opts, FF_HTTP_SKIP_OPEN_RETRIES, "1", 0);
++
+     if (seg->size >= 0) {
+         /* try to restrict the HTTP request to the part we want
+          * (if this is in fact a HTTP request) */
+@@ -1497,7 +1502,6 @@ static int open_input(HLSContext *c, struct playlist *pls, struct segment *seg,
+ 
+ cleanup:
+     av_dict_free(&opts);
+-    pls->cur_seg_offset = 0;
+     return ret;
+ }
+ 
+@@ -1540,6 +1544,7 @@ static int update_init_section(struct playlist *pls, struct segment *seg)
+ 
+     av_fast_malloc(&pls->init_sec_buf, &pls->init_sec_buf_size, sec_size);
+ 
++    pls->cur_seg_offset = 0;
+     ret = read_from_url(pls, seg->init_section, pls->init_sec_buf,
+                         pls->init_sec_buf_size);
+     ff_format_io_close(pls->parent, &pls->input);
+@@ -1718,12 +1723,12 @@ restart:
+         if (ret)
+             return ret;
+ 
+-        if (c->http_multiple == 1 && v->input_next_requested) {
++        if (c->http_multiple == 1 && v->input_next_requested && v->input_next) {
+             FFSWAP(AVIOContext *, v->input, v->input_next);
+-            v->cur_seg_offset = 0;
+             v->input_next_requested = 0;
+             ret = 0;
+         } else {
++            v->input_next_requested = 0;
+             ret = open_input(c, v, seg, &v->input);
+         }
+         if (ret < 0) {
+@@ -1745,6 +1750,7 @@ restart:
+         }
+         segment_retries = 0;
+         just_opened = 1;
++        v->cur_seg_offset = 0;
+     }
+ 
+     if (c->http_multiple == -1) {
+@@ -1768,9 +1774,10 @@ restart:
+             av_log(v->parent, AV_LOG_WARNING, "Failed to open segment %"PRId64" of playlist %d\n",
+                    v->cur_seq_no + 1,
+                    v->index);
+-        } else {
+-            v->input_next_requested = 1;
++            ff_format_io_close(v->parent, &v->input_next);
+         }
++        /* After a failure the segment is opened when it is reached. */
++        v->input_next_requested = 1;
+     }
+ 
+     if (v->init_sec_buf_read_offset < v->init_sec_data_len) {
+@@ -1827,6 +1834,7 @@ static int read_data_subtitle_segment(void *opaque, uint8_t *buf, int buf_size)
+                    v->index);
+             return ret;
+         }
++        v->cur_seg_offset = 0;
+     }
+ 
+     return read_from_url(v, seg, buf, buf_size);
+diff --git a/libavformat/http.c b/libavformat/http.c
+index 8a87cd3..f1962cd 100644
+--- a/libavformat/http.c
++++ b/libavformat/http.c
+@@ -490,12 +490,21 @@ static int is_end_of_resource(HTTPContext *s, int err, uint64_t off)
+             s->filesize_from_content_range <= off);
+ }
+ 
++static int take_skip_open_retries(AVDictionary **options)
++{
++    if (!options || !av_dict_get(*options, FF_HTTP_SKIP_OPEN_RETRIES, NULL, 0))
++        return 0;
++    av_dict_set(options, FF_HTTP_SKIP_OPEN_RETRIES, NULL, 0);
++    return 1;
++}
++
+ /* Return non zero if error. With end_is_eof, the caller reports the end of a
+  * resource of unknown size as EOF, and the 416 that marks it is retried only
+  * if reconnect_on_http_error lists 416 by number. outage_start is when the
+- * connection this one replaces failed, 0 if none did. */
++ * connection this one replaces failed, 0 if none did. With skip_retries, a
++ * failed request is not retried. */
+ static int http_open_cnx(URLContext *h, AVDictionary **options, int end_is_eof,
+-                         int64_t outage_start)
++                         int64_t outage_start, int skip_retries)
+ {
+     HTTPAuthType cur_auth_type, cur_proxy_auth_type;
+     HTTPContext *s = h->priv_data;
+@@ -542,7 +551,8 @@ redo:
+         if (!outage_start)
+             outage_start = av_gettime_relative();
+         s->failed = 1;
+-        if (!(http_should_reconnect(s, ret) || is_not_found_yet(s, ret, outage_start)) ||
++        if (skip_retries ||
++            !(http_should_reconnect(s, ret) || is_not_found_yet(s, ret, outage_start)) ||
+             (end_is_eof && is_end_of_resource(s, ret, off) &&
+              !av_match_list("416", s->reconnect_on_http_error, ',')) ||
+             reconnect_delay > s->reconnect_delay_max ||
+@@ -705,7 +715,7 @@ int ff_http_do_new_request2(URLContext *h, const char *uri, AVDictionary **opts)
+         return ret;
+ 
+     av_log(s, AV_LOG_INFO, "Opening \'%s\' for %s\n", uri, h->flags & AVIO_FLAG_WRITE ? "writing" : "reading");
+-    ret = http_open_cnx(h, &options, 0, 0);
++    ret = http_open_cnx(h, &options, 0, 0, take_skip_open_retries(opts));
+     av_dict_free(&options);
+     return ret;
+ }
+@@ -891,6 +901,7 @@ static int http_open(URLContext *h, const char *uri, int flags,
+                      AVDictionary **options)
+ {
+     HTTPContext *s = h->priv_data;
++    int skip_retries = take_skip_open_retries(options);
+     int ret;
+ 
+     if( s->seekable == 1 )
+@@ -934,7 +945,7 @@ static int http_open(URLContext *h, const char *uri, int flags,
+     if (s->listen) {
+         return http_listen(h, uri, flags, options);
+     }
+-    ret = http_open_cnx(h, options, 0, 0);
++    ret = http_open_cnx(h, options, 0, 0, skip_retries);
+ bail_out:
+     if (ret < 0) {
+         av_dict_free(&s->chained_options);
+@@ -2290,7 +2301,7 @@ retry:
+             if (s->willclose || http_idle(s))
+                 ffurl_closep(&s->hd);
+             s->initial_requests = 0; /* continue streaming uninterrupted from now on */
+-            read_ret = http_open_cnx(h, &options, 1, outage_start);
++            read_ret = http_open_cnx(h, &options, 1, outage_start, 0);
+             av_dict_free(&options);
+             if (read_ret == 0)
+                 goto retry;
+@@ -2653,7 +2664,7 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence,
+             ffurl_closep(&s->hd);
+         }
+ 
+-        ret = http_open_cnx(h, &options, 1, outage_start);
++        ret = http_open_cnx(h, &options, 1, outage_start, 0);
+         if (ret >= 0 || http_end_of_resource(s, ret)) {
+             goto done;
+         } else {
+@@ -2667,7 +2678,7 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence,
+         s->hd = NULL;
+     }
+ 
+-    if ((ret = http_open_cnx(h, &options, 1, outage_start)) < 0 &&
++    if ((ret = http_open_cnx(h, &options, 1, outage_start, 0)) < 0 &&
+         !http_end_of_resource(s, ret)) {
+         /* if it fails, continue on old connection if possible */
+         if (old_hd) {
+diff --git a/libavformat/http.h b/libavformat/http.h
+index d1b6918..5486c92 100644
+--- a/libavformat/http.h
++++ b/libavformat/http.h
+@@ -60,6 +60,15 @@ int ff_http_do_new_request(URLContext *h, const char *uri);
+  */
+ int ff_http_do_new_request2(URLContext *h, const char *uri, AVDictionary **options);
+ 
++/**
++ * Key of an option for the open of an http URL and for
++ * ff_http_do_new_request2(). The request is not retried on a network error or
++ * on an HTTP error status. The key is consumed by that request, so later
++ * requests of the context, such as those of a seek or a reconnect, are retried
++ * as configured.
++ */
++#define FF_HTTP_SKIP_OPEN_RETRIES "http_skip_open_retries"
++
+ int ff_http_averror(int status_code, int default_averror);
+ 
+ const char* ff_http_get_new_location(URLContext *h);

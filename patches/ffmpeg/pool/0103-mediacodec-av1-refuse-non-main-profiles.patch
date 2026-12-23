@@ -1,3 +1,13 @@
+Subject: [PATCH] avcodec/mediacodec: refuse AV1 High and Professional profiles
+
+MediaCodec has no constants for these profiles, so FFmpeg cannot ask for a
+decoder that supports them, and several TV decoders accept the stream and put
+out garbage without an error. Read seq_profile from the extradata and refuse
+the stream when the decoder opens, so the player decodes it in software. A
+stream whose extradata says nothing about the profile is not refused.
+
+Drop when FFmpeg refuses these profiles, or MediaCodec can name them.
+
 diff --git a/libavcodec/mediacodecdec.c b/libavcodec/mediacodecdec.c
 index 2d40aec..acd40cb 100644
 --- a/libavcodec/mediacodecdec.c

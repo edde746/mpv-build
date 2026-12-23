@@ -1,3 +1,18 @@
+Subject: [PATCH] avcodec/mediacodec: one access unit per input buffer
+
+FFmpeg leaves the size of the codec's input buffers to the platform and
+splits an access unit that does not fit. The codec takes every buffer for a
+whole access unit, and MediaTek decoders, whose default is too small for a
+high-bitrate IDR, show corruption until the next one.
+
+Ask for buffers of the size Media3 computes from codec and resolution. An
+access unit that still does not fit is dropped whole, as Media3 does, with a
+flush, and packets are dropped up to the next key frame, or for 300 packets
+in a stream without one.
+
+scripts/test_mediacodec_input.c covers it. Drop when FFmpeg sets
+max-input-size and no longer splits an access unit.
+
 diff --git a/libavcodec/mediacodecdec.c b/libavcodec/mediacodecdec.c
 index 9af5e60..28597d7 100644
 --- a/libavcodec/mediacodecdec.c

@@ -6,7 +6,7 @@
 // spdifenc pads between units to keep them there. Remuxes of
 // seamless-branching Blu-rays jump input_timing forward at a branch while
 // output_timing runs on; the reporter's stream logged "Unusual frame timing:
-// 55960 => 57781". n8.0.1 rejects any padding of half a MAT frame or more, so
+// 55960 => 57781". n8.0.4 rejects any padding of half a MAT frame or more, so
 // it dropped the ~114 KB that jump asks for and put every later unit that far
 // early on the carrier, which the receiver played as a dropout.
 //

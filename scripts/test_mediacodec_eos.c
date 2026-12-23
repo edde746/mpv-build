@@ -5,7 +5,8 @@
 // codec that answered a drain with an EOS carrying timestamp 0 used to have
 // that answer discarded as stale once the session had flushed even once
 // (every resume and seek does), so the decoder never returned EOF, mpv never
-// ended the file, and the player sat on the last frame. The MediaCodec
+// ended the file, and the player sat on the last frame. A codec that reports
+// no end of stream at all did the same. The MediaCodec
 // wrapper is a recording fake; the input side is driven through the
 // production send so the EOS is queued the way a real drain queues it.
 #include <errno.h>
@@ -34,6 +35,7 @@
 #define AV_LOG_DEBUG 48
 #define AV_LOG_TRACE 56
 #define FFMIN(a, b) ((a) > (b) ? (b) : (a))
+#define av_clip64(a, lo, hi) ((a) < (lo) ? (lo) : (a) > (hi) ? (hi) : (a))
 
 typedef struct AVRational { int num, den; } AVRational;
 static const AVRational AV_TIME_BASE_Q = { 1, 1000000 };
@@ -43,12 +45,13 @@ enum AVMediaType { AVMEDIA_TYPE_VIDEO, AVMEDIA_TYPE_AUDIO };
 typedef struct AVCodecContext {
     enum AVMediaType codec_type;
     AVRational pkt_timebase;
+    int has_b_frames;
 } AVCodecContext;
 
 typedef struct AVPacket {
     uint8_t *data;
     int size;
-    int64_t pts;
+    int64_t pts, dts;
     int flags;
 } AVPacket;
 
@@ -124,6 +127,9 @@ static size_t av_fifo_can_read(const AVFifo *f)
     return f->count;
 }
 
+#include "mediacodec_reorder.h"
+#include "mediacodec_input_types.inc"
+
 typedef struct MediaCodecDecContext {
     atomic_int hw_buffer_count;
     FFAMediaCodec *codec;
@@ -148,20 +154,14 @@ typedef struct MediaCodecDecContext {
     int64_t newest_input_pts;
     int64_t pending_drop_pts[8];
     int pending_drops;
-    // Presentation-order recovery (mediacodec_reorder.h) is not what this
-    // harness exercises; the send and flush it extracts reach it.
-    struct MediaCodecReorder { int unused; } reorder;
-    unsigned input_times_next; // diagnostic input-time ring (0028)
+    MediaCodecReorder reorder;
+    MediaCodecInputTime input_times[FF_MEDIACODEC_INPUT_TIMES];
+    unsigned input_times_next;
+    int64_t last_output_pts;
+    enum MediaCodecTimestamps timestamps;
+    bool eos_due;
+    int64_t eos_deadline;
 } MediaCodecDecContext;
-
-static void ff_mediacodec_reorder_flush(struct MediaCodecReorder *r)
-{
-}
-
-static void mediacodec_dec_reorder_input(AVCodecContext *avctx, MediaCodecDecContext *s,
-                                         int64_t pts, const uint8_t *data, int size)
-{
-}
 
 typedef struct MediaCodecAsyncOutput {
     int32_t index;
@@ -181,20 +181,20 @@ static int64_t mediacodec_monotonic_ns(void)
     return 0;
 }
 
-static void mediacodec_dec_input_time_record(MediaCodecDecContext *s, int64_t pts)
+// A virtual clock, which only the waits advance. The test queues every
+// notification ahead of the call it answers, so a wait runs to its end.
+static int64_t now_us;
+
+static int64_t av_gettime_relative(void)
 {
+    return now_us;
 }
 
-static int64_t mediacodec_dec_input_time_find(const MediaCodecDecContext *s, int64_t pts)
-{
-    return 0;
-}
-
-// The wait on a notification: the test queues every notification ahead of
-// the call it answers, so there is never anything to wait for.
 static int mediacodec_dec_async_wait(MediaCodecDecContext *s, AVFifo *fifo,
                                      int64_t timeout_us)
 {
+    if (!s->async_error && !av_fifo_can_read(fifo))
+        now_us += timeout_us;
     return s->async_error;
 }
 
@@ -242,6 +242,7 @@ enum {
     INFO_OUTPUT_FORMAT_CHANGED = -2,
     INFO_OUTPUT_BUFFERS_CHANGED = -3,
     EOS_FLAG = 4,
+    FRAMES = 32,
 };
 
 static struct {
@@ -253,7 +254,7 @@ static struct {
     int flushes, starts;
     uint8_t buffer[4096];
     // synchronous-mode output events, in delivery order
-    MediaCodecAsyncOutput sync_outputs[8];
+    MediaCodecAsyncOutput sync_outputs[FRAMES];
     int sync_count, sync_head;
     // releases
     int releases;
@@ -261,8 +262,8 @@ static struct {
     int released_render[8];
     // frames the decoder wrapped
     int frames;
-    int64_t frame_pts[8];
-    uint32_t frame_flags[8];
+    int64_t frame_pts[FRAMES];
+    uint32_t frame_flags[FRAMES];
     int sw_wraps;
 } codec;
 
@@ -305,8 +306,10 @@ static int ff_AMediaCodec_queueInputBuffer(FFAMediaCodec *c, size_t index, off_t
 static ssize_t ff_AMediaCodec_dequeueOutputBuffer(FFAMediaCodec *c, FFAMediaCodecBufferInfo *info,
                                                   int64_t timeout)
 {
-    if (codec.sync_head == codec.sync_count)
+    if (codec.sync_head == codec.sync_count) {
+        now_us += timeout;
         return INFO_TRY_AGAIN_LATER;
+    }
     MediaCodecAsyncOutput *o = &codec.sync_outputs[codec.sync_head++];
     *info = o->info;
     return o->index;
@@ -366,8 +369,7 @@ static char *ff_AMediaFormat_toString(FFAMediaFormat *format)
     return calloc(1, 1);
 }
 
-static int mediacodec_dec_parse_format(AVCodecContext *avctx, MediaCodecDecContext *s,
-                                       int output_format_changed)
+static int mediacodec_dec_parse_format(AVCodecContext *avctx, MediaCodecDecContext *s)
 {
     return 0;
 }
@@ -377,20 +379,20 @@ static int ff_mediacodec_dec_flush(AVCodecContext *avctx, MediaCodecDecContext *
     return 1;
 }
 
-static int64_t mediacodec_dec_untag_pts(const MediaCodecDecContext *s, int64_t tagged);
+static int64_t mediacodec_dec_frame_pts(AVCodecContext *avctx, MediaCodecDecContext *s,
+                                        int64_t presentation_time_us);
 
 static int mediacodec_wrap_hw_buffer(AVCodecContext *avctx, MediaCodecDecContext *s,
                                      ssize_t index, FFAMediaCodecBufferInfo *info,
                                      const AVMediaCodecBufferTiming *timing,
                                      AVFrame *frame)
 {
-    if (codec.frames == 8) {
+    if (codec.frames == FRAMES) {
         fprintf(stderr, "FAIL: too many frames\n");
         exit(1);
     }
-    // What the production wrapper stamps on the frame: the timestamp with the
-    // generation tag cleared.
-    codec.frame_pts[codec.frames] = mediacodec_dec_untag_pts(s, info->presentationTimeUs);
+    // What the production wrapper stamps on the frame.
+    codec.frame_pts[codec.frames] = mediacodec_dec_frame_pts(avctx, s, info->presentationTimeUs);
     codec.frame_flags[codec.frames] = info->flags;
     codec.frames++;
     return 0;
@@ -430,9 +432,12 @@ static void reset(int async_mode)
     ctx.current_input_buffer = -1;
     ctx.async_mode = async_mode;
     ctx.async_generation = async_mode;  // as mediacodec_dec_init_async starts it
+    ctx.last_output_pts = INT64_MIN;    // as ff_mediacodec_dec_init does
+    ff_mediacodec_reorder_init(&ctx.reorder, 0, 1);
+    now_us = 1000000;
     ctx.async_input = fifo_new(sizeof(int32_t));
     ctx.async_output = fifo_new(sizeof(MediaCodecAsyncOutput));
-    avctx.pkt_timebase = (AVRational){ 1, 90000 };
+    avctx.pkt_timebase = AV_TIME_BASE_Q;
     errors = 0;
 }
 
@@ -468,7 +473,7 @@ static void deliver(int32_t index, int64_t pts, int32_t size, uint32_t flags)
     if (ctx.async_mode) {
         fifo_push(ctx.async_output, &o);
     } else {
-        check(codec.sync_count < 8, "fake output queue has room");
+        check(codec.sync_count < FRAMES, "fake output queue has room");
         codec.sync_outputs[codec.sync_count++] = o;
     }
 }
@@ -616,12 +621,13 @@ static void test_format_change_survives_a_flush(void)
 }
 
 // Queue an access unit and return the timestamp the codec was given.
-static int64_t queue_unit(int64_t pts_us)
+static int64_t queue_unit(int64_t pts_us, int64_t dts_us)
 {
     static uint8_t payload[16];
     int32_t slot = 0;
-    AVPacket pkt = { .data = payload, .size = sizeof(payload), .pts = pts_us };
-    fifo_push(ctx.async_input, &slot);
+    AVPacket pkt = { .data = payload, .size = sizeof(payload), .pts = pts_us, .dts = dts_us };
+    if (ctx.async_mode)
+        fifo_push(ctx.async_input, &slot);
     check(ff_mediacodec_dec_send(&avctx, &ctx, &pkt, true) == sizeof(payload),
           "an access unit is queued");
     return codec.queued_pts;
@@ -636,10 +642,9 @@ static void test_timestamps_of_any_size(void)
     static const int64_t times[] = { 0, -400000, 1766400000000000, 1766400000040000,
                                      -1766400000000000, 8796093022200, 8796093022210 };
     reset(1);
-    avctx.pkt_timebase = AV_TIME_BASE_Q;
     for (int i = 0; i < 2000; i++) {
         int64_t pts = times[i % 7];
-        int64_t given = queue_unit(pts);
+        int64_t given = queue_unit(pts, pts);
         check(given <= INT64_MAX / 1000 && given >= INT64_MIN / 1000,
               "the timestamp given to the codec fits 64 bits in nanoseconds");
         codec.frames = 0;
@@ -654,6 +659,198 @@ static void test_timestamps_of_any_size(void)
     }
 }
 
+// The access units of an I P B B P B B stream in decode order, by their
+// display positions, which is the order they come out in. The last one out is
+// a P, two before the end in decode order. A frame is shown DELAY frames after
+// its DTS at the earliest.
+enum { UNITS = 7, DELAY = 1, FD = 40000 };
+static const int display[UNITS] = { 0, 3, 1, 2, 6, 4, 5 };
+
+static int decoded_at(int position)
+{
+    for (int i = 0; i < UNITS; i++)
+        if (display[i] == position)
+            return i;
+    check(false, "every display position is decoded");
+    return -1;
+}
+
+// Queue the stream; given[i] is what the codec was given for the unit at
+// decode position i. A unit's DTS is its decode position. Of its PTS, the
+// display position two frames on, the packet carries what `has_pts` says.
+static void queue_stream(int64_t given[UNITS], const bool has_pts[UNITS], bool has_dts)
+{
+    avctx.has_b_frames = DELAY;
+    for (int i = 0; i < UNITS; i++) {
+        given[i] = queue_unit(has_pts[i] ? (display[i] + 2) * (int64_t)FD : AV_NOPTS_VALUE,
+                              has_dts ? i * (int64_t)FD : AV_NOPTS_VALUE);
+        for (int j = 0; j < i; j++)
+            check(given[i] != given[j], "no two access units go in with one timestamp");
+    }
+}
+
+static void output(const int64_t given[UNITS], int position)
+{
+    deliver(position + 1, given[decoded_at(position)], 1, 0);
+    int before = codec.frames;
+    check(receive(true) == 0 && codec.frames == before + 1, "a frame comes out");
+}
+
+static const bool all_pts[UNITS] = { 1, 1, 1, 1, 1, 1, 1 };
+static const bool no_pts[UNITS] = { 0 };
+
+static void test_a_stream_without_pts(int async_mode)
+{
+    // H.264 in AVI: every packet has a DTS and none a PTS. The frames come
+    // out reordered and, from the first on, each has the DTS that lies the
+    // stream's reordering delay after its place, as from a decoder of
+    // FFmpeg's own: a DTS precedes its PTS by that. Nothing was queued that
+    // late for the last ones.
+    int64_t given[UNITS];
+    for (int round = 0; round < 2; round++) {
+        if (!round)
+            reset(async_mode);
+        else
+            flush(); // and after a seek
+        codec.frames = 0;
+        codec.sync_head = codec.sync_count = 0;
+        queue_stream(given, no_pts, true);
+        for (int i = 0; i < UNITS; i++) {
+            output(given, i);
+            check(codec.frame_pts[i] == (i + DELAY < UNITS ? (i + DELAY) * (int64_t)FD :
+                                         AV_NOPTS_VALUE),
+                  "without a PTS the frames get the decode times, in display order");
+        }
+    }
+}
+
+static void test_a_stream_that_lacks_some_pts(int async_mode)
+{
+    // MPEG program streams stamp only some pictures. The others come out
+    // without a timestamp instead of at 0 or at one that looks real: the P
+    // at decode position 4, whose DTS is the PTS of the frame shown third.
+    static const bool some[UNITS] = { 1, 1, 1, 1, 0, 1, 0 };
+    int64_t given[UNITS];
+    for (int has_dts = 0; has_dts < 2; has_dts++) {
+        reset(async_mode);
+        queue_stream(given, some, has_dts);
+        for (int i = 0; i < UNITS; i++) {
+            int64_t want = some[decoded_at(i)] ? (i + 2) * (int64_t)FD : AV_NOPTS_VALUE;
+            output(given, i);
+            check(codec.frame_pts[i] == want,
+                  "a frame has its packet's PTS or, when that had none, none");
+        }
+    }
+
+    // The first PTS comes after packets without one, which are still in the
+    // codec: they were given their DTS, but that is not when they are shown.
+    static const bool late[UNITS] = { 0, 0, 1, 1, 1, 1, 1 };
+    reset(async_mode);
+    queue_stream(given, late, true);
+    for (int i = 0; i < UNITS; i++) {
+        int64_t want = late[decoded_at(i)] ? (i + 2) * (int64_t)FD : AV_NOPTS_VALUE;
+        output(given, i);
+        check(codec.frame_pts[i] == want, "packets before the first PTS come out without one");
+    }
+
+    // Neither a PTS nor a DTS on any packet (a raw stream).
+    reset(async_mode);
+    queue_stream(given, no_pts, false);
+    for (int i = 0; i < UNITS; i++) {
+        output(given, i);
+        check(codec.frame_pts[i] == AV_NOPTS_VALUE, "no timestamp in, none out");
+    }
+}
+
+// How long the drain waits from now until it reports EOF; -1 when it does not
+// within ten seconds.
+static int64_t drain_time(void)
+{
+    int64_t start = now_us;
+    while (now_us - start < 10000000) {
+        int ret = receive(true);
+        if (ret == AVERROR_EOF)
+            return now_us - start;
+        check(ret == AVERROR(EAGAIN), "nothing but the end is waited for");
+    }
+    return -1;
+}
+
+static void test_a_codec_that_never_reports_the_end(int async_mode)
+{
+    // Whatever timestamps the stream has: with a frame still to come the
+    // codec has all the time it takes, and once the last one is out 100 ms.
+    static const struct {
+        const char *what;
+        bool pts[UNITS];
+        bool dts;
+    } streams[] = {
+        { "with PTS",         { 1, 1, 1, 1, 1, 1, 1 }, true },
+        { "without PTS",      { 0 },                   true },
+        { "with some PTS",    { 1, 1, 1, 1, 0, 1, 1 }, true },
+        { "without PTS, DTS", { 0 },                   false },
+    };
+    char what[200];
+    for (int n = 0; n < 4; n++) {
+        for (int out = UNITS - 3; out <= UNITS; out++) {
+            // `out` frames came out, some before and some after the EOS went
+            // in, and then nothing more.
+            for (int before = 0; before <= out; before += out) {
+                int64_t given[UNITS];
+                reset(async_mode);
+                queue_stream(given, streams[n].pts, streams[n].dts);
+                for (int i = 0; i < before; i++)
+                    output(given, i);
+                now_us += 5000000;
+                queue_eos();
+                for (int i = before; i < out; i++)
+                    output(given, i);
+                int64_t took = drain_time();
+                snprintf(what, sizeof(what), "%s, %d of %d frames out, %d before the end: "
+                         "the drain %s (%" PRId64 " us)", streams[n].what, out, UNITS, before,
+                         out < UNITS ? "waits for the rest" : "ends after 100 ms", took);
+                check(out < UNITS ? took == -1 : took == 100000, what);
+                if (out < UNITS) {
+                    // Slow, not stuck.
+                    for (int i = out; i < UNITS; i++)
+                        output(given, i);
+                    check(drain_time() == 100000, "a slow codec's last frames are not lost");
+                }
+                check(codec.frames == UNITS, "every frame was delivered");
+                check(receive(true) == AVERROR_EOF, "the decoder stays at EOF");
+            }
+        }
+    }
+
+    // Decode-order PTS (an MP4 without composition offsets): the frame with
+    // the largest one, a B-frame, is out before its anchor.
+    int64_t given[4];
+    static const int shown[4] = { 0, 2, 3, 1 }; // decode positions, in display order
+    reset(async_mode);
+    for (int i = 0; i < 4; i++)
+        given[i] = queue_unit(i * (int64_t)FD, i * (int64_t)FD);
+    queue_eos();
+    for (int i = 0; i < 3; i++) {
+        deliver(i + 1, given[shown[i]], 1, 0);
+        check(receive(true) == 0, "a frame comes out");
+    }
+    check(drain_time() == -1, "the anchor of the last B-frames is waited for");
+    deliver(4, given[shown[3]], 1, 0);
+    check(receive(true) == 0 && drain_time() == 100000, "and the drain ends after it");
+
+    // A seek takes the deadline back.
+    flush();
+    check(receive(true) == AVERROR(EAGAIN), "a flushed decoder is not at its end");
+
+    // An end of stream that does come is taken at once.
+    reset(async_mode);
+    int64_t unused[UNITS];
+    queue_stream(unused, all_pts, true);
+    queue_eos();
+    deliver(9, tagged(0), 0, EOS_FLAG);
+    check(drain_time() == 0, "an end of stream the codec reports ends the drain at once");
+}
+
 int main(void)
 {
     test_drain_after_a_flush_ends_on_an_unechoed_eos();
@@ -664,9 +861,16 @@ int main(void)
     test_drain_takes_every_event_it_was_woken_for();
     test_format_change_survives_a_flush();
     test_timestamps_of_any_size();
+    for (int async_mode = 0; async_mode < 2; async_mode++) {
+        test_a_stream_without_pts(async_mode);
+        test_a_stream_that_lacks_some_pts(async_mode);
+        test_a_codec_that_never_reports_the_end(async_mode);
+    }
     puts("PASS: a MediaCodec drain ends on the end-of-stream flag whatever "
          "timestamp the codec put on it, and stale output is still dropped; "
          "a format change outlives a flush, and timestamps of any size and any number "
-         "of seeks keep frames apart");
+         "of seeks keep frames apart; a codec that reports no end of stream has 100 ms "
+         "after its last frame, a slow one all its time; packets without a PTS get their "
+         "decode times in display order, or no timestamp where others have one");
     return 0;
 }

@@ -1,0 +1,217 @@
+From: edde746 <86283021+edde746@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 18:30:00 +0100
+Subject: [PATCH] avformat/http, tls, mov: continue after an interrupted read
+
+A caller whose interrupt callback ends a blocked read, because it wants to
+seek, could not use the context for anything else afterwards: http retried
+the read and logged an error, kept a connection that had gone silent, whose
+next read waited for the whole timeout again, and could not read on once
+the connection was closed. The TLS backends made an I/O error of it.
+
+An interrupted read returns AVERROR_EXIT at once. The connection is kept if
+it still delivers; one that has been silent is closed, and so is one that
+may have stopped within a chunk header. With reconnect set, a read without a
+connection opens one where the last read stopped. In tls_openssl and
+tls_gnutls an interrupted read can be repeated.
+
+mov takes a fragment's header (moof) for read once it starts on it, so the
+samples behind the point where a read was interrupted were missing until the
+file was opened again: a seek there came out in the next fragment. It is now
+read in full before it is parsed.
+
+mpv patch 0259 needs it; test_seek_interrupt.sh covers it. Not upstream.
+
+diff --git a/libavformat/http.c b/libavformat/http.c
+index 28a94fb..8a87cd3 100644
+--- a/libavformat/http.c
++++ b/libavformat/http.c
+@@ -536,6 +536,8 @@ redo:
+     s->http_code = 0;
+     s->retry_after = 0;
+     ret = http_open_cnx_internal(h, options);
++    if (ret == AVERROR_EXIT)
++        goto fail;
+     if (ret < 0) {
+         if (!outage_start)
+             outage_start = av_gettime_relative();
+@@ -1696,7 +1698,8 @@ static int http_read_header(URLContext *h)
+         int parsed_http_code = 0;
+ 
+         if ((err = http_get_line(s, line, sizeof(line))) < 0) {
+-            av_log(h, AV_LOG_ERROR, "Error reading HTTP response: %s\n",
++            av_log(h, err == AVERROR_EXIT ? AV_LOG_VERBOSE : AV_LOG_ERROR,
++                   "Error reading HTTP response: %s\n",
+                    av_err2str(err));
+             return err;
+         }
+@@ -2177,6 +2180,13 @@ static int http_idle(HTTPContext *s)
+     return av_gettime_relative() - s->last_io >= MAX_REUSE_IDLE_US;
+ }
+ 
++/* How long, in milliseconds, a connection that owes data may deliver nothing
++ * before it counts as stalled: about two round trips. */
++static int stall_timeout_ms(HTTPContext *s)
++{
++    return av_clip64(2 * s->max_latency / 1000, 50, 500);
++}
++
+ /* Read and drop the rest of the reply in progress, so that the connection can
+  * take the next request. Gives up, for the caller to connect anew, once the
+  * connection has delivered nothing for about two round trips, or after about
+@@ -2186,7 +2196,7 @@ static int http_drain(URLContext *h, uint64_t remaining)
+ {
+     HTTPContext *s = h->priv_data;
+     uint8_t discard[4096];
+-    int stall_ms = av_clip64(2 * s->max_latency / 1000, 50, 500);
++    int stall_ms = stall_timeout_ms(s);
+     int fd = ffurl_get_file_handle(s->hd);
+     int waited = 0, ret = 0;
+     int64_t deadline = av_gettime_relative() + 2000LL * stall_ms;
+@@ -2223,6 +2233,7 @@ static int http_read_stream(URLContext *h, uint8_t *buf, int size)
+     int reconnect_delay_total = 0;
+     int conn_attempts = 1;
+     int64_t outage_start = 0;
++    int64_t read_start = av_gettime_relative();
+     uint64_t delivered = 0, delivered_size = 0;
+ 
+     if (s->end_of_resource)
+@@ -2230,8 +2241,12 @@ static int http_read_stream(URLContext *h, uint8_t *buf, int size)
+ 
+     if (!s->hd) {
+         uint64_t file_end = requested_end(s);
+-        return file_end != UINT64_MAX && s->off < file_end
+-               ? AVERROR(EIO) : AVERROR_EOF;
++        if (file_end == UINT64_MAX || s->off >= file_end)
++            return AVERROR_EOF;
++        /* An interrupted or failed request left no connection: reconnect
++         * below, as if this read had lost it. */
++        if (!s->reconnect)
++            return AVERROR(EIO);
+     }
+ 
+     if (s->end_chunked_post && !s->end_header) {
+@@ -2259,9 +2274,17 @@ retry:
+         if (!outage_start)
+             outage_start = av_gettime_relative();
+ 
+-        if (read_ret == AVERROR_EXIT)
++        if (read_ret == AVERROR_EXIT) {
++            /* The caller may read on here, but not from a connection that
++             * stalled, which would take another whole timeout to find out, nor
++             * from one that may have been stopped within a chunk header. */
++            int64_t waited = av_gettime_relative() - FFMAX(read_start, s->last_io);
++            if (s->reconnect && !h->is_streamed &&
++                is_premature && file_end != UINT64_MAX &&
++                (waited >= 1000LL * stall_timeout_ms(s) || !s->chunksize))
++                ffurl_closep(&s->hd);
+             break;
+-        else if (read_ret == AVERROR(EAGAIN)) {
++        } else if (read_ret == AVERROR(EAGAIN)) {
+             /* send new request for more data on existing connection */
+             AVDictionary *options = NULL;
+             if (s->willclose || http_idle(s))
+diff --git a/libavformat/mov.c b/libavformat/mov.c
+index 5d7693e..1675672 100644
+--- a/libavformat/mov.c
++++ b/libavformat/mov.c
+@@ -11087,6 +11087,24 @@ static int should_retry(AVIOContext *pb, int error_code) {
+     return 1;
+ }
+ 
++/* Read the moof at offset, where pb is, and go back to it. Parsing would take one
++ * that an interrupted read cuts off for the whole of it. */
++static int mov_prefetch_moof(AVIOContext *pb, int64_t offset)
++{
++    uint8_t buf[4096];
++    int64_t left;
++
++    if (ffio_read_size(pb, buf, 8) < 0)
++        return AVERROR_EOF;
++    if (AV_RL32(buf + 4) == MKTAG('m','o','o','f')) {
++        for (left = AV_RB32(buf) - 8LL; left > 0; left -= sizeof(buf)) {
++            if (ffio_read_size(pb, buf, FFMIN(left, sizeof(buf))) < 0)
++                return AVERROR_EOF;
++        }
++    }
++    return avio_seek(pb, offset, SEEK_SET) == offset ? 0 : AVERROR_EOF;
++}
++
+ static int mov_switch_root(AVFormatContext *s, int64_t target, int index)
+ {
+     int ret;
+@@ -11108,6 +11126,11 @@ static int mov_switch_root(AVFormatContext *s, int64_t target, int index)
+             mov->next_root_atom = mov->frag_index.item[index + 1].moof_offset;
+         if (mov->frag_index.item[index].headers_read)
+             return 0;
++        if ((s->pb->seekable & AVIO_SEEKABLE_NORMAL) &&
++            (ret = mov_prefetch_moof(s->pb, target)) < 0) {
++            mov->next_root_atom = target;
++            return ret;
++        }
+         mov->frag_index.item[index].headers_read = 1;
+     }
+ 
+diff --git a/libavformat/tls_gnutls.c b/libavformat/tls_gnutls.c
+index 1ad1b4a..dfe23bf 100644
+--- a/libavformat/tls_gnutls.c
++++ b/libavformat/tls_gnutls.c
+@@ -77,10 +77,11 @@ static int print_tls_error(URLContext *h, int ret)
+     case GNUTLS_E_AGAIN:
+         return AVERROR(EAGAIN);
+     case GNUTLS_E_INTERRUPTED:
++        return AVERROR_EXIT;
+ #ifdef GNUTLS_E_PREMATURE_TERMINATION
+     case GNUTLS_E_PREMATURE_TERMINATION:
+-#endif
+         break;
++#endif
+     case GNUTLS_E_WARNING_ALERT_RECEIVED:
+         av_log(h, AV_LOG_WARNING, "%s\n", gnutls_strerror(ret));
+         break;
+@@ -118,9 +119,10 @@ static ssize_t gnutls_url_pull(gnutls_transport_ptr_t transport,
+     int ret = ffurl_read(c->tls_shared.tcp, buf, len);
+     if (ret >= 0)
+         return ret;
+-    if (ret == AVERROR_EXIT)
+-        return 0;
+-    if (ret == AVERROR(EAGAIN)) {
++    if (ret == AVERROR_EXIT) {
++        /* A read to repeat. 0 would be the end of the connection. */
++        errno = EINTR;
++    } else if (ret == AVERROR(EAGAIN)) {
+         errno = EAGAIN;
+     } else {
+         errno = EIO;
+diff --git a/libavformat/tls_openssl.c b/libavformat/tls_openssl.c
+index cc3de59..f00f9e2 100644
+--- a/libavformat/tls_openssl.c
++++ b/libavformat/tls_openssl.c
+@@ -550,8 +550,12 @@ static int print_ssl_error(URLContext *h, int ret)
+ {
+     TLSContext *c = h->priv_data;
+     int printed = 0, e, averr = AVERROR(EIO);
++    int err = SSL_get_error(c->ssl, ret);
++    if (err == SSL_ERROR_WANT_READ && c->io_err == AVERROR_EXIT) {
++        c->io_err = 0;
++        return AVERROR_EXIT;
++    }
+     if (h->flags & AVIO_FLAG_NONBLOCK) {
+-        int err = SSL_get_error(c->ssl, ret);
+         if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE)
+             return AVERROR(EAGAIN);
+     }
+@@ -620,11 +624,10 @@ static int url_bio_bread(BIO *b, char *buf, int len)
+         return ret;
+     }
+     BIO_clear_retry_flags(b);
+-    if (ret == AVERROR_EXIT)
+-        return 0;
+-    if (ret == AVERROR(EAGAIN))
++    /* An interrupted read is one to repeat, not the end of the connection. */
++    if (ret == AVERROR(EAGAIN) || ret == AVERROR_EXIT)
+         BIO_set_retry_read(b);
+-    else
++    if (ret != AVERROR(EAGAIN))
+         c->io_err = ret;
+     return -1;
+ }

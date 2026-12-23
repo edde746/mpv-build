@@ -3,10 +3,10 @@ Its vo_mediacodec.c side is folded into
 whole file.
 
 diff --git a/player/command.c b/player/command.c
-index e75d144..fe22c09 100644
+index 0de8fdb9a4..a474a69d5e 100644
 --- a/player/command.c
 +++ b/player/command.c
-@@ -7982,6 +7982,19 @@ void mp_option_run_callback(struct MPContext *mpctx, struct mp_option_callback *
+@@ -8575,6 +8575,19 @@ void mp_option_run_callback(struct MPContext *mpctx, struct mp_option_callback *
          mpctx->ipc_ctx = mp_init_ipc(mpctx->clients, mpctx->global);
      }
  
@@ -25,12 +25,12 @@ index e75d144..fe22c09 100644
 +
      if (flags & UPDATE_VO && mpctx->video_out) {
          struct track *track = mpctx->current_track[0][STREAM_VIDEO];
-         uninit_video_out(mpctx);
+         struct mp_pin *filter_src = mpctx->vo_chain ? mpctx->vo_chain->filter_src : NULL;
 diff --git a/video/out/vo.h b/video/out/vo.h
-index a34324e..17d96c4 100644
+index a72f93dcf9..cab57eec27 100644
 --- a/video/out/vo.h
 +++ b/video/out/vo.h
-@@ -123,6 +123,13 @@ enum mp_voctrl {
+@@ -124,6 +124,13 @@ enum mp_voctrl {
      /* private to vo_gpu and vo_gpu_next */
      VOCTRL_EXTERNAL_RESIZE,
  

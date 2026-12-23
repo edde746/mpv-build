@@ -1,16 +1,12 @@
-# Patches applied before series.<platform> to the shared v0.41.0 pin, which
-# apple, android and windows build. Keep cross-platform fixes here instead of
-# repeating their pool entries in each platform series. The linux group pins
-# an mpv of its own and builds series.linux alone: a fix added here goes
-# there too, ported to that tree when it doesn't apply as it is.
+# Patches applied on every platform before series.<platform>. Keep
+# cross-platform fixes here instead of repeating their pool entries in each
+# platform series.
 0201-aspect-sub-video-rect-aspect-option.patch
-0026-ad-spdif-recreate-muxer-on-reset.patch
 0027-ad-spdif-eac3-carrier-rate-from-codec-rate.patch
 0102-f-output-chain-wake-after-reset-harder.patch
 0034-player-drop-the-frame-held-for-the-old-ao-on-reload.patch
 0035-demux-dts-codec-profile-at-load.patch
 0208-demux-keep-the-first-new-packet-after-a-refresh-seek.patch
-0210-player-sync-restored-video-to-running-audio.patch
 # Codec profile at load and the pending-vid property, for the per-file decode
 # routing an embedder decides before the decoder exists.
 0204-demux-codec-profile-from-avcc-and-hvcc.patch
@@ -19,27 +15,21 @@
 0202-opengl-treat-gles-direct-rendering-as-slow.patch
 0203-vo-gpu-emulated-unorm16-on-gles-without-norm16.patch
 # The subtitle stack: libass threading and fast blur (both from the patched
-# libass every group builds), the faster draw_bmp blend, rendering outside the
-# OSD and dec_sub locks, and the shared ahead-of-time render pipeline
-# vo_mediacodec and vo_avfoundation present through.
+# libass every group builds), the faster draw_bmp blend and rendering outside
+# the OSD and dec_sub locks. The ahead-of-time render pipeline vo_mediacodec
+# and vo_avfoundation present through is in their series.
 0205-sd-ass-render-threads.patch
 0206-sd-ass-fast-blur.patch
 0008-draw-bmp-fast-libass-blend.patch
 0009-sub-render-outside-the-osd-and-dec-sub-locks.patch
-0011-sub-render-horizon-for-vo-prefetch.patch
 0012-ass-mp-fresh-atlas-when-the-cached-one-is-shared.patch
-0013-sd-ass-isolate-event-prefetch-renderer.patch
 0014-ass-mp-compact-high-overdraw-atlases.patch
-0031-vo-osd-ahead-shared-subtitle-render-pipeline.patch
-0214-osd-ahead-repeat-an-unchanged-frame-on-request.patch
 # deinterlace=ivtc and the ivtc-active property (needs the fps, fieldmatch
 # and decimate filters every group's FFmpeg enables).
 0207-f-auto-filters-inverse-telecine-deinterlace-mode.patch
 # FFmpeg's log lines reach the instance whose thread logged them, with
 # several instances alive at once.
 0209-av-log-route-ffmpeg-lines-to-their-own-instance.patch
-# hwdec=auto no longer picks Vulkan decoding (mpv master d20d108d94).
-0211-vd-lavc-remove-vulkan-hwdec-from-auto-safe-selection.patch
 # Fewer player wakeups during playback: the cache and OSD refreshes done on
 # playback's own wakeups instead of timers of their own (--coalesce-updates,
 # off by default).
@@ -48,8 +38,8 @@
 # wakeup while the hysteresis holds (no change at the default 0).
 0213-demux-let-the-hysteresis-keep-the-demuxer-thread-asleep.patch
 # A libass frame that only moves or recolors the previous frame's bitmaps
-# keeps its packed atlas (and atlas_id), and new atlases come from a small
-# pool of free ones (--sub-ass-atlas-reuse, --sub-ass-atlas-pool).
+# keeps its packed atlas (and atlas_id); on Android new atlases come from a
+# small pool of free ones.
 0215-sub-keep-the-ass-atlas-when-only-positions-or-colors-change.patch
 # Startup: a hardware decoder is not opened twice for a file's first H.264
 # packet (demux_mkv's first_packet), and an FFmpeg log line that no instance
@@ -57,25 +47,12 @@
 # before the callback's lock.
 0232-vd-lavc-no-first-packet-probe-with-a-hardware-decoder.patch
 0233-av-log-turn-a-line-nobody-takes-away-before-the-lock.patch
-# mp_ass_packer gives every libass bitmap an id for its pixels
-# (sub_bitmap.libass.pixels_id), stable while the bitmap stays in the frames'
-# image lists: a consumer that kept what it drew of a part can tell that the
-# part is the same without comparing pixels. Nothing reads it but
-# vo_avfoundation (apple 0048).
-0234-sub-give-libass-bitmaps-an-id-for-their-pixels.patch
 # Opening a file over HTTP: Matroska Tags stored after the clusters (where
 # mkvmerge puts them) wait for the Cues instead of costing two connections
-# before the first packet (--demuxer-mkv-defer-tags), and the stream keeps its
-# connection across the seeks of an open (FFmpeg patches 0080 and 0081).
+# before the first packet, and the stream keeps its connection across the
+# seeks of an open (FFmpeg patches 0080 and 0081).
 0240-demux-mkv-let-trailing-tags-wait-for-the-cues.patch
 0241-stream-lavf-keep-the-http-connection-across-seeks.patch
-# A text subtitle packet the demuxer delivers again after a seek is dropped by
-# its payload where it has no file position (HLS), so a line seen twice shows
-# once.
-0242-sd-ass-tell-a-packet-without-a-position-by-its-payload.patch
-# Software screenshots download a hardware frame again (upstream b7b9ec2):
-# with VA-API under the render API on GLES every screenshot failed.
-0243-screenshot-correctly-detect-hardware-frame.patch
 # demuxer-cache-state carries raw-input-bytes, the bytes read since the file
 # was opened, which also advances while a low level seek blocks the demuxer (a
 # Matroska file without Cues read up to a resume point): a client can tell a
@@ -94,3 +71,38 @@
 # paused and resumed meanwhile (test_ao_drain.sh).
 0247-audio-play-out-what-a-pull-output-has-taken.patch
 0248-ao-pause-and-resume-a-pull-output-that-has-taken-its-last-data.patch
+# Fixes that landed upstream after the pin, for the gpu-next renderer.
+0250-vo-gpu-next-map-queued-frames-again-when-the-reference-white-changes.patch
+0251-vo-gpu-next-render-the-blended-subtitles-again-after-a-screenshot.patch
+0255-vo-gpu-next-destroy-a-dr-buffer-outside-the-lock.patch
+0256-csputils-target-gamut-auto-does-not-limit-the-gamut.patch
+# mpv holds a hardware decoder's last four frames back until the GPU has
+# decoded them; VideoToolbox's and MediaCodec's are decoded when they arrive,
+# so they are handed on at once, without the buffers and the start latency.
+0254-vd-lavc-hold-back-only-frames-still-being-decoded.patch
+# The colour and static HDR metadata a Matroska file declares reach the
+# decoder, not only its frames: MediaCodec reports SDR for what it was not told.
+0257-av-common-hand-a-decoder-the-containers-colour.patch
+# PGS subtitles of a UHD Blu-ray are BT.2020 PQ as its video; on a subtitle plane
+# shown as sRGB (0004, 0100) their palette is converted instead of coming out
+# grey and pale. With FFmpeg patch 0048.
+0258-sd-lavc-pgs-colours-over-hdr-on-an-srgb-plane.patch
+# A seek starts at once while a file over HTTP waits for a server that went
+# silent or away, not when the read times out: 48e6c35c0e for stream_lavf. With
+# FFmpeg patch 0049.
+0259-stream-a-queued-seek-ends-a-blocked-read.patch
+# A seek in a Matroska file without Cues (a remux that was cut off, a
+# recording) searches for a cluster near its target instead of reading
+# everything before it: a few MiB to resume at 90 % of a 286 MiB file, not 259.
+# After 0240, 0244 and 0259, whose code it stands on.
+0260-demux-mkv-search-for-a-seek-target-without-cues.patch
+# A change of the subtitle style while a file plays (--sub-ass-override) kept only
+# the last of several ASS lines on screen: mpv issue 19022.
+0261-sub-keep-lines-that-still-show-for-a-redecode.patch
+# mpv lists only the tracks of one program: the first with video, not a radio
+# station before it in the multiplex.
+0262-demux-lavf-start-with-a-program-that-has-video.patch
+# A change of the OSD's size that came with nothing to render was lost: after a
+# clip its container turns, the next file's subtitles were drawn for that one's
+# picture. Before 0013, which moves this code.
+0263-sd-ass-a-render-without-a-time-keeps-a-change-of-size.patch

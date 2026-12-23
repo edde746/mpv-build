@@ -5,7 +5,7 @@ sample it is handed at once, whatever its timestamp; every later sample
 waits for its time on the layer's timebase. The OSD layer gets no sample
 until the first subtitle (osd_layer_dirty keeps a subtitle-less layer
 without an image), and flip_page enqueues that subtitle with its frame,
-queue-lead-ms ahead. So the first subtitle a VO showed came a queue lead
+a queue lead ahead. So the first subtitle a VO showed came a queue lead
 early: a sign that starts on a cut sat over the last frames of the shot
 before it (about 100 ms, 6 display frames at 60 Hz, in an iPhone screen
 recording; 117 ms on the iPhone Air simulator). Later subtitles, and the
@@ -28,10 +28,10 @@ opened earlier, playing through other subtitles and seeking to the same
 point: 0 ms before and after.
 
 diff --git a/video/out/vo_avfoundation.m b/video/out/vo_avfoundation.m
-index 5d666d2..f7b32f9 100644
+index 25cb6cb2ed..879ed7da75 100644
 --- a/video/out/vo_avfoundation.m
 +++ b/video/out/vo_avfoundation.m
-@@ -3727,6 +3727,31 @@ static int64_t layer_time_ns(struct priv *p)
+@@ -3729,6 +3729,31 @@ static int64_t layer_time_ns(struct priv *p)
      return p->timebase ? cm_time_to_ns(CMTimebaseGetTime(p->timebase)) : 0;
  }
  
@@ -63,16 +63,7 @@ index 5d666d2..f7b32f9 100644
  // Make the OSD layer show nothing, dropping what is queued for it, without
  // removing its image. Removing the displayed image (flush with removal)
  // hands the layer's video receiver an empty configuration on every seek,
-@@ -4068,6 +4093,8 @@ static void present_pending_osd(struct vo *vo, bool flush)
-         CMSampleBufferRef buf = create_osd_sample_buffer(vo, e->pts_ns, &needed);
-         if (buf) {
-             bool has_subtitle = p->has_subtitle && p->cachedSubtitleBuffer;
-+            if (has_subtitle)
-+                prime_osd_layer(vo);
-             int64_t t = mp_time_ns();
-             bool enqueued = enqueue_osd_sample(vo, buf);
-             p->perf.enqueue_ns += mp_time_ns() - t;
-@@ -5362,6 +5389,8 @@ static void flip_page(struct vo *vo)
+@@ -4860,6 +4885,8 @@ static void flip_page(struct vo *vo)
                  update_media_timebase_for_frame(vo);
  
              if (osd_buf) {

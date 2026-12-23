@@ -54,7 +54,7 @@ typedef struct AVCodecContext {
 typedef struct AVPacket {
     uint8_t *data;
     int size;
-    int64_t pts;
+    int64_t pts, dts;
     int flags;
 } AVPacket;
 
@@ -65,6 +65,12 @@ typedef pthread_mutex_t AVMutex;
 #define ff_mutex_unlock(m) pthread_mutex_unlock(m)
 
 typedef struct AVFifo AVFifo;
+
+// Presentation-order recovery (mediacodec_reorder.h): only what it is handed.
+enum { FF_MEDIACODEC_REORDER_OFF = -1 };
+typedef struct MediaCodecReorder { int mode; } MediaCodecReorder;
+
+#include "mediacodec_input_types.inc"
 
 typedef struct MediaCodecDecContext {
     FFAMediaCodec *codec;
@@ -84,6 +90,13 @@ typedef struct MediaCodecDecContext {
     int async_error;
     AVMutex async_lock;
     AVFifo *async_input;
+    MediaCodecReorder reorder;
+    MediaCodecInputTime input_times[FF_MEDIACODEC_INPUT_TIMES];
+    unsigned input_times_next;
+    int64_t last_output_pts;
+    enum MediaCodecTimestamps timestamps;
+    bool eos_due;
+    int64_t eos_deadline;
 } MediaCodecDecContext;
 
 // The asynchronous branch of ff_mediacodec_dec_dequeue_input: the harness
@@ -130,8 +143,6 @@ static struct {
     // What presentation-order recovery was handed for the queued units.
     int recorded;
     int64_t recorded_pts;
-    const uint8_t *recorded_data;
-    int recorded_size;
 } codec;
 
 static ssize_t ff_AMediaCodec_dequeueInputBuffer(FFAMediaCodec *c, int64_t timeout)
@@ -175,17 +186,26 @@ static int ff_mediacodec_dec_flush(AVCodecContext *avctx, MediaCodecDecContext *
 }
 
 static void mediacodec_dec_reorder_input(AVCodecContext *avctx, MediaCodecDecContext *s,
-                                         int64_t pts, const uint8_t *data, int size)
+                                         int64_t pts)
 {
     codec.recorded++;
     codec.recorded_pts = pts;
-    codec.recorded_data = data;
-    codec.recorded_size = size;
 }
 
-// Diagnostic timing (0028) is not what this harness exercises.
-static void mediacodec_dec_input_time_record(MediaCodecDecContext *s, int64_t pts)
+static int ff_mediacodec_reorder_pending(const MediaCodecReorder *r)
 {
+    return 0;
+}
+
+// Time is not what this harness exercises.
+static int64_t mediacodec_monotonic_ns(void)
+{
+    return 0;
+}
+
+static int64_t av_gettime_relative(void)
+{
+    return 0;
 }
 
 #include "mediacodec_input.inc"
@@ -266,18 +286,9 @@ static void test_packet_that_fits_is_queued_whole(void)
     check(!codec.flushed && !errors, "a fitting packet neither flushes nor errors");
     check(ctx.current_input_buffer == -1, "the input buffer was used up");
     // Recovery pairs frames with what was queued: the media time in
-    // microseconds, and the access unit read from the packet, which stays
-    // the caller's (the input buffer is the codec's once queued).
-    check(codec.recorded == 1 && codec.recorded_pts == 1000000 &&
-          codec.recorded_data == payload && codec.recorded_size == pkt.size,
+    // microseconds.
+    check(codec.recorded == 1 && codec.recorded_pts == 1000000,
           "the queued access unit is recorded for presentation-order recovery");
-
-    // A packet without a timestamp is queued at 0 but recorded as having none.
-    reset(2 << 20);
-    pkt = packet(1 << 10, AV_NOPTS_VALUE);
-    ret = ff_mediacodec_dec_send(&avctx, &ctx, &pkt, false);
-    check(ret == pkt.size && codec.queued_pts == 0 && codec.recorded_pts == AV_NOPTS_VALUE,
-          "a missing timestamp is recorded as missing, not as 0");
 
     // A pre-dequeued buffer from the caller's poll is used without dequeuing.
     reset(2 << 20);

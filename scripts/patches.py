@@ -82,7 +82,7 @@ APPLE_DRIVER = Path("Sources/BuildScripts/XCFrameworkBuild/main.swift")
 # the lowercased name. The driver names libraries in its own spelling
 # (`libmpv`, `FFmpeg`), versions.json keys them canonically, and this is where
 # the two meet: keys.py's artifact names go through here too.
-COMPONENT_ALIASES = {"libmpv": "mpv"}
+COMPONENT_ALIASES = {"libmpv": "mpv", "libfreetype": "freetype"}
 
 
 def canonical_component(artifact: str) -> str:

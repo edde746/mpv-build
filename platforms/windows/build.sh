@@ -294,8 +294,8 @@ check_patched_sources() {
       local list=() created
       [[ "$patches" == - ]] || IFS=: read -ra list <<< "$patches"
       # postremovebuild's `git clean -df` keeps ignored files, so a file the
-      # series creates under the source's .gitignore (libass's
-      # m4/ax_pthread.m4) outlives the reset and would block `git apply`.
+      # series creates under the source's .gitignore outlives the reset and
+      # would block `git apply`.
       if git -C "$src" reset --hard -q "$pinned" \
         && created="$(git -C "$src" apply --summary "${list[@]}" | sed -n 's/^ create mode [0-7]* //p')" \
         && { [[ -z "$created" ]] || (cd "$src" && while read -r path; do rm -f -- "$path"; done <<< "$created"); } \

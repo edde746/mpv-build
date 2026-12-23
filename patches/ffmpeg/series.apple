@@ -9,7 +9,6 @@
 0005-videotoolbox-tag-dolby-vision-hdr.patch
 0008-videotoolbox-set-sample-size.patch
 0009-videotoolbox-forward-dolby-vision-rpus.patch
-0011-securetransport-disable-pem-import-for-catalyst.patch
 0013-videotoolbox-never-signal-dolby-vision-metadata-compression.patch
 0014-videotoolbox-fall-back-to-plain-hevc-session.patch
 0016-videotoolbox-forward-hevc-prefix-seis.patch

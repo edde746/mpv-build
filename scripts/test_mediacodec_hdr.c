@@ -411,7 +411,7 @@ static void parse_strict(MediaCodecDecContext *s, Format *format, int strict)
     AVCodecContext avctx = {.strict_std_compliance = strict};
     s->format = format;
     s->codec_name = "OMX.Nvidia.h265.decode";
-    CHECK(mediacodec_dec_parse_video_format(&avctx, s, 1) == 0, "the format must parse");
+    CHECK(mediacodec_dec_parse_video_format(&avctx, s) == 0, "the format must parse");
 }
 
 static void parse(MediaCodecDecContext *s, Format *format)

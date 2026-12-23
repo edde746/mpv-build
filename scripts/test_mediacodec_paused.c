@@ -52,6 +52,7 @@
 #define AV_LOG_DEBUG 48
 #define AV_LOG_TRACE 56
 #define FFMIN(a, b) ((a) > (b) ? (b) : (a))
+#define av_clip64(a, lo, hi) ((a) < (lo) ? (lo) : (a) > (hi) ? (hi) : (a))
 #define av_err2str(e) "error"
 #define AV_FIFO_FLAG_AUTO_GROW 1
 #define AVDISCARD_NONREF 8
@@ -114,7 +115,7 @@ typedef struct AVCodecContext {
 typedef struct AVPacket {
     uint8_t *data;
     int size;
-    int64_t pts;
+    int64_t pts, dts;
     int flags;
 } AVPacket;
 
@@ -206,6 +207,9 @@ static size_t av_fifo_can_read(const AVFifo *f)
     return f->count;
 }
 
+#include "mediacodec_reorder.h"
+#include "mediacodec_input_types.inc"
+
 typedef struct MediaCodecDecContext {
     AVCodecContext *avctx;
     atomic_int refcount;
@@ -242,10 +246,13 @@ typedef struct MediaCodecDecContext {
     bool parked;
     int64_t pending_drop_pts[8];
     int pending_drops;
-    // Presentation-order recovery (mediacodec_reorder.h) and the input-time
-    // ring (0028) are not what this harness exercises.
-    struct MediaCodecReorder { int unused; } reorder;
+    MediaCodecReorder reorder;
+    MediaCodecInputTime input_times[FF_MEDIACODEC_INPUT_TIMES];
     unsigned input_times_next;
+    int64_t last_output_pts;
+    enum MediaCodecTimestamps timestamps;
+    bool eos_due;
+    int64_t eos_deadline;
 } MediaCodecDecContext;
 
 typedef struct MediaCodecBuffer {
@@ -296,25 +303,7 @@ static void ff_mediacodec_dec_input_dropped(AVCodecContext *avctx, MediaCodecDec
 {
 }
 
-static void ff_mediacodec_reorder_flush(struct MediaCodecReorder *r)
-{
-}
-
-static void mediacodec_dec_reorder_input(AVCodecContext *avctx, MediaCodecDecContext *s,
-                                         int64_t pts, const uint8_t *data, int size)
-{
-}
-
 static int64_t mediacodec_monotonic_ns(void)
-{
-    return 0;
-}
-
-static void mediacodec_dec_input_time_record(MediaCodecDecContext *s, int64_t pts)
-{
-}
-
-static int64_t mediacodec_dec_input_time_find(const MediaCodecDecContext *s, int64_t pts)
 {
     return 0;
 }
@@ -366,6 +355,7 @@ static struct {
     int slots_out;           // input slots handed out and not yet queued
     int held;                // output buffers handed out and not given back
     bool eos_queued, eos_out;
+    bool no_eos;             // the end of stream is never reported
     int64_t working_until;   // nothing comes out before this
     int64_t intake_from;     // while working, one more access unit fits in
     int64_t intake_us;       // every intake_us from intake_from on
@@ -385,7 +375,7 @@ static bool frame_ready(void)
 
 static bool eos_ready(void)
 {
-    return codec.eos_queued && !codec.in_codec && !codec.eos_out;
+    return codec.eos_queued && !codec.in_codec && !codec.eos_out && !codec.no_eos;
 }
 
 // The access units a codec still working has taken into its pipeline beyond
@@ -572,11 +562,13 @@ static char *ff_AMediaFormat_toString(FFAMediaFormat *format)
     return calloc(1, 1);
 }
 
-static int mediacodec_dec_parse_format(AVCodecContext *avctx, MediaCodecDecContext *s,
-                                       int output_format_changed)
+static int mediacodec_dec_parse_format(AVCodecContext *avctx, MediaCodecDecContext *s)
 {
     return 0;
 }
+
+static int64_t mediacodec_dec_frame_pts(AVCodecContext *avctx, MediaCodecDecContext *s,
+                                        int64_t presentation_time_us);
 
 // What the production wrapper keeps of a decoded buffer: the index to give
 // back, the flush generation it belongs to, and its reference on the decoder.
@@ -594,6 +586,7 @@ static int mediacodec_wrap_hw_buffer(AVCodecContext *avctx, MediaCodecDecContext
     atomic_fetch_add(&s->refcount, 1);
     frame->buffer = buffer;
     frame->buf[0] = buffer;
+    frame->pts = mediacodec_dec_frame_pts(avctx, s, info->presentationTimeUs);
     return 0;
 }
 
@@ -648,7 +641,7 @@ enum mp_frame_type { MP_FRAME_NONE = 0, MP_FRAME_EOF, MP_FRAME_PACKET, MP_FRAME_
 struct mp_frame { enum mp_frame_type type; void *data; };
 #define MP_EOF_FRAME ((struct mp_frame){ .type = MP_FRAME_EOF })
 
-struct demux_packet { int64_t pts; };
+struct demux_packet { int64_t pts; bool keyframe; };
 struct mp_pin { int unused; };
 struct mp_filter { struct mp_pin **ppins; void *packet_pool, *priv; };
 
@@ -696,6 +689,7 @@ static struct mp_frame mp_pin_out_read(struct mp_pin *p)
     if (graph.packets) {
         graph.packets--;
         graph.packet.pts += 3600;
+        graph.packet.keyframe = true;
         return (struct mp_frame){ .type = MP_FRAME_PACKET, .data = &graph.packet };
     }
     if (graph.at_end && !graph.eof_read) {
@@ -718,6 +712,7 @@ static void demux_packet_pool_push(void *pool, struct demux_packet *pkt) {}
 #define MP_ERR(f, ...) (graph.failed++)
 #define MP_WARN(f, ...) (graph.warnings++)
 #define MP_VERBOSE(f, ...) ((void)0)
+#define MP_DBG(f, ...) ((void)0)
 
 #include "mediacodec_paused_host.inc"
 
@@ -775,12 +770,12 @@ typedef struct vd_ffmpeg_ctx {
     AVRational codec_timebase;
     struct lavc_state state;
     bool use_hwdec, flushing, requeue_progress, eof_reset_pending;
-    bool hwdec_failed, hwdec_notified, force_eof, hw_probing, hwdec_request_reinit;
+    bool hwdec_failed, hwdec_notified, force_eof, hw_probing, hwdec_request_reinit, intra_only;
     struct { bool copying; const char *method_name; } hwdec;
     struct demux_packet **sent_packets, **requeue_packets;
     int num_sent_packets, num_requeue_packets;
     struct mp_image **delay_queue;
-    int num_delay_queue, max_delay_queue, hwdec_fail_count;
+    int num_delay_queue, max_delay_queue, hwdec_fail_count, wait_for_keyframe;
     void *hwdec_swpool;
 } vd_ffmpeg_ctx;
 static vd_ffmpeg_ctx vd_priv;
@@ -883,6 +878,8 @@ static void open_codec(int async_mode, int packets, bool at_end)
     memset(&priv, 0, sizeof(priv));
     memset(&lavc_in, 0, sizeof(lavc_in));
     memset(&graph, 0, sizeof(graph));
+    ff_mediacodec_reorder_init(&mc.reorder, 0, 1);
+    mc.last_output_pts = INT64_MIN;
     memset(&player, 0, sizeof(player));
     static AVFrame pic;
     static AVPacket avpkt;
@@ -1200,6 +1197,29 @@ static void test_frames_queued_at_the_end_are_shown(int async_mode)
     close_codec();
 }
 
+static void test_codec_that_never_reports_the_end(int async_mode)
+{
+    // Its last frame is out and the player holds all of them: the end is the
+    // decoder's to declare, 100 ms on, though such a codec wakes nobody.
+    open_codec(async_mode, 3, true);
+    codec.no_eos = true;
+    int64_t start = now_us;
+    int runs = run_until(start + 90000);
+    checkf(player.n == 3 && !player.eof, "the end is not declared before its time");
+    runs += run_until(start + 200000);
+    checkf(player.eof, "the drain ends without the codec's end of stream");
+    checkf(runs < 40, "waiting for it takes %d runs", runs);
+    checkf(worst_hold <= HOLD_BOUND_US,
+           "one call held the decoding thread %" PRId64 " ms, more than %d ms",
+           worst_hold / 1000, HOLD_BOUND_US / 1000);
+    graph.woken = false;
+    checkf(!run_until(now_us + 1000000), "and the decoder is left alone after it");
+    while (player.n)
+        give_back();
+    checkf(codec.rendered == 3, "the frames queued then are shown (%d of 3)", codec.rendered);
+    close_codec();
+}
+
 static void test_format_change_with_the_last_frame(void)
 {
     // The codec's last three reports, a new format, the only frame and the
@@ -1281,6 +1301,8 @@ int main(void)
     test_seek_while_paused();
     test_frames_queued_at_the_end_are_shown(0);
     test_frames_queued_at_the_end_are_shown(1);
+    test_codec_that_never_reports_the_end(0);
+    test_codec_that_never_reports_the_end(1);
     test_format_change_with_the_last_frame();
     test_no_spin_before_the_first_frame();
     for (int freed = 1; freed <= SLOTS; freed++)
@@ -1288,7 +1310,7 @@ int main(void)
     printf("PASS: paused with the codec's buffers held, mid-file and at the end, the decoder "
            "is not asked again %d s on until the player gives a buffer back, a run for any "
            "other reason asks once, no call holds the decoding thread more than %d ms, a "
-           "codec still working or still taking input is asked until its frames come, and "
+           "codec that never reports the end of the stream has 100 ms to, a codec still working or still taking input is asked until its frames come, and "
            "a paused seek decodes at once\n",
            IDLE_AFTER_US / 1000000, HOLD_BOUND_US / 1000);
     return 0;

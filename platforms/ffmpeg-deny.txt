@@ -1,0 +1,82 @@
+# What every platform's FFmpeg is built without.
+#
+# FFmpeg decides what a file is by its bytes, not its name, so each parser built
+# in is one a hostile stream can pick. These are the ones no Plex, Jellyfin or
+# local library holds. Everything not named here stays, new formats included:
+# when in doubt, a format is kept (old AVI, WMV, RealMedia, QuickTime and FLV
+# codecs, camera formats, every subtitle format, cover-art images).
+#
+# Each line below a reason is one configure option without its `--disable-`:
+# a component kind and its names. The apple, android and linux drivers read it
+# when they configure FFmpeg, and platforms/windows/pin_packages.py writes it
+# into winbuild's recipe. scripts/test_ffmpeg_deny.sh checks that each name
+# exists and that leaving these out takes nothing else with it; configure only
+# warns about a name it does not know.
+
+# Capture and playback devices (screens, cameras, sound cards, lavfi).
+devices
+
+# Screen recorders, remote desktops and webinars. Kept, because courses and
+# recordings were handed out in them: TechSmith (tscc), Flash Screen Video in
+# FLV, Windows Media Screen in WMV (mss1, mss2) and Fraps.
+decoder=cscd,dxtory,fic,fmvc,g2m,kgv1,lscr,msa1,mscc,mts2,mvc1,mvc2,mwsc,rasc,rscc,rtv1,scpr,screenpresso,srgc,tdsc,vmnc,wcmv,zmbv
+
+# Lossless and live-production intermediates that never leave an edit or a
+# stage: MagicYUV and its kind, most with memory bugs on record. Kept: FFV1,
+# HuffYUV, Lagarith, Ut Video, ProRes, DNxHD, CineForm, Canopus HQ, raw video.
+decoder=agm,arbc,cllc,dxv,hap,loco,magicyuv,mszh,mv30,mvdv,mvha,notchlc,sheervideo,snow,speedhq,vble,vmix,ylc,zerocodec,zlib
+
+# Game video and audio: cutscene containers, console and engine sound.
+decoder=adpcm_4xm,adpcm_adx,adpcm_afc,adpcm_agm,adpcm_aica,adpcm_argo,adpcm_dtk,adpcm_ea,adpcm_ea_maxis_xa,adpcm_ea_r1,adpcm_ea_r2,adpcm_ea_r3,adpcm_ea_xas
+decoder=adpcm_ima_acorn,adpcm_ima_alp,adpcm_ima_apc,adpcm_ima_apm,adpcm_ima_cunning,adpcm_ima_dat4,adpcm_ima_ea_eacs,adpcm_ima_ea_sead,adpcm_ima_iss,adpcm_ima_moflex,adpcm_ima_mtf,adpcm_ima_rad,adpcm_ima_smjpeg,adpcm_ima_ssi,adpcm_ima_ws,adpcm_ima_xbox
+decoder=adpcm_mtaf,adpcm_psx,adpcm_thp,adpcm_thp_le,adpcm_vima,adpcm_xa,adpcm_xmd,adpcm_zork,cbd2_dpcm,derf_dpcm,gremlin_dpcm,interplay_dpcm,pcm_sga,roq_dpcm,sdx2_dpcm,sol_dpcm,wady_dpcm,xan_dpcm
+decoder=anm,argo,atrac9,avs,bethsoftvid,bfi,bink,binkaudio_dct,binkaudio_rdft,bmv_audio,bmv_video,c93,cdtoons,cdxl,dfa,dsicinaudio,dsicinvideo,dxa,eacmv,eamad,eatgq,eatgv,eatqi,escape124,escape130,fastaudio,fourxm,ftr,gdv,hca,hnm4_video,idcin,interplay_acm,interplay_video,ipu,jv,kmvc
+decoder=mdec,mmvideo,mobiclip,motionpixels,paf_audio,paf_video,pdv,rl2,roq,sanm,sga,sgirle,simbiosis_imx,smackaud,smacker,thp,tiertexseqvideo,tmv,vb,vmdaudio,vmdvideo,vqa,ws_snd1,xan_wc3,xan_wc4,xma1,xma2,yop
+demuxer=aax,ace,acm,adp,ads,adx,afc,aix,alp,anm,apc,apm,argo_asf,argo_brp,argo_cvg,ast,avs,bethsoftvid,bfi,bfstm,bink,binka,bmv,boa,brstm,c93,cdxl,dcstr,derf,dfa,dsicin,dxa,ea,ea_cdata,fourxm,fsb,fwse,gdv,genh,hca,hnm,idcin,ipmovie,ipu,iss,jv,kvag
+demuxer=lvf,mca,mgsts,mm,mods,moflex,msf,mtaf,musx,mv,mvi,paf,pdv,pp_bnk,redspark,rl2,roq,rpl,rsd,rso,scd,sdns,segafilm,sga,siff,simbiosis_imx,smacker,smjpeg,smush,sol,str,svag,svs,thp,threedostr,tiertexseq,tmv,txd,usm,vag,vmd,vpk,wady,wc3,wsaud,wsvqa,wve,xa,xmd,xmv,xvag,xwma,yop
+parser=ftr,ipu,xma
+
+# Tracker modules, chip tunes and generated sound (the lib* ones exist on
+# Windows alone).
+decoder=ffwavesynth
+demuxer=libgme,libmodplug,libopenmpt,sbg
+
+# Scripts: opening one runs it (Windows).
+demuxer=avisynth,vapoursynth
+
+# Image sequences (mpv refuses FFmpeg's reader of them already), and still
+# images that are never a cover. Kept: JPEG, PNG, GIF, WebP, BMP, TIFF,
+# JPEG 2000, JPEG XL; HEIC and AVIF are the MP4 demuxer's.
+demuxer=image2,image2_alias_pix,image2_brender_pix,image2pipe
+decoder=alias_pix,brender_pix,cri,dds,dpx,exr,fits,gem,hdr,iff_ilbm,jpegls,msp2,pam,pbm,pcx,pfm,pgm,pgmyuv,pgx,phm,photocd,pictor,ppm,psd,ptx,qdraw,qoi,sgi,sunrast,targa,txd,vbn,wbmp,xbm,xface,xpm,xwd
+demuxer=fits,ico,image_cri_pipe,image_dds_pipe,image_dpx_pipe,image_exr_pipe,image_gem_pipe,image_hdr_pipe,image_jpegls_pipe,image_pam_pipe,image_pbm_pipe,image_pcx_pipe,image_pfm_pipe,image_pgm_pipe,image_pgmyuv_pipe,image_pgx_pipe,image_phm_pipe,image_photocd_pipe,image_pictor_pipe
+demuxer=image_ppm_pipe,image_psd_pipe,image_qdraw_pipe,image_qoi_pipe,image_sgi_pipe,image_sunrast_pipe,image_svg_pipe,image_vbn_pipe,image_xbm_pipe,image_xpm_pipe,image_xwd_pipe,msp
+parser=cri,dpx,hdr,pnm,qoi,xbm,xwd
+
+# Text-mode art; mpv refuses the tty demuxer already, which takes any text.
+decoder=ansi,bintext,idf,xbin
+demuxer=adf,bintext,idf,tty,xbin
+
+# Cameras that are not a household's: surveillance recorders, webcam
+# messengers, high-speed, cinema and astronomy cameras.
+decoder=cpia,imm4,imm5,mimic,mxpeg
+demuxer=cine,dhav,ifv,iv8,luodat,msnwc_tcp,mxg,nc,r3d,sdr2,ser
+
+# Broadcast and mastering: contribution links, playout servers, IMF packages.
+# MXF, GXF and SMPTE 302M audio in transport streams stay.
+decoder=bitpacked,dolby_e,pcm_lxf,pcm_s24daud
+demuxer=bitpacked,daud,filmstrip,frm,imf,lxf,s337m
+parser=dolby_e
+
+# Dictation, telephony, laboratory and sampler formats, raw Bluetooth audio, and
+# lossless packers that never caught on. Kept: Monkey's Audio, TAK, TTA,
+# WavPack, Shorten, MPEG-4 ALS and RealAudio Lossless.
+decoder=acelp_kelvin,apac,aptx,aptx_hd,bonk,dfpwm,dss_sp,hcom,misc4,msnsiren,osq,qoa,rka,sbc,siren,sonic,wavarc
+demuxer=apac,aptx,aptx_hd,bit,bonk,codec2,codec2raw,dfpwm,dss,epaf,hcom,laf,lc3,nistsphere,nsp,osq,pvf,qoa,rka,sbc,sds,sdx,sln,wavarc
+parser=misc4,sbc
+
+# A second ASF demuxer, only ever used when asked for by name.
+demuxer=asf_o
+
+# Protocols a library never names.
+protocol=gopher,gophers,icecast,ipfs_gateway,ipns_gateway,md5,mmsh,mmst,prompeg,sctp,tee,unix
