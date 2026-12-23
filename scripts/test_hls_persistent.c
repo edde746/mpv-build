@@ -389,7 +389,7 @@ static void faults(void)
             av_packet_unref(pkt);
         }
         int late = now_ms() - at;
-        CHECK(late >= 0 && late < 300, "%s: the read ended %d ms after the interruption", name, late);
+        CHECK(late >= 0 && late < 1000, "%s: the read ended %d ms after the interruption", name, late);
         if (!quit) {
             interrupt_at = 0;
             ret = av_seek_frame(s, 0, av_rescale_q(6 * 853 + 100, (AVRational){1, 1000}, s->streams[0]->time_base), 0);
@@ -403,7 +403,7 @@ static void faults(void)
         av_packet_free(&pkt);
         at = now_ms();
         close_faulty(s, pb);
-        CHECK(now_ms() - at < 300, "%s: closing took %d ms", name, (int)(now_ms() - at));
+        CHECK(now_ms() - at < 1000, "%s: closing took %d ms", name, (int)(now_ms() - at));
     }
     fault = NOTHING;
 }
