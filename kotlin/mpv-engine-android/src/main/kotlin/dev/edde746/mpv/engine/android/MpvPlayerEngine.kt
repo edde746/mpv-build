@@ -481,9 +481,8 @@ public class MpvPlayerEngine(
     /** A stall check waits on the executor: a busy executor gets one, not a backlog. */
     private val stallCheckQueued = AtomicBoolean()
 
-    /** The last look [checkDecodeStall] took, and since when (`System.nanoTime`) it has been the same; executor-only. */
-    private var stallSample: GpuVoPolicy.DecodeSample? = null
-    private var stallSampleSince = 0L
+    /** How long [checkDecodeStall]'s looks have been the same; executor-only. */
+    private val stallClock = GpuVoPolicy.DecodeStallClock()
 
     /** [args] as a command on [player], false when there's none or mpv refuses it (logged). */
     private fun mpvCommand(args: List<String>): Boolean = mpvCall(args.joinToString(" ")) { it.command(*args.toTypedArray()) }
@@ -1968,7 +1967,7 @@ public class MpvPlayerEngine(
 
     /** Looks at the file that just loaded every [STALL_SAMPLE_MS] until it ends ([checkDecodeStall]). */
     private fun watchDecodeStall() {
-        stallSample = null
+        stallClock.reset()
         if (stallTick != null || player == null) return
         stallTick = statsClock.scheduleWithFixedDelay({ queueStallCheck() }, STALL_SAMPLE_MS, STALL_SAMPLE_MS, TimeUnit.MILLISECONDS)
     }
@@ -1976,7 +1975,7 @@ public class MpvPlayerEngine(
     private fun stopDecodeStallWatch() {
         stallTick?.cancel(false)
         stallTick = null
-        stallSample = null
+        stallClock.reset()
     }
 
     /** A [statsClock] tick: queues a stall check unless one still waits; a released engine's tick stops itself. */
@@ -2001,6 +2000,7 @@ public class MpvPlayerEngine(
         // Unavailable until playback is initialized, when the first frame is due as well.
         val restartPending = p.getFlag("seeking") ?: true
         val pausedForCache = p.getFlag("paused-for-cache") == true
+        val videoWaiting = GpuVoPolicy.videoWaiting(cache?.seconds, demuxerIdle = p.getFlag("demuxer-cache-idle") == true)
         // mpv's own: the state of a live stream that ended says it buffers.
         val eof = p.getFlag("eof-reached") == true
         val sample = synchronized(stateLock) {
@@ -2013,23 +2013,13 @@ public class MpvPlayerEngine(
                 restartPending = restartPending,
                 paused = state.paused || lifecycle.held,
                 pausedForCache = pausedForCache,
+                videoWaiting = videoWaiting,
                 eof = eof,
             )
         }
-        val now = System.nanoTime()
-        if (sample != stallSample) {
-            stallSample = sample
-            stallSampleSince = now
-        }
-        val unchanged = (now - stallSampleSince) / 1e9
+        val unchanged = stallClock.unchangedSeconds(sample, System.nanoTime())
         val hwdec = p.getString("hwdec")
-        val decision = GpuVoPolicy.decodeStall(
-            sample,
-            unchanged,
-            cache?.seconds,
-            demuxerIdle = p.getFlag("demuxer-cache-idle") == true,
-            hardwareAllowed = hwdec != "no",
-        )
+        val decision = GpuVoPolicy.decodeStall(sample, unchanged, hardwareAllowed = hwdec != "no")
         if (decision == GpuVoPolicy.DecodeStall.NONE) return
         val stall = String.format(
             Locale.ROOT,
@@ -2042,7 +2032,7 @@ public class MpvPlayerEngine(
             // The reload: an exact seek to the current position, which repeats a seek still waiting for its frame.
             p.command("seek", "0", "relative+exact")
             setGpuVoRequirement(GpuVoPolicy.REASON_SW_DECODE, true)
-            stallSample = null
+            stallClock.reset()
         } else {
             stopDecodeStallWatch()
             val error = EngineError("Video decoding stalled: no frame for ${unchanged.toInt()} s", kind = EngineErrorKind.DECODE)
