@@ -454,20 +454,30 @@ object GpuVoPolicy {
      * the open, after a seek or mid-file.
      *
      * A stall: no new frame and no packet taken for [DECODE_STALL_SECONDS] while a frame is due (a load or a seek
-     * waiting for its first frame, which mpv decodes paused too, or playback not paused), with at least
-     * [DECODE_STALL_MIN_CACHE_SECONDS] of video packets waiting. Never one: the user's pause once the first frame is
-     * shown, buffering (`paused-for-cache`, or less than [DECODE_STALL_MIN_CACHE_SECONDS] of video ahead: a slow
-     * network, a seek into an empty cache), no video read ahead ([videoCacheSeconds] null: an audio-only file, cover
-     * art, a video stream that has ended) and the end of the file. A slow decoder (software, or an exact seek decoding
+     * waiting for its first frame, which mpv decodes paused too, or playback not paused), with video packets waiting
+     * and the source ruled out as the wait: [DECODE_STALL_MIN_CACHE_SECONDS] of video ahead, or a demuxer that wants no
+     * more ([demuxerIdle], `demuxer-cache-idle`: its read-ahead is full or it reached the file's end). A download read
+     * straight off the device stops at one second ahead and reads on at half a second, so a stuck decoder may leave it
+     * anywhere between the two. Never one: the user's pause once the first frame is shown, buffering
+     * (`paused-for-cache`, or little video ahead of a demuxer still reading: a slow network, a seek into an empty
+     * cache), no video waiting ([videoCacheSeconds] null or 0: an audio-only file, cover art, a video stream that has
+     * ended) and the end of the file. A slow decoder (software, or an exact seek decoding
      * up to its target) keeps taking packets, so it never counts; a video whose frames are [DECODE_STALL_SECONDS] apart
      * would.
      *
      * A stuck decoder that may be hardware ([hardwareAllowed]: the file's `hwdec` is not `no`) gives way to software
      * decode on the GL vo ([DecodeStall.SOFTWARE]); a software one fails the file ([DecodeStall.FAIL]).
      */
-    fun decodeStall(sample: DecodeSample, unchangedSeconds: Double, videoCacheSeconds: Double?, hardwareAllowed: Boolean): DecodeStall = when {
+    fun decodeStall(
+        sample: DecodeSample,
+        unchangedSeconds: Double,
+        videoCacheSeconds: Double?,
+        demuxerIdle: Boolean,
+        hardwareAllowed: Boolean,
+    ): DecodeStall = when {
         sample.eof || sample.pausedForCache || (sample.paused && !sample.restartPending) -> DecodeStall.NONE
-        videoCacheSeconds == null || videoCacheSeconds < DECODE_STALL_MIN_CACHE_SECONDS -> DecodeStall.NONE
+        videoCacheSeconds == null || videoCacheSeconds <= 0 -> DecodeStall.NONE
+        videoCacheSeconds < DECODE_STALL_MIN_CACHE_SECONDS && !demuxerIdle -> DecodeStall.NONE
         unchangedSeconds < DECODE_STALL_SECONDS -> DecodeStall.NONE
         hardwareAllowed -> DecodeStall.SOFTWARE
         else -> DecodeStall.FAIL
@@ -476,7 +486,7 @@ object GpuVoPolicy {
     /** Far beyond a working decoder's first frame: under 4 s on the emulator through every fallback, in software. */
     const val DECODE_STALL_SECONDS = 10.0
 
-    /** Seconds of video packets ahead that rule the source out as what the decoder waits for. */
+    /** Seconds of video packets ahead that rule out a source still being read as what the decoder waits for. */
     const val DECODE_STALL_MIN_CACHE_SECONDS = 1.0
 
     /** P5 to reshape on gpu-next: [needsDvReshaping], [softwareDecodeNeedsDvReshaping]. */

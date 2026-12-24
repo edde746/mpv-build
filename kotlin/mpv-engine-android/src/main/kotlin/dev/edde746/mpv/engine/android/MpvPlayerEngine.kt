@@ -2023,7 +2023,13 @@ public class MpvPlayerEngine(
         }
         val unchanged = (now - stallSampleSince) / 1e9
         val hwdec = p.getString("hwdec")
-        val decision = GpuVoPolicy.decodeStall(sample, unchanged, cache?.seconds, hardwareAllowed = hwdec != "no")
+        val decision = GpuVoPolicy.decodeStall(
+            sample,
+            unchanged,
+            cache?.seconds,
+            demuxerIdle = p.getFlag("demuxer-cache-idle") == true,
+            hardwareAllowed = hwdec != "no",
+        )
         if (decision == GpuVoPolicy.DecodeStall.NONE) return
         val stall = String.format(
             Locale.ROOT,
