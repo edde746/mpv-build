@@ -54,8 +54,10 @@ args_libplacebo="-Dvulkan=disabled -Ddemos=false"
 # No build date: mpv would stamp __DATE__/__TIME__ into libmpv.so, and a
 # rebuild of a published content key has to reproduce its bytes (keys.py
 # publish-assets checks). The linux driver passes the same flag. HTTP goes
-# through FFmpeg on every platform, never mpv's libcurl backend.
-args_mpv="--default-library shared -Diconv=disabled -Dlua=enabled -Dlibmpv=true -Dcplayer=false -Dmanpage-build=disabled -Dbuild-date=false -Dlibcurl=disabled -Dsubrandr=disabled"
+# through FFmpeg on every platform, never mpv's libcurl backend. b_lundef: mpv
+# turns it off, and libmpv.so then links with a symbol nothing defines, which
+# only dlopen on a device refuses.
+args_mpv="--default-library shared -Db_lundef=true -Diconv=disabled -Dlua=enabled -Dlibmpv=true -Dcplayer=false -Dmanpage-build=disabled -Dbuild-date=false -Dlibcurl=disabled -Dsubrandr=disabled"
 
 # --enable-pthreads: configure fails when it finds no threads, instead of
 # building a libass that renders on one.
