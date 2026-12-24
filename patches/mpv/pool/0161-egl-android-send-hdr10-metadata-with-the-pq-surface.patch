@@ -1,0 +1,196 @@
+Subject: [PATCH] egl_android: send HDR10 metadata with the bt2020-pq surface
+
+The bt2020-pq window surface (0134) only flags the buffers' dataspace. With no
+HDR metadata attached, SurfaceFlinger tone maps the PQ signal against its
+default content peak of 1000 nits, and the display never learns the mastering
+display or MaxCLL/MaxFALL. On the MediaCodec plane the decoder carries that
+metadata to the display itself; the GL path, which user shaders force, lost it,
+although FFmpeg patch 0040 tags MediaCodec frames with it.
+
+Send the video's static HDR10 metadata through eglSurfaceAttrib
+(EGL_EXT_surface_SMPTE2086_metadata, EGL_EXT_surface_CTA861_3_metadata) before
+the swap whenever it changes; Android applies it to the buffers queued from
+then on. Per-scene values are not compared, so dynamic metadata does not cause
+a send per frame.
+
+The native window keeps the last metadata it was given, for the next file and
+for the next EGL surface on it, and libEGL ignores EGL_DONT_CARE instead of
+clearing it. A video without metadata would be tone mapped with the previous
+one's. So both sets are always sent, and a missing one gets a value that
+changes nothing: SurfaceFlinger maps from min(mastering peak, MaxCLL) (Android
+12 on), so a missing half repeats the known one, and with neither both are its
+default of 1000 nits. 0, "unknown" to a display, would be a peak of 0 there.
+mpv's own guess for a video without a mastering display, PQ's 10000 nit
+ceiling, counts as missing: it would compress far harder than the default.
+
+On a Galaxy Tab S9 a BT.2020 PQ shader session reports the layer's HDR metadata
+types as SMPTE2086 | CTA861.3 instead of none.
+
+Originally-by: f0e <7321764+f0e@users.noreply.github.com>
+ (https://github.com/f0e/mpv-build/commit/0d811277cb344994f9abb28a971d58780dcbc659;
+ the values for missing metadata and the clamp are ours)
+
+diff --git a/video/out/opengl/context_android.c b/video/out/opengl/context_android.c
+--- a/video/out/opengl/context_android.c
++++ b/video/out/opengl/context_android.c
+@@ -15,13 +15,19 @@
+  * License along with mpv.  If not, see <http://www.gnu.org/licenses/>.
+  */
+ 
++#include <math.h>
++#include <string.h>
++
+ #include <EGL/egl.h>
+ #include <EGL/eglext.h>
++#include <libplacebo/colorspace.h>
+ 
+ #include "video/out/android_common.h"
+ #include "egl_helpers.h"
+ #include "common/common.h"
+ #include "context.h"
++#include "video/mp_image.h"
++#include "video/out/vo.h"
+ 
+ #ifndef EGL_GL_COLORSPACE_KHR
+ #define EGL_GL_COLORSPACE_KHR 0x309D
+@@ -30,16 +36,128 @@
+ #define EGL_GL_COLORSPACE_BT2020_PQ_EXT 0x3340
+ #endif
+ 
++// EGL_EXT_surface_SMPTE2086_metadata / EGL_EXT_surface_CTA861_3_metadata
++#ifndef EGL_SMPTE2086_DISPLAY_PRIMARY_RX_EXT
++#define EGL_SMPTE2086_DISPLAY_PRIMARY_RX_EXT 0x3341
++#define EGL_SMPTE2086_DISPLAY_PRIMARY_RY_EXT 0x3342
++#define EGL_SMPTE2086_DISPLAY_PRIMARY_GX_EXT 0x3343
++#define EGL_SMPTE2086_DISPLAY_PRIMARY_GY_EXT 0x3344
++#define EGL_SMPTE2086_DISPLAY_PRIMARY_BX_EXT 0x3345
++#define EGL_SMPTE2086_DISPLAY_PRIMARY_BY_EXT 0x3346
++#define EGL_SMPTE2086_WHITE_POINT_X_EXT 0x3347
++#define EGL_SMPTE2086_WHITE_POINT_Y_EXT 0x3348
++#define EGL_SMPTE2086_MAX_LUMINANCE_EXT 0x3349
++#define EGL_SMPTE2086_MIN_LUMINANCE_EXT 0x334A
++#endif
++#ifndef EGL_METADATA_SCALING_EXT
++#define EGL_METADATA_SCALING_EXT 50000
++#endif
++#ifndef EGL_CTA861_3_MAX_CONTENT_LIGHT_LEVEL_EXT
++#define EGL_CTA861_3_MAX_CONTENT_LIGHT_LEVEL_EXT 0x3360
++#define EGL_CTA861_3_MAX_FRAME_AVERAGE_LEVEL_EXT 0x3361
++#endif
++
++// The ceiling of PQ, and the peak SurfaceFlinger assumes for a PQ buffer
++// without metadata.
++#define PQ_MAX_NITS 10000.0f
++#define DEFAULT_PEAK_NITS 1000.0f
++
+ struct priv {
+     struct GL gl;
+     EGLDisplay egl_display;
+     EGLContext egl_context;
+     EGLSurface egl_surface;
++
++    // The video's HDR metadata last sent with the bt2020-pq surface
++    bool send_hdr;
++    bool hdr_sent;
++    struct pl_hdr_metadata hdr;
+ };
+ 
++// Clamped to PQ's range: MaxCLL is any 16-bit number in the bitstream, and a
++// scaled 65535 does not fit EGLint.
++static EGLint egl_metadata_value(float v)
++{
++    return lrintf(MPCLAMP(v, 0.0f, PQ_MAX_NITS) * EGL_METADATA_SCALING_EXT);
++}
++
++static bool hdr_static_equal(const struct pl_hdr_metadata *a,
++                             const struct pl_hdr_metadata *b)
++{
++    return !memcmp(&a->prim, &b->prim, sizeof(a->prim)) &&
++           a->min_luma == b->min_luma && a->max_luma == b->max_luma &&
++           a->max_cll == b->max_cll && a->max_fall == b->max_fall;
++}
++
++// Attach the video's static HDR10 metadata to the buffers eglSwapBuffers queues
++// from here on.
++//
++// The window keeps what it was last given, across files and across EGL
++// surfaces, and EGL has no way to take it back. So a file always sends both
++// sets, and what it lacks is filled in with values that leave SurfaceFlinger,
++// which tone maps from min(mastering peak, MaxCLL), where it would be without
++// them: on the one that is known, or on its own default.
++static void update_hdr_metadata(struct ra_ctx *ctx)
++{
++    struct priv *p = ctx->priv;
++    struct vo *vo = ctx->vo;
++    if (!p->send_hdr)
++        return;
++
++    mp_mutex_lock(&vo->params_mutex);
++    bool have_params = vo->params;
++    struct pl_hdr_metadata hdr = {0};
++    if (have_params)
++        hdr = vo->params->color.hdr;
++    mp_mutex_unlock(&vo->params_mutex);
++
++    if (!have_params || (p->hdr_sent && hdr_static_equal(&hdr, &p->hdr)))
++        return;
++    p->hdr = hdr;
++    p->hdr_sent = true;
++
++    // mpv guesses a mastering display at PQ's ceiling for a video without one.
++    bool has_mastering = hdr.max_luma > 0 && hdr.max_luma < PQ_MAX_NITS;
++    bool has_cll = hdr.max_cll > 0;
++    float peak = has_mastering ? hdr.max_luma :
++                 has_cll ? hdr.max_cll : DEFAULT_PEAK_NITS;
++    float black = has_mastering ? hdr.min_luma : 0;
++    float cll = has_cll ? hdr.max_cll : peak;
++    struct pl_raw_primaries prim = hdr.prim;
++    if (!pl_primaries_valid(&prim))
++        prim = *pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020);
++
++    const struct { EGLint attr; float v; } md[] = {
++        {EGL_SMPTE2086_DISPLAY_PRIMARY_RX_EXT, prim.red.x},
++        {EGL_SMPTE2086_DISPLAY_PRIMARY_RY_EXT, prim.red.y},
++        {EGL_SMPTE2086_DISPLAY_PRIMARY_GX_EXT, prim.green.x},
++        {EGL_SMPTE2086_DISPLAY_PRIMARY_GY_EXT, prim.green.y},
++        {EGL_SMPTE2086_DISPLAY_PRIMARY_BX_EXT, prim.blue.x},
++        {EGL_SMPTE2086_DISPLAY_PRIMARY_BY_EXT, prim.blue.y},
++        {EGL_SMPTE2086_WHITE_POINT_X_EXT, prim.white.x},
++        {EGL_SMPTE2086_WHITE_POINT_Y_EXT, prim.white.y},
++        {EGL_SMPTE2086_MAX_LUMINANCE_EXT, peak},
++        {EGL_SMPTE2086_MIN_LUMINANCE_EXT, black},
++        {EGL_CTA861_3_MAX_CONTENT_LIGHT_LEVEL_EXT, cll},
++        {EGL_CTA861_3_MAX_FRAME_AVERAGE_LEVEL_EXT, hdr.max_fall},
++    };
++    bool ok = true;
++    for (int i = 0; i < MP_ARRAY_SIZE(md); i++) {
++        ok &= eglSurfaceAttrib(p->egl_display, p->egl_surface, md[i].attr,
++                               egl_metadata_value(md[i].v));
++    }
++
++    MP_VERBOSE(ctx, "HDR surface metadata: mastering %.4f-%.0f nits%s, "
++               "MaxCLL %.0f%s, MaxFALL %.0f%s\n",
++               black, peak, has_mastering ? "" : " (none in the video)",
++               cll, has_cll ? "" : " (none in the video)",
++               hdr.max_fall, ok ? "" : ", rejected by EGL");
++}
++
+ static void android_swap_buffers(struct ra_ctx *ctx)
+ {
+     struct priv *p = ctx->priv;
++    update_hdr_metadata(ctx);
+     eglSwapBuffers(p->egl_display, p->egl_surface);
+ }
+ 
+@@ -94,7 +212,10 @@
+             surface_attribs[0] = EGL_GL_COLORSPACE_KHR;
+             surface_attribs[1] = EGL_GL_COLORSPACE_BT2020_PQ_EXT;
+             surface_attribs[2] = EGL_NONE;
+-            MP_VERBOSE(ctx, "Creating BT.2020 PQ window surface.\n");
++            p->send_hdr = strstr(exts, "EGL_EXT_surface_SMPTE2086_metadata") &&
++                          strstr(exts, "EGL_EXT_surface_CTA861_3_metadata");
++            MP_VERBOSE(ctx, "Creating BT.2020 PQ window surface (HDR metadata: "
++                       "%s).\n", p->send_hdr ? "yes" : "unsupported");
+         } else {
+             MP_WARN(ctx, "bt2020-pq surface requested but "
+                     "EGL_EXT_gl_colorspace_bt2020_pq is unavailable; "

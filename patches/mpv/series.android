@@ -48,3 +48,6 @@
 # White subtitles far too bright over HDR video on some TVs: an option, off by
 # default.
 0160-vo-mediacodec-osd-brightness-over-hdr-video.patch
+# The PQ window surface user shaders draw to carried no HDR10 metadata, so the
+# system tone mapped it as 1000 nit content.
+0161-egl-android-send-hdr10-metadata-with-the-pq-surface.patch

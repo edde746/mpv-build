@@ -241,6 +241,7 @@ header says what it covers. "PR" is `ci.yml`, "main" is `publish.yml`.
 | `test_build_process.sh` | the Swift driver's process launch: output capture and exit codes | main |
 | `platforms/linux/test.sh` | the linux driver's build plan and configure flags, all tools stubbed | PR |
 | `platforms/windows/test_pin_packages.py` (python3) | `pin_packages.py` rewrites winbuild's packages onto the pins | PR |
+| `test_android_hdr_surface_metadata.sh` | the HDR10 metadata sent with the bt2020-pq EGL surface: sent only on change, and a video that lacks some or all of it replaces the previous video's (patch 0161) | PR, main |
 | `test_ao_avfoundation_fallback.sh` | AVPlayer sink: PCM fallback, no-resource-request log, clock anchor, audio after an EOF, a player that ran dry plays on; the test drives the clock and feed ticks (macOS) | PR |
 | `test_ao_avfoundation_pcm_clock.sh` | PCM sink: the clock starts over audio the renderer holds, an automatic flush gives the renderer the audio it had not played again, each sample once and at its old time, playing, paused or at EOF, without a rate change, a clock stopped from outside is left to the player, a reset after EOF stops it, a notification after uninit finds no AO, a core without audio is asked every 50 ms and not while paused (patches 0058, 0059, 0061; macOS) | PR |
 | `test_ao_audiounit_no_layout.sh` | AudioUnit output: on a route without a channel layout a stereo grant opens and a surround grant still fails; an unreadable layout is freed once (patch 0060; macOS, as Mac Catalyst) | PR |
