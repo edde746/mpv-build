@@ -578,48 +578,60 @@ class GpuVoPolicyTest {
     @Test
     fun aDecoderStuckForTheLimitWithVideoWaitingEndsInSoftwareThenInAnError() {
         val n = DECODE_STALL_SECONDS
-        assertEquals("just under the limit", DecodeStall.NONE, GpuVoPolicy.decodeStall(playing, n - 0.1, 8.0, hardwareAllowed = true))
-        assertEquals("at the limit", DecodeStall.SOFTWARE, GpuVoPolicy.decodeStall(playing, n, 8.0, hardwareAllowed = true))
+        assertEquals("just under the limit", DecodeStall.NONE, GpuVoPolicy.decodeStall(playing, n - 0.1, 8.0, demuxerIdle = false, hardwareAllowed = true))
+        assertEquals("at the limit", DecodeStall.SOFTWARE, GpuVoPolicy.decodeStall(playing, n, 8.0, demuxerIdle = false, hardwareAllowed = true))
         assertEquals(
             "just enough video waiting",
             DecodeStall.SOFTWARE,
-            GpuVoPolicy.decodeStall(playing, n + 0.1, DECODE_STALL_MIN_CACHE_SECONDS, hardwareAllowed = true),
+            GpuVoPolicy.decodeStall(playing, n + 0.1, DECODE_STALL_MIN_CACHE_SECONDS, demuxerIdle = false, hardwareAllowed = true),
         )
         assertEquals(
             "just too little video waiting: the source is the wait",
             DecodeStall.NONE,
-            GpuVoPolicy.decodeStall(playing, n + 0.1, DECODE_STALL_MIN_CACHE_SECONDS - 0.1, hardwareAllowed = true),
+            GpuVoPolicy.decodeStall(playing, n + 0.1, DECODE_STALL_MIN_CACHE_SECONDS - 0.1, demuxerIdle = false, hardwareAllowed = true),
         )
-        assertEquals("software stuck too: the player's error", DecodeStall.FAIL, GpuVoPolicy.decodeStall(playing, n, 8.0, hardwareAllowed = false))
+        assertEquals("software stuck too: the player's error", DecodeStall.FAIL, GpuVoPolicy.decodeStall(playing, n, 8.0, demuxerIdle = false, hardwareAllowed = false))
+    }
+
+    @Test
+    fun aDemuxerThatWantsNoMoreRulesTheSourceOut() {
+        val waiting = playing.copy(restartPending = true)
+        fun stall(videoCacheSeconds: Double?, demuxerIdle: Boolean) =
+            GpuVoPolicy.decodeStall(waiting, DECODE_STALL_SECONDS, videoCacheSeconds, demuxerIdle, hardwareAllowed = true)
+        assertEquals("a download between its half second and its second of read-ahead", DecodeStall.SOFTWARE, stall(0.9, demuxerIdle = true))
+        assertEquals("the last frames of a file", DecodeStall.SOFTWARE, stall(0.1, demuxerIdle = true))
+        assertEquals("a slow network, still reading", DecodeStall.NONE, stall(0.9, demuxerIdle = false))
+        assertEquals("every packet taken: nothing left to decode", DecodeStall.NONE, stall(0.0, demuxerIdle = true))
+        assertEquals("no video read ahead", DecodeStall.NONE, stall(null, demuxerIdle = true))
     }
 
     @Test
     fun aLoadOrSeekWaitingForItsFirstFrameStallsPausedOrNot() {
         val waiting = playing.copy(restartPending = true)
-        assertEquals(DecodeStall.NONE, GpuVoPolicy.decodeStall(waiting, DECODE_STALL_SECONDS - 0.1, 8.0, hardwareAllowed = true))
-        assertEquals(DecodeStall.SOFTWARE, GpuVoPolicy.decodeStall(waiting, DECODE_STALL_SECONDS, 8.0, hardwareAllowed = true))
+        assertEquals(DecodeStall.NONE, GpuVoPolicy.decodeStall(waiting, DECODE_STALL_SECONDS - 0.1, 8.0, demuxerIdle = false, hardwareAllowed = true))
+        assertEquals(DecodeStall.SOFTWARE, GpuVoPolicy.decodeStall(waiting, DECODE_STALL_SECONDS, 8.0, demuxerIdle = false, hardwareAllowed = true))
         assertEquals(
             "mpv decodes a load's or a seek's first frame paused too",
             DecodeStall.SOFTWARE,
-            GpuVoPolicy.decodeStall(waiting.copy(paused = true), DECODE_STALL_SECONDS, 8.0, hardwareAllowed = true),
+            GpuVoPolicy.decodeStall(waiting.copy(paused = true), DECODE_STALL_SECONDS, 8.0, demuxerIdle = false, hardwareAllowed = true),
         )
     }
 
     @Test
     fun nothingDueOrTheSourceAsTheWaitIsNeverAStall() {
         val long = DECODE_STALL_SECONDS * 100
-        assertEquals("the user's pause", DecodeStall.NONE, GpuVoPolicy.decodeStall(playing.copy(paused = true), long, 8.0, hardwareAllowed = true))
+        assertEquals("the user's pause", DecodeStall.NONE, GpuVoPolicy.decodeStall(playing.copy(paused = true), long, 8.0, demuxerIdle = false, hardwareAllowed = true))
         assertEquals(
             "buffering on a slow network",
             DecodeStall.NONE,
-            GpuVoPolicy.decodeStall(playing.copy(pausedForCache = true), long, 8.0, hardwareAllowed = true),
+            GpuVoPolicy.decodeStall(playing.copy(pausedForCache = true), long, 8.0, demuxerIdle = false, hardwareAllowed = true),
         )
         assertEquals(
             "a seek into an empty cache",
             DecodeStall.NONE,
-            GpuVoPolicy.decodeStall(playing.copy(restartPending = true), long, 0.0, hardwareAllowed = true),
+            GpuVoPolicy.decodeStall(playing.copy(restartPending = true), long, 0.0, demuxerIdle = false, hardwareAllowed = true),
         )
-        assertEquals("an audio-only file: no video read ahead", DecodeStall.NONE, GpuVoPolicy.decodeStall(playing, long, null, hardwareAllowed = true))
-        assertEquals("the end of the file", DecodeStall.NONE, GpuVoPolicy.decodeStall(playing.copy(eof = true), long, 8.0, hardwareAllowed = true))
+        assertEquals("an audio-only file: no video read ahead", DecodeStall.NONE, GpuVoPolicy.decodeStall(playing, long, null, demuxerIdle = false, hardwareAllowed = true))
+        assertEquals("the end of the file", DecodeStall.NONE, GpuVoPolicy.decodeStall(playing.copy(eof = true), long, 8.0, demuxerIdle = false, hardwareAllowed = true))
     }
 }
