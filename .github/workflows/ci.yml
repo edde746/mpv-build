@@ -156,6 +156,7 @@ jobs:
                 subprocess.run(['bash', 'scripts/test_demux_mkv_bisect.sh', str(dest)], check=True)
                 subprocess.run(['bash', 'scripts/test_demux_programs.sh', str(dest)], check=True)
                 subprocess.run(['bash', 'scripts/test_demux_hls_master.sh', str(dest)], check=True)
+                subprocess.run(['bash', 'scripts/test_sub_rtl_order.sh', str(dest)], check=True)
                 subprocess.run(['bash', 'scripts/test_sub_redecode.sh', str(dest)], check=True)
                 subprocess.run(['bash', 'scripts/test_sd_ass_resize.sh', str(dest)], check=True)
                 subprocess.run(['bash', 'scripts/test_av_log_routing.sh', str(dest)], check=True)

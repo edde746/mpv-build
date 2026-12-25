@@ -312,6 +312,7 @@ header says what it covers. "PR" is `ci.yml`, "main" is `publish.yml`.
 | `test_player_release_held_frame.sh` | ending a file frees the decoder before the next opens (patch 0139) | PR, main |
 | `test_sd_ass_resize.sh` | subtitles are drawn for the new size and margins also if those changed in a render that had nothing to draw (patch 0263) | PR, main |
 | `test_seek_interrupt.sh` | a seek ends a read over HTTP(S) that waits for a silent or absent server at once, the stream reads on afterwards, a slow connection is kept, repeated seeks open about one connection a second, and a fragment of an MP4 whose header an interrupted read cut off is read again (mpv patch 0259, FFmpeg patch 0049; builds a minimal host FFmpeg with OpenSSL) | PR, main |
+| `test_sub_rtl_order.sh` | with `--sub-vsfilter-bidi-compat=yes`, a track whose right-to-left lines are in logical order is told from one written for left-to-right players (patch 0264) | PR, main |
 | `test_sub_redecode.sh` | after a change of the subtitle style every line still on screen comes back, not only the last one (patch 0261) | PR, main |
 | `test_spdif_truehd_branch.sh` | TrueHD units keep their IEC 61937 carrier offsets across seamless-branch timing jumps (patch 0039) | PR, main |
 | `test_tcp_family_lookup.sh` | per-family hostname lookup and connection race (patch 0029) | PR, main |
