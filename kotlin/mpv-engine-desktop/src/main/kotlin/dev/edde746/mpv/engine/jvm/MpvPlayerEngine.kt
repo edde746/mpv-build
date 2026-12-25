@@ -924,6 +924,7 @@ public class MpvPlayerEngine internal constructor(
                 subtitleCodec = string
                 applySubtitlePlacement()
             }
+            "vo-configured" -> if (format == MpvFfi.MPV_FORMAT_FLAG() && data.address() != 0L && data.get(ValueLayout.JAVA_INT, 0) == 0) host.videoGone()
             "video-target-params" -> update { outputRange(MpvState.outputRange(string)) }
             "video-params" -> {
                 host.videoParams(string)
@@ -1101,6 +1102,8 @@ public class MpvPlayerEngine internal constructor(
                     "current-tracks/sub/codec" to MpvFfi.MPV_FORMAT_STRING(),
                     // The colour space mpv renders to for the display: what the display gets (HDR or SDR).
                     "video-target-params" to MpvFfi.MPV_FORMAT_STRING(),
+                    // mpv has a video output: false once nothing with a picture plays (VideoHost.videoGone).
+                    "vo-configured" to MpvFfi.MPV_FORMAT_FLAG(),
                     // The audio output in use: `null` once mpv fell back from a device that failed (AudioRecovery).
                     "current-ao" to MpvFfi.MPV_FORMAT_STRING(),
                 )

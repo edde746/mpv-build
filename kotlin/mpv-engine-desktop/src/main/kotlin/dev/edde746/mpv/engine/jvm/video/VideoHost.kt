@@ -79,6 +79,9 @@ internal interface VideoHost {
     /** mpv reports the source's `video-params` (its JSON; null while there is no video), on the mpv thread. */
     fun videoParams(json: String?) {}
 
+    /** mpv closed its video output (stopped, or a file without a picture), on the mpv thread; not between two videos. */
+    fun videoGone() {}
+
     /** A file started playing or a seek landed (mpv's playback-restart), on the mpv thread. */
     fun playbackRestarted() {}
 
