@@ -32,8 +32,9 @@ public object MpvLoad {
     /**
      * The file's own values as mpv's properties, every one on every load: its title (`force-media-title`), where it
      * starts (`start`, seconds), the lavf demuxer it opens with instead of probing (`demuxer-lavf-format`) and lavf's
-     * options, here the hls demuxer's first segment of a live playlist (`demuxer-lavf-o`, a live rewind's
-     * `live_start_index`). Where the request has none, the property's own "unset": `start=none`, an empty string for
+     * options (`demuxer-lavf-o`), here the hls demuxer's first segment of a live playlist (a live rewind's
+     * `live_start_index`) and how it asks for the segments again of a transcode or of a stream over HTTP that isn't
+     * live ([SEGMENT_RECONNECT]). Where the request has none, the property's own "unset": `start=none`, an empty string for
      * the others.
      *
      * A live file ([LoadRequest.live]) goes on after a stall only with [LIVE_BUFFER_SECONDS] buffered
@@ -59,7 +60,11 @@ public object MpvLoad {
         "start" to (request.startSeconds.takeIf { it > 0 }?.let(::seconds) ?: "none"),
         "demuxer-lavf-format" to request.demuxerFormat.orEmpty(),
         "demuxer-lavf-o" to listOfNotNull(
-            TRANSCODE_RECONNECT.takeIf { request.server?.transcode == true },
+            when {
+                request.server != null -> TRANSCODE_RECONNECT.takeIf { request.server.transcode }
+                !request.live && overHttp(request.url) -> SEGMENT_RECONNECT
+                else -> null
+            },
             request.liveStartIndex?.let { "live_start_index=$it" },
         ).joinToString(","),
         "cache-pause-initial" to
@@ -109,7 +114,7 @@ public object MpvLoad {
      *   failed load: a server waiting for its disk to spin up answers a later request, the disk having gone on
      *   meanwhile. A transcode's segments are read by lavf's hls demuxer, past mpv's stream layer and its reconnects,
      *   and the demuxer asks for the segment again by its own (`demuxer-lavf-o`, in [fileProperties]). Any other file
-     *   has mpv's 60, and no such reconnects.
+     *   has mpv's 60, and no such reconnects but those of its segments.
      * - The stream ring (`stream-buffer-size`): for direct play of a server's stream as [streamBufferBytes] sizes it
      *   from the container and bitrate the server gives; for any other file over HTTP whose path ends `.mp4`, `.m4v`
      *   or `.mov` as for a QuickTime file of unknown bitrate; else mpv's own 128 KiB.
@@ -170,12 +175,26 @@ public object MpvLoad {
             "reconnect_delay_max=600,reconnect_delay_cap=5,reconnect_delay_total_max=500"
     private const val TRANSCODE_RECONNECT =
         "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_cap=5,reconnect_delay_total_max=247"
+
+    /**
+     * lavf's hls demuxer skips a segment it can't load and asks for the next at once, so a server that refuses for
+     * three seconds would cost minutes of the film. A segment is asked for again on a network error, a 429 and a 5xx,
+     * after 0, 1 and then every 2 seconds, for 30 seconds in all; then it is skipped, and those after it that fail too
+     * without another wait (mpv-build's FFmpeg patch 0089), so a server that stays away ends the file. Any other 4xx
+     * is final. A live playlist moves on meanwhile, so a live file has none of it. The value is quoted for mpv's list,
+     * whose separator it holds.
+     */
+    private const val SEGMENT_RECONNECT =
+        "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=\"429,5xx\"," +
+            "reconnect_delay_max=30,reconnect_delay_cap=2,reconnect_delay_total_max=30"
     private val QUICKTIME_EXTENSIONS = listOf(".mp4", ".m4v", ".mov")
 
+    private fun overHttp(url: String): Boolean =
+        url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)
+
     private fun quickTimeOverHttp(url: String): Boolean {
-        val lower = url.lowercase()
-        val path = lower.substringBefore('?').substringBefore('#')
-        return (lower.startsWith("http://") || lower.startsWith("https://")) && QUICKTIME_EXTENSIONS.any(path::endsWith)
+        val path = url.lowercase().substringBefore('?').substringBefore('#')
+        return overHttp(url) && QUICKTIME_EXTENSIONS.any(path::endsWith)
     }
 
     /** Three 2-s segments: the hold-back HLS asks of a client (RFC 8216, 6.3.3). */
