@@ -4,3 +4,7 @@
 # Every group but android: a MediaCodec that starts failing mid-stream rarely
 # recovers, and waiting out its error burst only delays the software fallback.
 0025-vd-lavc-recover-hwdec-after-decode-error-burst.patch
+# An output that refuses a track's DTS-HD bitstream is offered the DTS core in it
+# before mpv decodes: optical and ARC connections carry PCM in stereo only.
+# Android and Apple offer dts-hd without dts, where this changes nothing.
+0266-player-try-the-dts-core-before-pcm.patch

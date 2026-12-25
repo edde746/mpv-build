@@ -416,9 +416,9 @@ public class MpvPlayerEngine internal constructor(
 
     /**
      * Passthrough: mpv offers the formats the output takes undecoded ([MpvEngineOptions.passthroughCodecs]) and decodes
-     * the rest, and the audio an output refuses as it opens. In effect only while the audio is neither normalized,
-     * limited to stereo nor played at another speed than 1 ([AudioState.passesThrough]). Whether the playing audio goes
-     * out undecoded is [EngineState.audioPassthrough].
+     * the rest, and the audio an output refuses as it opens; of a refused DTS-HD track it tries the DTS core first. In
+     * effect only while the audio is neither normalized, limited to stereo nor played at another speed than 1
+     * ([AudioState.passesThrough]). Whether the playing audio goes out undecoded is [EngineState.audioPassthrough].
      */
     public fun setAudioPassthrough(enabled: Boolean) {
         post { reconcileAudio(audio.requestPassthrough(enabled)) }

@@ -134,6 +134,8 @@ jobs:
                 subprocess.run(['bash', 'scripts/test_ao_drain.sh', str(dest)], check=True)
               if component == 'mpv' and group != 'android':
                 subprocess.run(['bash', 'scripts/test_vd_hwdec_fallback.sh', str(dest)], check=True)
+              if component == 'mpv' and group in ('linux', 'windows'):
+                subprocess.run(['bash', 'scripts/test_audio_dts_core_fallback.sh', str(dest)], check=True)
               if component == 'mpv' and group == 'apple':
                 subprocess.run(['bash', 'scripts/test_ass_pixel_ids.sh', str(dest)], check=True)
                 # The player's half of the passthrough fallback: plain C, no
