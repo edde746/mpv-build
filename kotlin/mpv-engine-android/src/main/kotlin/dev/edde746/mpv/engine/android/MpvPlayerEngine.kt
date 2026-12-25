@@ -194,6 +194,8 @@ public class MpvPlayerEngine(
             "current-tracks/sub/codec" to PropertyFormat.String,
             // mpv-build's: vo_mediacodec cannot show the decoded frames and the video chain waits for a vo switch.
             "vo-format-rejected" to PropertyFormat.Flag,
+            // An automatic value set later (a profile, input.conf, a script) takes the engine's list too (androidHwdec).
+            "hwdec" to PropertyFormat.String,
         )
 
         private val ids = AtomicInteger()
@@ -700,7 +702,7 @@ public class MpvPlayerEngine(
      * `no`, the file's value is parked for the hold to give back.
      */
     private fun applyFileOptions(p: MpvPlayer, options: PlaybackOptions, live: Boolean) {
-        val hwdec = extraOptions["hwdec"] ?: userConfig["hwdec"] ?: options.hwdec
+        val hwdec = extraOptions["hwdec"] ?: userConfig["hwdec"]?.let(::androidHwdec) ?: options.hwdec
         requestedHwdec = hwdec
         val steady = if (options.cacheAutomatic) deviceBudget ?: DemuxerBudget(options.demuxerMaxBytes, options.demuxerMaxBackBytes) else null
         val budget = steady?.let { appliedBudget?.narrowedTo(it) ?: it }
@@ -708,7 +710,8 @@ public class MpvPlayerEngine(
         for ((name, value) in decoding) {
             when {
                 name in extraOptions -> Unit
-                name == "hwdec" && parkedHwdec != null -> parkedHwdec = value
+                // A mpv.conf value keeps the effective one the hold or remap parked, as an unheld load yields to it.
+                name == "hwdec" && parkedHwdec != null -> if (userConfig.appWrites(name)) parkedHwdec = value
                 p.getString(name) != value -> p.setAppProperty(name, value)
             }
         }
@@ -1503,6 +1506,8 @@ public class MpvPlayerEngine(
                 for ((name, value) in extraOptions) setOption(name, value)
             }
             player = p
+            // mpv.conf's effective value, before any file has a decoder to re-create.
+            remapAutomaticHwdec(p)
             event("started") { it.onStarted() }
             appliedDisplayFps = displayFps
             for (name in MpvLifecycle.DOUBLES) p.observeProperty(name, PropertyFormat.Double)
@@ -2044,13 +2049,23 @@ public class MpvPlayerEngine(
         }
     }
 
+    /**
+     * An automatic `hwdec` mpv holds now (mpv.conf, a profile, input.conf, a script) becomes the engine's list
+     * ([remapHwdec]); read again here, so a value written since the change stays.
+     */
+    private fun remapAutomaticHwdec(p: MpvPlayer) {
+        val remap = remapHwdec(p.getString("hwdec") ?: return, held = hwdecHoldReasons.isNotEmpty()) ?: return
+        remap.parked?.let { parkedHwdec = it }
+        p.setProperty("hwdec", remap.hwdec)
+    }
+
     /** Adds or drops a per-file reason to hold `hwdec` at `no`; parks the session's value on the first. */
     private fun holdHwdec(p: MpvPlayer, reason: String, hold: Boolean) {
         val changed = if (hold) hwdecHoldReasons.add(reason) else hwdecHoldReasons.remove(reason)
         if (!changed) return
         applyFramedrop(p)
         if (hold && parkedHwdec == null) {
-            parkedHwdec = p.getString("hwdec") ?: requestedHwdec ?: PlaybackOptions.SOFTWARE
+            parkedHwdec = androidHwdec(p.getString("hwdec") ?: requestedHwdec ?: PlaybackOptions.SOFTWARE)
             p.setProperty("hwdec", "no")
         } else if (!hold && hwdecHoldReasons.isEmpty()) {
             parkedHwdec?.let { p.setProperty("hwdec", it) }
@@ -2127,6 +2142,9 @@ public class MpvPlayerEngine(
                     outputRange(androidOutputRange())
                 }
                 "current-vo" -> log.i(TAG) { "current-vo=${change.string()}" }
+                "hwdec" -> if (change.string()?.let(::androidHwdec) != change.string()) {
+                    submit("hwdec remap") { player?.let(::remapAutomaticHwdec) }
+                }
                 "vo-format-rejected" -> if (change.flag() == true) {
                     submit("rejected format route") { setGpuVoRequirement(GpuVoPolicy.REASON_FORMAT_REJECTED, true) }
                 }
