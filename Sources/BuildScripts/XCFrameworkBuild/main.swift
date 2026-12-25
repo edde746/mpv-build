@@ -416,6 +416,15 @@ private class BuildFFMPEG: BaseBuild {
         try super.build(platform: platform, arch: arch)
         let buildURL = scratch(platform: platform, arch: arch)
         let prefix = thinDir(platform: platform, arch: arch)
+        // configure leaves a demuxer out without a word when a library it needs
+        // is missing (libxml2 for MPEG-DASH); scripts/check_demuxers.sh checks
+        // the other groups' builds.
+        let components = try String(
+            contentsOf: buildURL + "config_components.h", encoding: .utf8)
+        for demuxer in ["HLS", "DASH"]
+        where !components.contains("#define CONFIG_\(demuxer)_DEMUXER 1\n") {
+            fatalError("FFmpeg was configured without its \(demuxer) demuxer")
+        }
         let lldbFile = URL.currentDirectory + "LLDBInitFile"
         if let data = FileManager.default.contents(atPath: lldbFile.path),
             var str = String(data: data, encoding: .utf8)

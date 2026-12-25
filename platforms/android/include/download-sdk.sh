@@ -7,8 +7,8 @@
 # pinned NDK (e.g. ~/Library/Android/sdk), the whole bootstrap is skipped and
 # path.sh uses that root directly.
 #
-# The Gradle/AAR era's platform, build-tools, cmake and JDK requirements are
-# gone: only the NDK (plus meson/ninja/autotools/nasm on the host) is needed
+# The Gradle/AAR era's platform, build-tools and JDK requirements are gone:
+# only the NDK (plus meson/ninja/cmake/autotools/nasm on the host) is needed
 # to cross-compile the native trees.
 set -euo pipefail
 
@@ -30,13 +30,13 @@ fi
 
 if [ "$os" = "linux" ]; then
 	if hash yum &>/dev/null; then
-		sudo yum install autoconf pkgconfig libtool ninja-build nasm \
+		sudo yum install autoconf cmake pkgconfig libtool ninja-build nasm \
 			python3-pip python3-setuptools unzip wget
 		python3 -m pip install meson jsonschema jinja2
 	fi
 	if apt-get -v &>/dev/null; then
 		sudo apt-get update
-		sudo apt-get install -y autoconf pkg-config libtool ninja-build nasm \
+		sudo apt-get install -y autoconf cmake pkg-config libtool ninja-build nasm \
 			python3-pip python3-setuptools unzip meson python3-jinja2
 	fi
 elif [ "$os" = "mac" ]; then
@@ -45,7 +45,7 @@ elif [ "$os" = "mac" ]; then
 		exit 255
 	fi
 	brew install \
-		automake autoconf libtool pkg-config \
+		automake autoconf cmake libtool pkg-config \
 		coreutils gnu-sed wget meson ninja nasm
 fi
 

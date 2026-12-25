@@ -11,6 +11,7 @@
     "platforms/android/include/loadarch.sh",
     "platforms/android/include/path.sh",
     "platforms/android/scripts/check_elf_imports.py",
+    "platforms/android/scripts/cmake.sh",
     "platforms/android/scripts/configure.sh",
     "platforms/android/scripts/ffmpeg.sh",
     "platforms/android/scripts/libdovi.sh",
@@ -18,6 +19,7 @@
     "platforms/android/scripts/meson.sh",
     "platforms/android/scripts/openssl.sh",
     "platforms/ffmpeg-deny.txt",
+    "scripts/check_demuxers.sh",
     "scripts/licenses.py"
   ],
   "artifacts": {
@@ -34,7 +36,10 @@
         "harfbuzz",
         "libunibreak",
         "lua",
-        "libdovi"
+        "libdovi",
+        "libxml2",
+        "libiconv",
+        "uchardet"
       ],
       "variants": ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"],
       "assetPattern": "libmpv-android-{key}-{variant}.tar.gz"

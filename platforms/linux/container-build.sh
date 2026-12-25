@@ -29,7 +29,7 @@ if [ -z "$image" ]; then
   exit 1
 fi
 
-# Everything the seven build steps and packaging need, and nothing for the
+# Everything the build steps and packaging need, and nothing for the
 # Flutter runner:
 #   toolchain      build-essential git curl ca-certificates python3 pkg-config
 #                  cmake meson ninja-build nasm autoconf automake libtool
