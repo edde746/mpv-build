@@ -23,6 +23,7 @@ cpu=armv7-a
 cpuflags=
 [[ "$ndk_triple" == "arm"* ]] && cpuflags="$cpuflags -mfpu=neon -mcpu=cortex-a8"
 
+# iconv: only mpv reads text in other code pages, and links GNU's for it.
 # What no platform's FFmpeg carries, and why, is in the list.
 deny="$(sed -n 's/^[a-z]/--disable-&/p' "$DIR/../ffmpeg-deny.txt")"
 
@@ -31,7 +32,7 @@ deny="$(sed -n 's/^[a-z]/--disable-&/p' "$DIR/../ffmpeg-deny.txt")"
 	--arch=${ndk_triple%%-*} --cpu=$cpu --pkg-config=pkg-config --nm=llvm-nm \
 	--extra-cflags="-I$prefix_dir/include $cpuflags" --extra-ldflags="-L$prefix_dir/lib" \
 	--extra-libs=-ldovi \
-	--enable-{jni,mediacodec,openssl,libdav1d,libdovi} --disable-vulkan \
+	--enable-{jni,mediacodec,openssl,libdav1d,libdovi,libxml2} --disable-{vulkan,iconv} \
 	--disable-static --enable-shared --enable-{gpl,version3} \
 	--disable-{stripping,doc,programs} \
 	--disable-{muxers,encoders,filters} \

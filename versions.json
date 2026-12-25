@@ -229,6 +229,45 @@
       ],
       "overrides": {}
     },
+    "libxml2": {
+      "kind": "git",
+      "version": "v2.15.4",
+      "url": "https://github.com/GNOME/libxml2.git",
+      "mirror": "https://gitlab.gnome.org/GNOME/libxml2.git",
+      "ref": "v2.15.4",
+      "commit": "96498992efa48d52b0e8b83058bd88dbdaf153c1",
+      "provenance": "GNOME's GitLab and its GitHub mirror agree on the annotated tag object 9fac185ccc0b719eb647db902d5c13c3aaa96263 (v2.15.4) and on this commit it dereferences to, resolved 2026-12-25 with git ls-remote. FFmpeg's MPEG-DASH demuxer reads the manifest with it: it parses what a server sends, so follow its security releases. Apple links the system's libxml2, Windows winbuild's (platforms/windows/packages.json).",
+      "platforms": [
+        "android",
+        "linux"
+      ],
+      "overrides": {}
+    },
+    "uchardet": {
+      "kind": "git",
+      "version": "0.0.8-104-g06029ec",
+      "url": "https://gitlab.freedesktop.org/uchardet/uchardet.git",
+      "ref": "06029ec3340cdf6bf9a6a537dafb3f39eda0560e",
+      "commit": "06029ec3340cdf6bf9a6a537dafb3f39eda0560e",
+      "provenance": "The commit the windows group's lock pins (platforms/windows/packages.json), the tip of master on 2026-12-25 (git ls-remote). It has what 0.0.8, the newest release, lacks: the fixes of a write past the bounds (issue 33) and a read past them (issue 32) that a crafted subtitle file reaches, and models for more languages, Ukrainian, Serbian and Catalan among them. mpv tells the encoding of a text subtitle that isn't UTF-8 with it.",
+      "platforms": [
+        "android",
+        "linux"
+      ],
+      "overrides": {}
+    },
+    "libiconv": {
+      "kind": "archive",
+      "version": "1.19",
+      "url": "https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.19.tar.gz",
+      "mirror": "https://sources.buildroot.net/libiconv/libiconv-1.19.tar.gz",
+      "sha256": "88dd96a8c0464eca144fc791ae60cd31cd8ee78321e67397e25fc095c4a19aa6",
+      "provenance": "Hashed the complete archive from ftp.gnu.org on 2026-12-25; a mirror behind ftpmirror.gnu.org and Buildroot's source backup site (the mirror here) served the same digest that day. bionic has no iconv before API 28 and knows only Unicode after it, so mpv takes GNU's, linked statically, to read text subtitles in the older code pages. Only the library (LGPL) is linked, not the iconv program (GPL).",
+      "platforms": [
+        "android"
+      ],
+      "overrides": {}
+    },
     "libunibreak": {
       "kind": "prebuilt",
       "version": "0.17.5",

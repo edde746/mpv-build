@@ -623,7 +623,7 @@ public data class EngineState(
     /**
      * The HTTP error status the engine's HTTP client last logged for the current file's stream ("HTTP error 403
      * Forbidden": its open, a seek's or a reconnect's request); null while none, and again once the stream was
-     * reconnected. An external subtitle's isn't the stream's. FFmpeg ends a read that failed this way as the file's end, so an [eof] with it is the stream failing.
+     * reconnected or, of a stream in segments (HLS, DASH), played past it. An external subtitle's isn't the stream's. FFmpeg ends a read that failed this way as the file's end, so an [eof] with it is the stream failing.
      */
     val httpErrorStatus: Int? = null,
     /**

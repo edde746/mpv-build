@@ -25,9 +25,10 @@ jobs:
 
       # test_audiotrack_truehd.sh encodes its TrueHD fixtures with the host
       # ffmpeg's truehd encoder and spdif muxer; test_tls_numeric_host.sh and
-      # test_seek_interrupt.sh build FFmpeg's OpenSSL backend against libssl-dev.
-      - name: Install ffmpeg and OpenSSL's headers
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg libssl-dev
+      # test_seek_interrupt.sh build FFmpeg's OpenSSL backend against libssl-dev,
+      # test_hls_persistent.sh its DASH demuxer against libxml2-dev.
+      - name: Install ffmpeg and the headers of OpenSSL and libxml2
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg libssl-dev libxml2-dev
 
       - name: Test patch framework
         run: bash scripts/test_patches.sh
@@ -155,6 +156,8 @@ jobs:
                 subprocess.run(['bash', 'scripts/test_demux_mkv_defer_tags.sh', str(dest)], check=True)
                 subprocess.run(['bash', 'scripts/test_demux_mkv_bisect.sh', str(dest)], check=True)
                 subprocess.run(['bash', 'scripts/test_demux_programs.sh', str(dest)], check=True)
+                subprocess.run(['bash', 'scripts/test_demux_hls_master.sh', str(dest)], check=True)
+                subprocess.run(['bash', 'scripts/test_sub_rtl_order.sh', str(dest)], check=True)
                 subprocess.run(['bash', 'scripts/test_sub_redecode.sh', str(dest)], check=True)
                 subprocess.run(['bash', 'scripts/test_sd_ass_resize.sh', str(dest)], check=True)
                 subprocess.run(['bash', 'scripts/test_av_log_routing.sh', str(dest)], check=True)

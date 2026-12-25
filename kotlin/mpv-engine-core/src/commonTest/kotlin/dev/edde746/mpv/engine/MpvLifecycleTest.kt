@@ -854,6 +854,74 @@ class MpvLifecycleTest {
         }
     }
 
+    /** A quality level that is gone from an HLS master is left out as the file opens, and the others play. */
+    @Test
+    fun anErrorOfAnHlsOpenIsOverAtTheFirstFrame() {
+        for ((format, status) in listOf("hls" to null, "matroska,webm" to 404)) {
+            mpv.load(1)
+            mpv.startFile()
+            mpv.logLine("http: HTTP error 404 Not Found", error = false)
+            mpv.text("file-format", format)
+            mpv.fileLoaded()
+            assertEquals(404, mpv.state.httpErrorStatus, "nothing plays yet")
+            mpv.playbackRestart()
+            assertEquals(status, mpv.state.httpErrorStatus, format)
+        }
+    }
+
+    /**
+     * A segment that was skipped, or refused ahead of time and read when it was reached, isn't the stream failing: the
+     * read goes on past it. mpv's report may lag behind the read, so the first after the error only says where it stood.
+     */
+    @Test
+    fun anErrorAnHlsStreamReadsPastIsOver() {
+        playing()
+        mpv.text("file-format", "hls")
+        read(video = 54.0, audio = 54.1)
+        mpv.logLine("http: HTTP error 503 Service Unavailable", error = false)
+        read(video = 60.0, audio = 60.1)
+        assertEquals(503, mpv.state.httpErrorStatus, "read before the error")
+        read(video = 66.0, audio = 66.1)
+        assertNull(mpv.state.httpErrorStatus)
+    }
+
+    /** Separate audio and video fail apart: one that reads on alone isn't the stream going on. */
+    @Test
+    fun anErrorOfOneStreamStaysWhileOnlyTheOtherReadsOn() {
+        playing()
+        mpv.text("file-format", "hls")
+        mpv.logLine("http: HTTP error 403 Forbidden", error = false)
+        read(video = 60.0, audio = 60.1)
+        read(video = 60.0, audio = 66.1)
+        read(video = 60.0, audio = 72.1)
+        assertEquals(403, mpv.state.httpErrorStatus)
+    }
+
+    /**
+     * Every segment after an expired link's last good one is refused: the end is the stream failing. As the last
+     * frames play, mpv's `cache-end` goes from the end of the audio to that of the video, with nothing read.
+     */
+    @Test
+    fun anExpiredHlsLinksErrorStaysToTheEnd() {
+        playing()
+        mpv.text("file-format", "hls")
+        mpv.double("duration", 60.0)
+        mpv.logLine("http: HTTP error 503 Service Unavailable", error = false)
+        read(video = 18.0, audio = 17.98)
+        repeat(3) { mpv.logLine("http: HTTP error 403 Forbidden", error = false) }
+        read(video = 24.0, audio = 23.98, eof = true)
+        read(video = 24.0, eof = true)
+        mpv.flag("eof-reached", true)
+        assertEquals(403, mpv.state.httpErrorStatus, "the read's end isn't more of the file")
+    }
+
+    /** mpv's `demuxer-cache-state` with the last timestamps read of the [video] and the [audio], where it has them. */
+    private fun read(video: Double? = null, audio: Double? = null, eof: Boolean = false) {
+        val streams = listOfNotNull(video?.let { "video" to it }, audio?.let { "audio" to it })
+        val perStream = streams.joinToString { (type, end) -> """{"type":"$type","cache-duration":1.0,"cache-end":$end}""" }
+        mpv.text("demuxer-cache-state", """{"cache-end":${streams.minOf { it.second }},"eof":$eof,"ts-per-stream":[$perStream]}""")
+    }
+
     /** A file loaded and playing: its first frame is up. */
     private fun playing() {
         mpv.load(1)

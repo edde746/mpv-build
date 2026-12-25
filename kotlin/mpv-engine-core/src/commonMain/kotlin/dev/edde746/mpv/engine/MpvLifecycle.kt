@@ -77,6 +77,12 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
     private var earlierHttpStatus: Int? = null
     private var errorLine: String? = null
 
+    /** [httpStatus] was logged while the file opened. */
+    private var statusOfOpen = false
+
+    /** Each type's last timestamp read ([MpvState.readEnds]) in mpv's first report of it after [httpStatus] was logged. */
+    private var readAtStatus: Map<String, Double> = emptyMap()
+
     /** The node properties [EngineState.tracks], [EngineState.video] and [EngineState.audio] come from, read once per change. */
     private var trackList: JsonArray? = null
     private var videoParams: JsonObject? = null
@@ -197,6 +203,8 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
         httpStatus = before.httpStatus
         earlierHttpStatus = before.earlierHttpStatus
         errorLine = before.errorLine
+        statusOfOpen = false
+        readAtStatus = emptyMap()
         videoTracks = before.videoTracks
         cacheState = before.cacheState
         live = before.live
@@ -295,7 +303,8 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
         live?.shown()
         // A seek in place mpv ran too fast to report `seeking` for ends here.
         if (!seeking) seekingInPlace = false
-        set(state.copy(playbackRestarts = state.playbackRestarts + 1))
+        if (statusOfOpen && playsPastErrors()) forgetStatus()
+        set(state.copy(playbackRestarts = state.playbackRestarts + 1, httpErrorStatus = httpStatus))
         return state.playbackRestarts == 1
     }
 
@@ -384,14 +393,21 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
      * status is the stream's
      * ([EngineState.httpErrorStatus]) unless mpv then fails to open an external file (a subtitle's `sub-add`: "Can not
      * open external file <url>."), whose open logged it; FFmpeg reaching the stream again ("Reconnected at 565588.",
-     * mpv-build's FFmpeg patch 0084) takes it back, as that end isn't the stream failing any more. A transport fault ([OpenFailureLog.isTransportFault]) latches
-     * [EngineState.transportFault] for the file. Before the file's first frame, a line mpv gives a stream up on
-     * ([OpenFailureLog.cause]) fails the file: mpv plays on with the other stream and never ends it.
+     * mpv-build's FFmpeg patch 0084) takes it back, as that end isn't the stream failing any more. So does a file of
+     * segments that plays past the error ([playsPastErrors]): its first frame takes back one from its opening (a
+     * quality level that is gone), and any is taken back once more of the video and of the audio was read than when it was
+     * logged (a segment that was skipped, or asked for ahead of time and again when it was reached). A dead link reads
+     * nothing more of either, or of one, and logs its status again for each segment. A transport fault
+     * ([OpenFailureLog.isTransportFault]) latches [EngineState.transportFault] for the file. Before the file's first
+     * frame, a line mpv gives a stream up on ([OpenFailureLog.cause]) fails the file: mpv plays on with the other stream
+     * and never ends it.
      */
     public fun logLine(text: String, error: Boolean, prefix: String = "", warning: Boolean = true) {
         MpvState.httpStatus(text)?.let { status ->
             earlierHttpStatus = httpStatus
             httpStatus = status
+            statusOfOpen = !isFileLoaded
+            readAtStatus = emptyMap()
             val failure = state.error
             set(state.copy(httpErrorStatus = status, error = if (failure != null && failure.httpStatus == null) failure.copy(httpStatus = status) else failure))
         }
@@ -401,8 +417,7 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
             set(state.copy(httpErrorStatus = httpStatus))
         }
         if (state.error == null && text.contains(RECONNECTED)) {
-            httpStatus = null
-            earlierHttpStatus = null
+            forgetStatus()
             set(state.copy(httpErrorStatus = null))
         }
         if (error && text.isNotBlank()) errorLine = log.redact(text)
@@ -414,6 +429,25 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
                 null -> {}
             }
         }
+    }
+
+    /** FFmpeg goes on after a request that failed, with another playlist or segment. */
+    private fun playsPastErrors(): Boolean = state.error == null && state.fileFormat in SEGMENTED_FORMATS
+
+    /**
+     * mpv read up to [cache]: where all it has of the file's video and audio goes past where they stood after
+     * [httpStatus] was logged, the stream went on ([logLine]).
+     */
+    private fun readOn(cache: JsonObject) {
+        if (httpStatus == null || !playsPastErrors()) return
+        val ends = MpvState.readEnds(cache)
+        if (ends.isEmpty()) return
+        if (ends.all { (type, end) -> end > (readAtStatus[type] ?: end) }) forgetStatus() else readAtStatus = ends + readAtStatus
+    }
+
+    private fun forgetStatus() {
+        httpStatus = null
+        earlierHttpStatus = null
     }
 
     private fun openFailed(line: String, kind: EngineErrorKind) {
@@ -588,7 +622,9 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
                 "chapter-list" -> node<JsonArray>(name, value) { list -> s.copy(chapters = list?.let { MpvState.chapters(it) }.orEmpty()) }
                 "demuxer-cache-state" -> node<JsonObject>(name, value) { cache ->
                     cacheState = cache
+                    cache?.let(::readOn)
                     s.copy(
+                        httpErrorStatus = httpStatus,
                         cacheStartSeconds = cache?.let { MpvState.cacheStart(it, s.positionSeconds) },
                         cacheEndSeconds = cache?.let { MpvState.cacheEnd(it, s.durationSeconds) },
                         inputBytes = cache?.let { MpvState.inputBytes(it) },
@@ -659,6 +695,8 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
         httpStatus = null
         earlierHttpStatus = null
         errorLine = null
+        statusOfOpen = false
+        readAtStatus = emptyMap()
         videoTracks = emptyList()
         cacheState = null
         // The last file's cadence says nothing of this one's, and the next frames report it anew.
@@ -805,6 +843,9 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
         private val FILE_PROPERTIES: Set<String> = setOf(
             "time-pos", "duration", "eof-reached", "demuxer-cache-state", "chapter-list", "track-list", "file-format", "file-size",
         )
+
+        /** lavf's demuxers of streams in segments, by `file-format`. */
+        private val SEGMENTED_FORMATS = setOf("hls", "dash")
 
         /**
          * The decimal mpv's float option stands for: it keeps `sub-delay`, `audio-delay` and `volume` as floats, so -0.1

@@ -90,6 +90,7 @@ for arch in "${archs[@]}"; do
 	done
 	cp "$toolchain/sysroot/usr/lib/$ndk_triple/libc++_shared.so" "$staging/lib/"
 	python3 scripts/check_elf_imports.py "$staging/lib" "$toolchain" "$prefix_name"
+	bash "$root/scripts/check_demuxers.sh" "$staging/lib/libavformat.so"
 	for header in "${headers[@]}"; do
 		cp "prefix/$prefix_name/include/mpv/$header" "$staging/include/mpv/"
 	done

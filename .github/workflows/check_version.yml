@@ -12,7 +12,8 @@ on:
 
 jobs:
   check:
-    # The sources this repository patches. A pin moves along its own release line
+    # The sources this repository patches, and libxml2, which parses what a
+    # server sends. A pin moves along its own release line
     # (major.minor) only: point releases carry the security fixes and the series
     # mostly still applies to them. A newer line is reported, never proposed:
     # moving to one is a port. Nor is anything proposed for a pin that is no
@@ -39,6 +40,7 @@ jobs:
               'mpv': r'v\d+\.\d+\.\d+',
               'ffmpeg': r'n\d+(\.\d+)+',
               'libass': r'\d+\.\d+\.\d+',
+              'libxml2': r'v\d+\.\d+\.\d+',
           }
 
           path = Path('versions.json')
@@ -115,7 +117,7 @@ jobs:
           # files are written only after every badge has been substituted, so a
           # failure here leaves the tree untouched rather than half-bumped.
           for component, latest in sorted(found.items()):
-              if component == 'libass':
+              if component in ('libass', 'libxml2'):
                   continue
               readme_text, badges = re.subn(
                   rf'badge/{component}-.*-blue', f'badge/{component}-{latest}-blue', readme_text,

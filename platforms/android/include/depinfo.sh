@@ -25,16 +25,17 @@ table () {
 	eval "printf '%s' \"\${${1//-/_}-}\""
 }
 
-components="openssl dav1d libdovi ffmpeg freetype fribidi harfbuzz libunibreak libass lua libplacebo mpv"
+components="openssl dav1d libdovi libxml2 ffmpeg freetype fribidi harfbuzz libunibreak libass lua libplacebo libiconv uchardet mpv"
 
-dep_ffmpeg="openssl dav1d libdovi"
+dep_ffmpeg="openssl dav1d libdovi libxml2"
 dep_libass="freetype fribidi harfbuzz libunibreak"
-dep_mpv="ffmpeg libass lua libplacebo"
+dep_mpv="ffmpeg libass lua libplacebo libiconv uchardet"
 dep_libmpv_android="mpv"
 
 recipe_openssl=openssl
 recipe_dav1d=meson
 recipe_libdovi=libdovi
+recipe_libxml2=meson
 recipe_ffmpeg=ffmpeg
 recipe_freetype=meson
 recipe_fribidi=meson
@@ -43,21 +44,30 @@ recipe_libunibreak=configure
 recipe_libass=configure
 recipe_lua=lua
 recipe_libplacebo=meson
+recipe_libiconv=configure
+recipe_uchardet=cmake
 recipe_mpv=meson
 
 args_dav1d="-Denable_tests=false -Db_lto=true -Dstack_alignment=16"
+# The parser and the tree, which is all FFmpeg's DASH demuxer uses. Threads:
+# several players read manifests at once.
+args_libxml2="-Dminimum=true -Dthreads=enabled"
 # HarfBuzz is built after FreeType; auto would have the autohinter dlopen it.
 args_freetype="-Dharfbuzz=disabled"
 args_fribidi="-Dtests=false -Ddocs=false"
 args_harfbuzz="-Dtests=disabled -Ddocs=disabled"
 args_libplacebo="-Dvulkan=disabled -Ddemos=false"
+# The DOS code pages (IBM852, IBM855, CP737), which uchardet detects, are extra.
+args_libiconv="--disable-nls --enable-extra-encodings"
+args_uchardet="-DBUILD_BINARY=OFF -DBUILD_SHARED_LIBS=OFF"
 # No build date: mpv would stamp __DATE__/__TIME__ into libmpv.so, and a
 # rebuild of a published content key has to reproduce its bytes (keys.py
 # publish-assets checks). The linux driver passes the same flag. HTTP goes
 # through FFmpeg on every platform, never mpv's libcurl backend. b_lundef: mpv
 # turns it off, and libmpv.so then links with a symbol nothing defines, which
-# only dlopen on a device refuses.
-args_mpv="--default-library shared -Db_lundef=true -Diconv=disabled -Dlua=enabled -Dlibmpv=true -Dcplayer=false -Dmanpage-build=disabled -Dbuild-date=false -Dlibcurl=disabled -Dsubrandr=disabled"
+# only dlopen on a device refuses. iconv and uchardet: without them a text
+# subtitle that isn't UTF-8 (Windows-1251, Windows-1256) shows as Latin-1.
+args_mpv="--default-library shared -Db_lundef=true -Diconv=enabled -Duchardet=enabled -Dlua=enabled -Dlibmpv=true -Dcplayer=false -Dmanpage-build=disabled -Dbuild-date=false -Dlibcurl=disabled -Dsubrandr=disabled"
 
 # --enable-pthreads: configure fails when it finds no threads, instead of
 # building a libass that renders on one.
