@@ -21,7 +21,8 @@ import java.io.RandomAccessFile
  *   (`mpv-engine/subtitle-fonts`): Go Noto Current, every living script but Hangul, CJK ideographs included, and its
  *   Hangul companion under the same family name ([BUNDLED_FAMILY]; satbyy/go-noto-universal v7.0, SIL Open Font
  *   License 1.1, its text beside them). They are copied out of the APK once per app install (16.7 MB in the app's
- *   cache), and libass maps every file of the directory;
+ *   files, left out of its backups; Android deletes from a cache file by file as storage runs low, and libass draws
+ *   nothing without them), and libass maps every file of the directory;
  * - the fonts the viewer imported ([imported]), where the app keeps any;
  * - the files of the one system family picked for the subtitles, never every system font.
  *
@@ -36,7 +37,7 @@ import java.io.RandomAccessFile
  */
 public class AndroidSubtitleFonts(context: Context, importedDirectory: File? = null) : SubtitleFonts {
     private val appContext = context.applicationContext
-    private val store = FontStore(File(appContext.cacheDir, FONTS_DIRECTORY))
+    private val store = FontStore(File(appContext.noBackupFilesDir, FONTS_DIRECTORY))
 
     override val imported: ImportedSubtitleFonts? = importedDirectory?.let { ImportedSubtitleFonts(it.path) }
 
@@ -53,6 +54,8 @@ public class AndroidSubtitleFonts(context: Context, importedDirectory: File? = n
      * mpv-subtitle-fonts or strips them) or can't be copied. Off the main thread.
      */
     internal fun directory(family: String): File {
+        // Where versions up to 0.2.4 kept them.
+        File(appContext.cacheDir, FONTS_DIRECTORY).deleteRecursively()
         val bundled = store.bundled(generation(), bundledSources())
         val links = buildMap {
             for (file in bundled.listFiles().orEmpty()) put(file.name, file)
@@ -121,7 +124,7 @@ public class AndroidSubtitleFonts(context: Context, importedDirectory: File? = n
         /** The bundled fonts in mpv-subtitle-fonts' assets. */
         private const val BUNDLED_ASSETS = "mpv-engine/subtitle-fonts"
 
-        /** mpv's fonts directories, in the app's cache. */
+        /** mpv's fonts directories, in the app's `noBackupFilesDir`. */
         private const val FONTS_DIRECTORY = "mpv-engine-fonts"
         private const val SYSTEM_FONTS = "/system/fonts"
         private val FONT_EXTENSIONS = setOf("ttf", "otf", "ttc")
