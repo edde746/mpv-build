@@ -304,7 +304,10 @@ public object MpvState {
      * one. Null with nothing read.
      */
     internal fun cacheEnd(cacheState: JsonObject, duration: Double): Double? =
-        if (cacheState.flag("eof") && duration > 0) duration else cacheState.double("cache-end")
+        if (cacheState.flag("eof") && duration > 0) duration else lastRead(cacheState)
+
+    /** The last timestamp read (`demuxer-cache-state`'s `cache-end`), also at the file's end; null with nothing read. */
+    internal fun lastRead(cacheState: JsonObject): Double? = cacheState.double("cache-end")
 
     /** How many bytes mpv has read of the file (`EngineState.inputBytes`): `demuxer-cache-state`'s `raw-input-bytes`. */
     internal fun inputBytes(cacheState: JsonObject): Long? = cacheState.long("raw-input-bytes")

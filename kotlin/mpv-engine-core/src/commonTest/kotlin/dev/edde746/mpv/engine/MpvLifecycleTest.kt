@@ -855,6 +855,52 @@ class MpvLifecycleTest {
     }
 
     /** A file loaded and playing: its first frame is up. */
+    /** A quality level that is gone from an HLS master is left out as the file opens, and the others play. */
+    @Test
+    fun anErrorOfAnHlsOpenIsOverAtTheFirstFrame() {
+        for ((format, status) in listOf("hls" to null, "matroska,webm" to 404)) {
+            mpv.load(1)
+            mpv.startFile()
+            mpv.logLine("http: HTTP error 404 Not Found", error = false)
+            mpv.text("file-format", format)
+            mpv.fileLoaded()
+            assertEquals(404, mpv.state.httpErrorStatus, "nothing plays yet")
+            mpv.playbackRestart()
+            assertEquals(status, mpv.state.httpErrorStatus, format)
+        }
+    }
+
+    /**
+     * A segment that was skipped, or refused ahead of time and read when it was reached, isn't the stream failing: the
+     * read goes on past it. mpv's report may lag behind the read, so the first after the error only says where it stood.
+     */
+    @Test
+    fun anErrorAnHlsStreamReadsPastIsOver() {
+        playing()
+        mpv.text("file-format", "hls")
+        mpv.text("demuxer-cache-state", """{"cache-end":54.0}""")
+        mpv.logLine("http: HTTP error 503 Service Unavailable", error = false)
+        mpv.text("demuxer-cache-state", """{"cache-end":60.0}""")
+        assertEquals(503, mpv.state.httpErrorStatus, "read before the error")
+        mpv.text("demuxer-cache-state", """{"cache-end":66.0}""")
+        assertNull(mpv.state.httpErrorStatus)
+    }
+
+    /** Every segment after an expired link's last good one is refused: the end is the stream failing. */
+    @Test
+    fun anExpiredHlsLinksErrorStaysToTheEnd() {
+        playing()
+        mpv.text("file-format", "hls")
+        mpv.double("duration", 7200.0)
+        mpv.logLine("http: HTTP error 503 Service Unavailable", error = false)
+        mpv.text("demuxer-cache-state", """{"cache-end":60.0}""")
+        repeat(3) { mpv.logLine("http: HTTP error 403 Forbidden", error = false) }
+        mpv.text("demuxer-cache-state", """{"cache-end":66.0}""")
+        mpv.text("demuxer-cache-state", """{"cache-end":66.0,"eof":true}""")
+        mpv.flag("eof-reached", true)
+        assertEquals(403, mpv.state.httpErrorStatus, "the read's end isn't more of the file")
+    }
+
     private fun playing() {
         mpv.load(1)
         mpv.startFile()
