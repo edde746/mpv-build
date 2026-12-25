@@ -14,7 +14,8 @@ missing: the renditions alone would be the sound without its picture. Nor does a
 variant without a RESOLUTION stand for those that have one. A master of sound
 alone opens as before. The program of a variant that is left out lists no
 streams: mpv picks a program by its bitrate, and would play the best one's audio
-alone. The length, and whether the stream can seek, come from the first variant
+alone. So does that of a variant whose separate audio is left out while another
+variant has sound, or mpv would play the best one without any. The length, and whether the stream can seek, come from the first variant
 that is left in; with the first one's playlist gone there was neither.
 
 While the header is read, three segments in a row that fail put the search in a
@@ -26,7 +27,7 @@ searched to its end after all.
 test_hls_persistent.sh covers it. Not upstream (master of 2026-12-23).
 
 diff --git a/libavformat/hls.c b/libavformat/hls.c
-index a9426fd..ded0c9d 100644
+index a9426fd..a22d99e 100644
 --- a/libavformat/hls.c
 +++ b/libavformat/hls.c
 @@ -50,6 +50,10 @@
@@ -127,7 +128,7 @@ index a9426fd..ded0c9d 100644
              } else {
                  segment_retries++;
              }
-@@ -2196,10 +2227,38 @@ static int hls_close(AVFormatContext *s)
+@@ -2196,10 +2227,58 @@ static int hls_close(AVFormatContext *s)
      return 0;
  }
  
@@ -158,15 +159,35 @@ index a9426fd..ded0c9d 100644
 +    return 0;
 +}
 +
++static int program_has_sound(const AVFormatContext *s, const AVProgram *program)
++{
++    for (unsigned i = 0; i < program->nb_stream_indexes; i++) {
++        if (s->streams[program->stream_index[i]]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO)
++            return 1;
++    }
++    return 0;
++}
++
++/* Whether a variant names an audio group that has playlists of its own. */
++static int has_separate_audio(const struct variant *var)
++{
++    for (int i = 0; i < var->n_playlists; i++) {
++        const struct rendition *own = own_rendition(var->playlists[i]);
++        if (own && own->type == AVMEDIA_TYPE_AUDIO)
++            return 1;
++    }
++    return 0;
++}
++
  static int hls_read_header(AVFormatContext *s)
  {
      HLSContext *c = s->priv_data;
      int ret = 0, i;
-+    int main_err = 0, has_picture = 0, left = 0;
++    int main_err = 0, has_picture = 0, left = 0, sound = 0;
      int64_t highest_cur_seq_no = 0;
  
      c->ctx                = s;
-@@ -2233,6 +2292,8 @@ static int hls_read_header(AVFormatContext *s)
+@@ -2233,6 +2312,8 @@ static int hls_read_header(AVFormatContext *s)
              if ((ret = parse_playlist(c, pls->url, pls, NULL)) < 0) {
                  av_log(s, AV_LOG_WARNING, "parse_playlist error %s [%s]\n", av_err2str(ret), pls->url);
                  pls->broken = 1;
@@ -175,7 +196,7 @@ index a9426fd..ded0c9d 100644
                  if (c->n_playlists > 1)
                      continue;
                  return ret;
-@@ -2249,10 +2310,10 @@ static int hls_read_header(AVFormatContext *s)
+@@ -2249,10 +2330,10 @@ static int hls_read_header(AVFormatContext *s)
  
      /* If this isn't a live stream, calculate the total duration of the
       * stream. */
@@ -189,7 +210,7 @@ index a9426fd..ded0c9d 100644
          s->duration = duration;
      }
  
-@@ -2292,9 +2353,10 @@ static int hls_read_header(AVFormatContext *s)
+@@ -2292,9 +2373,10 @@ static int hls_read_header(AVFormatContext *s)
  
      av_dict_set(&c->seg_format_opts, "prefer_hls_mpegts_pts", "1", 0);
  
@@ -203,7 +224,7 @@ index a9426fd..ded0c9d 100644
          const AVInputFormat *in_fmt = NULL;
          char *url;
          AVDictionary *options = NULL;
-@@ -2302,15 +2364,26 @@ static int hls_read_header(AVFormatContext *s)
+@@ -2302,15 +2384,26 @@ static int hls_read_header(AVFormatContext *s)
          uint8_t *buf;
          int buf_size;
  
@@ -231,7 +252,7 @@ index a9426fd..ded0c9d 100644
  
          /*
           * If this is a live stream and this playlist looks like it is one segment
-@@ -2353,7 +2426,7 @@ static int hls_read_header(AVFormatContext *s)
+@@ -2353,7 +2446,7 @@ static int hls_read_header(AVFormatContext *s)
                  if (ret != AVERROR_EOF) {
                      avformat_free_context(pls->ctx);
                      pls->ctx = NULL;
@@ -240,7 +261,7 @@ index a9426fd..ded0c9d 100644
                  }
              }
              ret = 0;
-@@ -2398,6 +2471,10 @@ static int hls_read_header(AVFormatContext *s)
+@@ -2398,6 +2491,10 @@ static int hls_read_header(AVFormatContext *s)
                  if (ret >= 0)
                      ret = test_segment(s, in_fmt, pls, pls->segments[n]);
  
@@ -251,7 +272,7 @@ index a9426fd..ded0c9d 100644
              if (ret < 0) {
                  /* Free the ctx - it isn't initialized properly at this point,
                  * so avformat_close_input shouldn't be called. If
-@@ -2407,10 +2484,11 @@ static int hls_read_header(AVFormatContext *s)
+@@ -2407,10 +2504,11 @@ static int hls_read_header(AVFormatContext *s)
                  avformat_free_context(pls->ctx);
                  pls->ctx = NULL;
                  av_free(url);
@@ -264,7 +285,7 @@ index a9426fd..ded0c9d 100644
  
          seg = current_segment(pls);
          if (seg && seg->key_type == KEY_SAMPLE_AES) {
-@@ -2440,7 +2518,7 @@ static int hls_read_header(AVFormatContext *s)
+@@ -2440,7 +2538,7 @@ static int hls_read_header(AVFormatContext *s)
          ret = avformat_open_input(&pls->ctx, pls->segments[0]->url, in_fmt, &options);
          av_dict_free(&options);
          if (ret < 0)
@@ -273,7 +294,7 @@ index a9426fd..ded0c9d 100644
  
          if (pls->id3_deferred_extra && pls->ctx->nb_streams == 1) {
              if (av_match_name(pls->ctx->iformat->name, PACKED_AUDIO_FORMATS))
-@@ -2495,6 +2573,49 @@ static int hls_read_header(AVFormatContext *s)
+@@ -2495,6 +2593,63 @@ static int hls_read_header(AVFormatContext *s)
          add_metadata_from_renditions(s, pls, AVMEDIA_TYPE_AUDIO);
          add_metadata_from_renditions(s, pls, AVMEDIA_TYPE_VIDEO);
          add_metadata_from_renditions(s, pls, AVMEDIA_TYPE_SUBTITLE);
@@ -316,9 +337,23 @@ index a9426fd..ded0c9d 100644
 +    if (!left)
 +        return main_err < 0 ? main_err : AVERROR_INVALIDDATA;
 +
-+    /* Nor is a variant that is left out a program with its audio alone. */
++    /* Nor does a variant whose separate audio is left out stand for one that
++     * has sound. */
 +    for (i = 0; i < c->n_variants; i++) {
-+        if (c->variants[i]->playlists[0]->broken)
++        struct playlist *pls = c->variants[i]->playlists[0];
++        sound |= !pls->broken && pls->has_picture == has_picture && program_has_sound(s, s->programs[i]);
++    }
++    for (i = 0; i < c->n_variants; i++) {
++        struct playlist *pls = c->variants[i]->playlists[0];
++        if (sound && !pls->broken && has_separate_audio(c->variants[i]) && !program_has_sound(s, s->programs[i])) {
++            av_log(s, AV_LOG_WARNING, "Leaving out playlist %d: its audio is left out\n", pls->index);
++            ff_format_io_close(s, &pls->input);
++            ff_format_io_close(s, &pls->input_next);
++            pls->needed = 0;
++            pls->broken = 1;
++        }
++        /* A program without its main playlist would be its audio alone. */
++        if (pls->broken)
 +            s->programs[i]->nb_stream_indexes = 0;
      }
  
