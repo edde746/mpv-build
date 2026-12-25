@@ -1,6 +1,7 @@
 // Behavioral regression for ffmpeg patches 0086 (HLS keeps its connections when
 // the caller reads the playlist through a stream of its own, as mpv does) and
-// 0087 (the next segment is requested ahead of time once), and for 0049, 0084
+// 0087 (the next segment is requested ahead of time once), for 0088 and 0089
+// (segments that do not load), and for 0049, 0084
 // and 0085 (http reads that are interrupted, reconnect or start over) on the
 // connections HLS keeps, linked by test_hls_persistent.sh against a minimal host build of the patched
 // FFmpeg: the real hls and aac demuxers over the real http protocol, against an
@@ -17,6 +18,13 @@
 //     up for no retries;
 //   - a segment cut off in the middle goes on where it stopped, with ranges and
 //     without;
+//   - a server that refuses every request for some seconds loses no packet with
+//     the reconnect options, and one that stays away is waited for once, not
+//     once per segment (patch 0089);
+//   - a master is read without its audio or its quality level whose segments do
+//     not load, and fails when no quality level is left; one whose first
+//     segments are gone is left out only if another of its kind plays
+//     (patch 0088);
 //   - a read or a request ahead that waits for a silent server ends when the
 //     caller interrupts it, and a seek or the end of the stream follows at once.
 #include <arpa/inet.h>
@@ -53,9 +61,13 @@ static enum {
     CUT_ONCE,      // half of the body to the first request, then closes
     STALL_BODY,    // half of the body, then silence
     STALL_REPLY,   // silence
+    OUTAGE,        // 503 to every segment from FAULTY's first request on
 } fault;
 static bool ranges;
 static int64_t hang_up_until;
+static int64_t outage_end; // of OUTAGE, once it began
+static int outage_ms;
+static int nb_gone_reqs;
 
 static int64_t now_ms(void)
 {
@@ -103,6 +115,67 @@ static size_t playlist(char *out, size_t size)
     return n + snprintf(out + n, size - n, "#EXT-X-ENDLIST\n");
 }
 
+// A master's playlists: its separate audio, then its quality levels. Each is the
+// playlist above, or one of these.
+enum state {
+    GOOD,
+    GONE,       // 100 segments that all answer 404
+    LATE,       // three of those before the good ones
+    MISSING,    // the playlist itself answers 404
+    EMPTY,      // a playlist without a segment
+};
+static const char *const files[] = {"list.m3u8", "gone.m3u8", "late.m3u8", "missing.m3u8", "empty.m3u8"};
+struct master {
+    const char *name;
+    int nb_audio, nb_video;
+    enum state audio[2], video[2];
+    bool sound_only[2]; // a quality without a RESOLUTION beside one that has it
+    int streams;        // that the demuxer has, 0 where the open fails
+    int program[2];     // streams of each quality's program
+    int error;          // of an open that fails
+    int gone;           // requests for segments that are gone, at most
+};
+static const struct master *master;
+
+static size_t master_playlist(char *out, size_t size)
+{
+    bool picture = master->sound_only[0] || master->sound_only[1];
+    size_t n = snprintf(out, size, "#EXTM3U\n");
+    for (int i = 0; i < master->nb_audio; i++)
+        n += snprintf(out + n, size - n, "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"%d\",URI=\"%s?a%d\"\n",
+                      i, files[master->audio[i]], i);
+    for (int i = 0; i < master->nb_video; i++)
+        n += snprintf(out + n, size - n, "#EXT-X-STREAM-INF:BANDWIDTH=%d%s%s\n%s?v%d\n", 1000 * (i + 1),
+                      picture && !master->sound_only[i] ? ",RESOLUTION=640x360" : "",
+                      master->nb_audio ? ",AUDIO=\"a\"" : "", files[master->video[i]], i);
+    return n;
+}
+
+static size_t late_playlist(char *out, size_t size)
+{
+    size_t n = snprintf(out, size, "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-PLAYLIST-TYPE:VOD\n");
+    for (int i = 0; i < 3; i++)
+        n += snprintf(out + n, size - n, "#EXTINF:0.853,\ngone%d.aac\n", i);
+    for (int i = 0; i < SEGMENTS; i++)
+        n += snprintf(out + n, size - n, "#EXTINF:0.853,\nseg%d.aac\n", i);
+    return n + snprintf(out + n, size - n, "#EXT-X-ENDLIST\n");
+}
+
+static size_t gone_playlist(char *out, size_t size)
+{
+    size_t n = snprintf(out, size, "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-PLAYLIST-TYPE:VOD\n");
+    for (int i = 0; i < 100; i++)
+        n += snprintf(out + n, size - n, "#EXTINF:1,\ngone%d.aac\n", i);
+    return n + snprintf(out + n, size - n, "#EXT-X-ENDLIST\n");
+}
+
+static bool answer(int fd, const char *status)
+{
+    char head[100];
+    int n = snprintf(head, sizeof(head), "HTTP/1.1 %s\r\nContent-Length: 0\r\n\r\n", status);
+    return send(fd, head, n, 0) == n;
+}
+
 static void *serve_one(void *arg)
 {
     int fd = (int)(intptr_t)arg, seg;
@@ -119,7 +192,7 @@ static void *serve_one(void *arg)
             continue;
         have = 0;
         size_t len, start = 0;
-        bool faulty = false;
+        bool faulty = false, out = false;
         const char *range = strstr(req, "Range: bytes=");
         if (range && ranges)
             start = strtoul(range + 13, NULL, 10);
@@ -133,9 +206,39 @@ static void *serve_one(void *arg)
                 hang_up_until = now_ms() + 3000;
             if (hang_up_until && now_ms() >= hang_up_until)
                 faulty = false;
+            if (fault == OUTAGE) {
+                if (faulty && !outage_end)
+                    outage_end = now_ms() + outage_ms;
+                out = now_ms() < outage_end;
+                faulty = false;
+            }
             pthread_mutex_unlock(&lock);
+        } else if (!strncmp(req, "GET /gone", 9) && !strstr(req, "m3u8")) {
+            pthread_mutex_lock(&lock);
+            nb_gone_reqs++;
+            pthread_mutex_unlock(&lock);
+            if (!answer(fd, "404 Gone"))
+                break;
+            continue;
+        } else if (!strncmp(req, "GET /gone", 9)) {
+            len = gone_playlist((char *)body, sizeof(body));
+        } else if (!strncmp(req, "GET /missing", 12)) {
+            if (!answer(fd, "404 Gone"))
+                break;
+            continue;
+        } else if (!strncmp(req, "GET /empty", 10)) {
+            len = snprintf((char *)body, sizeof(body), "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-ENDLIST\n");
+        } else if (!strncmp(req, "GET /late", 9)) {
+            len = late_playlist((char *)body, sizeof(body));
+        } else if (!strncmp(req, "GET /master", 11)) {
+            len = master_playlist((char *)body, sizeof(body));
         } else {
             len = playlist((char *)body, sizeof(body));
+        }
+        if (out) {
+            if (!answer(fd, "503 Not yet"))
+                break;
+            continue;
         }
         if (faulty && fault == HANG_UP)
             break;
@@ -284,11 +387,14 @@ static int frame_number(const AVPacket *pkt)
 }
 
 // The options reach the segments as mpv passes them: through io_open.
+static const char *reconnects = "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,"
+                                "reconnect_delay_cap=5,reconnect_delay_total_max=247";
 static int (*default_open)(AVFormatContext *, AVIOContext **, const char *, int, AVDictionary **);
 static int open_with_options(AVFormatContext *s, AVIOContext **pb, const char *url, int flags, AVDictionary **opts)
 {
-    av_dict_parse_string(opts, "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,"
-                               "reconnect_delay_cap=5,reconnect_delay_total_max=247", "=", ",", AV_DICT_DONT_OVERWRITE);
+    av_dict_parse_string(opts, reconnects, "=", ",", AV_DICT_DONT_OVERWRITE);
+    if (fault == OUTAGE)
+        av_dict_set(opts, "reconnect_on_http_error", "429,5xx", 0);
     return default_open(s, pb, url, flags, opts);
 }
 
@@ -297,7 +403,7 @@ static AVFormatContext *open_faulty(struct memory *m, AVIOContext **pb)
 {
     memset(reqs, 0, sizeof(reqs));
     nb_conns = nb_segment_reqs = 0;
-    hang_up_until = interrupt_at = 0;
+    hang_up_until = interrupt_at = outage_end = 0;
     AVFormatContext *s = avformat_alloc_context();
     m->pos = 0;
     m->size = playlist(m->data, sizeof(m->data));
@@ -405,7 +511,99 @@ static void faults(void)
         close_faulty(s, pb);
         CHECK(now_ms() - at < 1000, "%s: closing took %d ms", name, (int)(now_ms() - at));
     }
+    fault = OUTAGE;
+    outage_ms = 2500;
+    if ((s = open_faulty(&m, &pb))) {
+        read_rest("refused for 2.5 s", s, 0);
+        close_faulty(s, pb);
+    }
+
+    // Three waits of 0, 1 and 2 s, then the five segments left without any.
+    outage_ms = 60000;
+    reconnects = "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,"
+                 "reconnect_delay_cap=2,reconnect_delay_total_max=2";
+    if ((s = open_faulty(&m, &pb))) {
+        AVPacket *pkt = av_packet_alloc();
+        int64_t start = now_ms();
+        int next = 0;
+        while (av_read_frame(s, pkt) >= 0) {
+            next = frame_number(pkt) + 1;
+            av_packet_unref(pkt);
+        }
+        int took = now_ms() - start;
+        CHECK(next == FAULTY * FRAMES, "refused for good: ended at frame %d", next);
+        CHECK(took > 2000 && took < 7000, "refused for good: ended after %d ms", took);
+        for (int i = FAULTY + 1; i < SEGMENTS; i++)
+            CHECK(reqs[i] == 1, "refused for good: segment %d asked for %d times", i, reqs[i]);
+        av_packet_free(&pkt);
+        close_faulty(s, pb);
+    }
     fault = NOTHING;
+}
+
+// Opens the master and reads it to its end, then seeks back.
+static void read_master(const struct master *m)
+{
+    const char *name = m->name;
+    AVFormatContext *s = NULL;
+    char url[64];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/master.m3u8", port);
+    master = m;
+    nb_gone_reqs = 0;
+    int ret = avformat_open_input(&s, url, av_find_input_format("hls"), NULL);
+    CHECK((ret >= 0) == (m->streams > 0), "%s: open: %s", name, ret < 0 ? av_err2str(ret) : "opened");
+    CHECK(nb_gone_reqs <= m->gone, "%s: asked for %d segments that are gone", name, nb_gone_reqs);
+    if (ret < 0) {
+        CHECK(!m->error || ret == m->error, "%s: failed with %s", name, av_err2str(ret));
+        return;
+    }
+    CHECK((int)s->nb_streams == m->streams, "%s: %d streams instead of %d", name, s->nb_streams, m->streams);
+    for (int i = 0; i < m->nb_video; i++)
+        CHECK((int)s->programs[i]->nb_stream_indexes == m->program[i], "%s: quality %d has %d streams instead of %d",
+              name, i + 1, s->programs[i]->nb_stream_indexes, m->program[i]);
+    int frames[4] = {0};
+    AVPacket *pkt = av_packet_alloc();
+    while ((ret = av_read_frame(s, pkt)) >= 0) {
+        if (pkt->stream_index < 4)
+            frames[pkt->stream_index]++;
+        av_packet_unref(pkt);
+    }
+    CHECK(ret == AVERROR_EOF, "%s: ended with %s", name, av_err2str(ret));
+    for (int i = 0; i < m->streams && i < 4; i++)
+        CHECK(frames[i] == SEGMENTS * FRAMES, "%s: %d frames of stream %d", name, frames[i], i);
+    ret = av_seek_frame(s, 0, 0, 0);
+    CHECK(ret >= 0 && av_read_frame(s, pkt) >= 0, "%s: a seek back", name);
+    av_packet_free(&pkt);
+    avformat_close_input(&s);
+}
+
+static void masters(void)
+{
+    static const struct master all[] = {
+        {"a whole master", 2, 2, .streams = 4, .program = {3, 3}},
+        {"an audio that is gone", 2, 2, .audio = {GOOD, GONE}, .streams = 3, .program = {2, 2}, .gone = 3},
+        {"the first quality and an audio that are gone", 2, 2, .audio = {GOOD, GONE}, .video = {GONE, GOOD},
+         .streams = 2, .program = {0, 2}, .gone = 6},
+        {"both qualities gone, an audio left", 2, 2, .video = {GONE, GONE}, .gone = 206},
+
+        // Nothing replaces the only one of its kind: it is searched on.
+        {"the only quality's first segments are gone", 1, 1, .video = {LATE}, .streams = 2, .program = {2}, .gone = 6},
+        {"the only audio's first segments are gone", 1, 1, .audio = {LATE}, .streams = 2, .program = {2}, .gone = 6},
+        {"one quality starts late, the other is gone", 1, 2, .video = {LATE, GONE}, .streams = 2, .program = {2, 0},
+         .gone = 9},
+        {"a picture starts late beside a variant without one", 0, 2, .video = {LATE, GOOD}, .sound_only = {false, true},
+         .streams = 2, .program = {1, 1}, .gone = 6},
+
+        // The sound alone is not the stream, whatever became of the rest.
+        {"every quality's playlist is missing", 1, 2, .video = {MISSING, MISSING}, .error = AVERROR_HTTP_NOT_FOUND},
+        {"every quality's playlist is empty", 1, 2, .video = {EMPTY, EMPTY}, .error = AVERROR_INVALIDDATA},
+        {"the picture's playlist is missing beside a variant without one", 0, 2, .video = {MISSING, GOOD},
+         .sound_only = {false, true}, .error = AVERROR_HTTP_NOT_FOUND},
+        {"one quality's playlist is missing", 1, 2, .video = {MISSING, GOOD}, .streams = 2, .program = {0, 2}},
+        {"sound only, by its main playlist", 0, 1, .streams = 1, .program = {1}},
+    };
+    for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++)
+        read_master(&all[i]);
 }
 
 int main(void)
@@ -428,6 +626,7 @@ int main(void)
     play("the caller's playlist and segments", 1, 1, SEGMENTS);
 
     faults();
+    masters();
 
     if (failures)
         return 1;

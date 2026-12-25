@@ -74,6 +74,12 @@
 # retried for minutes while the segment at hand waits. Backport from FFmpeg
 # master; drop it once the pin carries it.
 0087-hls-open-the-next-segment-ahead-only-once.patch
+# An audio language or a quality level whose segments do not load is left out
+# of its master, instead of failing it. Not upstream.
+0088-hls-leave-out-a-rendition-whose-segments-do-not-load.patch
+# With the reconnect options, a server that stays away is waited for once, not
+# once per segment to the end of the playlist. Not upstream.
+0089-hls-wait-for-a-server-once-per-outage.patch
 # A read ended by the interrupt callback can be continued: mpv patch 0259 ends
 # one for a seek and goes on with the same context. Not upstream.
 0049-http-continue-after-an-interrupted-read.patch
