@@ -152,9 +152,9 @@ public class MpvPlayerEngine(
         private val UNCACHED_ROOTS = MpvLoad.ANDROID_UNCACHED_ROOTS + "/data/"
 
         /**
-         * Paces every engine's stats readings ([setStatsWanted]), decode stall checks ([watchDecodeStall]), budget walk
-         * backs, live reloads and decoder hold timeouts. A tick only queues the work on its engine's executor, so one
-         * daemon thread serves them all.
+         * Paces every engine's stats readings ([setStatsWanted]), decode stall checks ([watchDecodeStall]) and memory
+         * samples with them, budget walk backs, live reloads and decoder hold timeouts. A tick only queues the work on its
+         * engine's executor, so one daemon thread serves them all.
          */
         private val statsClock: ScheduledExecutorService by lazy {
             Executors.newSingleThreadScheduledExecutor { Thread(it, "mpv-stats-clock").apply { isDaemon = true } }
@@ -204,7 +204,8 @@ public class MpvPlayerEngine(
         /**
          * Android's memory pressure (`ComponentCallbacks2.onTrimMemory`'s level; `onLowMemory` as
          * `TRIM_MEMORY_RUNNING_LOW`), from the application: every live engine narrows its demuxer cache
-         * ([DemuxerBudget.forTrimLevel]). Any thread.
+         * ([DemuxerBudget.forTrimLevel]). From Android 14 the system reports none while the app is in the foreground, and
+         * an engine samples the memory itself while a file plays. Any thread.
          */
         public fun trimMemory(level: Int) {
             for (engine in live) engine.onTrimMemory(level)
@@ -278,6 +279,7 @@ public class MpvPlayerEngine(
     private var steadyBudget: DemuxerBudget? = null
     private var appliedBudget: DemuxerBudget? = null
     private var lastNarrowAtMs = 0L
+    private var lastPressureSampleAtMs = 0L
 
     /** The walk back to [steadyBudget] while the budget is narrowed ([scheduleBudgetRestore]); executor. */
     private var budgetRestore: ScheduledFuture<*>? = null
@@ -738,24 +740,39 @@ public class MpvPlayerEngine(
      * the playing stream, [DemuxerBudget.streamByteRate]) and starts the walk back ([scheduleBudgetRestore]). mpv frees
      * what the smaller bounds leave over at once. Only narrows; a file with the setting's own cache keeps it.
      */
+    private fun narrowBudget(level: Int) {
+        val p = player ?: return
+        val steady = steadyBudget ?: return
+        val current = appliedBudget ?: return
+        val rate = DemuxerBudget.streamByteRate(
+            cachedBytes = p.getString("demuxer-cache-state/fw-bytes")?.toLongOrNull() ?: 0L,
+            cachedSeconds = p.getDouble("demuxer-cache-duration") ?: 0.0,
+            fileBytes = p.getString("file-size")?.toLongOrNull() ?: 0L,
+            fileSeconds = p.getDouble("duration") ?: 0.0,
+        )
+        val wanted = DemuxerBudget.forTrimLevel(steady, level, rate) ?: return
+        lastNarrowAtMs = SystemClock.elapsedRealtime()
+        val next = current.narrowedTo(wanted)
+        if (next == current) return
+        writeBudget(p, next, "trim level $level (stream ${rate / 1000} kB/s)")
+        scheduleBudgetRestore()
+    }
+
     private fun onTrimMemory(level: Int) {
-        submit("memory trim") {
-            val p = player ?: return@submit
-            val steady = steadyBudget ?: return@submit
-            val current = appliedBudget ?: return@submit
-            val rate = DemuxerBudget.streamByteRate(
-                cachedBytes = p.getString("demuxer-cache-state/fw-bytes")?.toLongOrNull() ?: 0L,
-                cachedSeconds = p.getDouble("demuxer-cache-duration") ?: 0.0,
-                fileBytes = p.getString("file-size")?.toLongOrNull() ?: 0L,
-                fileSeconds = p.getDouble("duration") ?: 0.0,
-            )
-            val wanted = DemuxerBudget.forTrimLevel(steady, level, rate) ?: return@submit
-            lastNarrowAtMs = SystemClock.elapsedRealtime()
-            val next = current.narrowedTo(wanted)
-            if (next == current) return@submit
-            writeBudget(p, next, "trim level $level (stream ${rate / 1000} kB/s)")
-            scheduleBudgetRestore()
-        }
+        submit("memory trim") { narrowBudget(level) }
+    }
+
+    /**
+     * Android's memory pressure where it no longer reports it (API 34, [DemuxerBudget.pressureLevel]): sampled every
+     * [DemuxerBudget.PRESSURE_POLL_MS] while a file is loaded, with the stall check's tick ([queueStallCheck]; executor).
+     */
+    private fun samplePressure() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || steadyBudget == null) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastPressureSampleAtMs < DemuxerBudget.PRESSURE_POLL_MS) return
+        lastPressureSampleAtMs = now
+        val memory = memoryInfo() ?: return
+        DemuxerBudget.pressureLevel(memory.availMem, memory.threshold, memory.lowMemory)?.let(::narrowBudget)
     }
 
     /**
@@ -2006,7 +2023,10 @@ public class MpvPlayerEngine(
         if (!stallCheckQueued.compareAndSet(false, true)) return
         val queued = submit("decode stall check") {
             stallCheckQueued.set(false)
-            if (stallTick != null) checkDecodeStall()
+            if (stallTick != null) {
+                checkDecodeStall()
+                samplePressure()
+            }
         }
         if (!queued) stallTick?.cancel(false)
     }

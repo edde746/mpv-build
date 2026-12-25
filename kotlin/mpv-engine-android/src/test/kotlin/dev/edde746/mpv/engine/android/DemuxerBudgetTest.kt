@@ -47,6 +47,16 @@ class DemuxerBudgetTest {
         assertEquals(DemuxerBudget(64 * mib, 0), small, "never above the steady read-ahead")
     }
 
+    /** From API 34 Android tells a foreground app nothing: the engine reads the pressure from the memory itself. */
+    @Test
+    fun aDeviceLowOnMemoryGivesUpTheBackCacheFirstAndReadAheadBelowTheThreshold() {
+        fun held(availMib: Long, low: Boolean) =
+            DemuxerBudget.pressureLevel(availMib * mib, thresholdBytes = 200 * mib, lowMemory = low)?.let { DemuxerBudget.forTrimLevel(automatic, it) }
+        assertNull(held(availMib = 600, low = false))
+        assertEquals(DemuxerBudget(150 * mib, 0), held(availMib = 250, low = true))
+        assertEquals(DemuxerBudget(32 * mib, 0), held(availMib = 150, low = true))
+    }
+
     @Test
     fun aLevelThatIsNoMemoryPressureAsksForNothing() {
         assertNull(DemuxerBudget.forTrimLevel(automatic, ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN))
