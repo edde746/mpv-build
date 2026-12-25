@@ -166,6 +166,8 @@ internal class VideoPlane private constructor(
     private var frameReady = false
     /** mpv has given the plane a frame, shown or not ([takeFrame]), since its render context attached: a forced render shows it again. */
     private var rendered = false
+    /** The latest frame mpv gave the plane was only taken ([takeFrame]), never drawn. */
+    private var unshown = false
     /** The plane surface's frame callbacks: requested under [surfaceLock], answered and given up on on the plane's thread. */
     private val frames = WaylandFrames(
         frame = { onDone ->
@@ -222,7 +224,7 @@ internal class VideoPlane private constructor(
     private var outputColour: OutputColour? = null
     /** mpv's output colour is being switched on the mpv thread ([applyHdr]): nothing is shown until it answered. */
     private var switchingColour = false
-    /** The last [applyHdr] had no source to go by yet ([setSource]): a new frame waits for the one that has. */
+    /** The last [applyHdr] had no source to go by yet ([setSource]): a new frame, taken [unshown], waits for the one that has. */
     private var awaitingSource = false
 
     private enum class Staged { NONE, PENDING, READY, FAILED }
@@ -590,6 +592,7 @@ internal class VideoPlane private constructor(
         }
         firstFramePresented = false
         rendered = false
+        unshown = false
         Wl.flush(display)
     }
 
@@ -640,7 +643,7 @@ internal class VideoPlane private constructor(
         }
         if (render.address() == 0L) return -1
         updateFromMpv()
-        if (frameReady && awaitingSource) {
+        if (awaitingSource && (frameReady || unshown)) {
             takeFrame()
             return -1
         }
@@ -675,6 +678,7 @@ internal class VideoPlane private constructor(
         }
         MpvFfi.mpv_render_context_report_swap(render)
         rendered = true
+        unshown = true
     }
 
     /**
@@ -684,6 +688,7 @@ internal class VideoPlane private constructor(
     private fun present(w: Int, h: Int) {
         forceRender.set(false)
         frameReady = false
+        unshown = false
         if (w != presentedWidth || h != presentedHeight) Egl.resizeWindow(eglWindow, w, h)
         val rc = Arena.ofConfined().use { a ->
             val fbo = mpv_opengl_fbo.allocate(a)
@@ -940,6 +945,7 @@ internal class VideoPlane private constructor(
             applyHdr()
             return
         }
+        if (awaitingSource && unshown) return
         if (render.address() != 0L && surfaceLock.withLock { hasRect && visible } && firstFramePresented) {
             val (w, h) = surfaceLock.withLock { bufferWidth to bufferHeight }
             present(w, h)
