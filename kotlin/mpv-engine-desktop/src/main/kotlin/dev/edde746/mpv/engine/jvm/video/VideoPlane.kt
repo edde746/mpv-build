@@ -75,7 +75,8 @@ import kotlin.concurrent.withLock
  * The plane's thread never sets a property itself: mpv answers some of them only once this thread rendered the frame it
  * has out (render.h, Threading). The writes go to the engine's mpv thread ([onMpvThread]), and until mpv's colours
  * answered the plane takes its frames without showing them ([takeFrame]), so none shows in the old colours. A file's
- * first frames wait the same way for its colours to be known ([setSource]).
+ * first frames wait the same way for its colours to be known ([setSource]); the last file's picture stays meanwhile, as
+ * it was described, unless mpv has no video any more ([clear]).
  */
 internal class VideoPlane private constructor(
     private val display: MemorySegment,
@@ -162,12 +163,8 @@ internal class VideoPlane private constructor(
     private var render = MemorySegment.NULL
     private var renderArena: Arena? = null
     private val mpvUpdate = AtomicBoolean(false)
-    private val forceRender = AtomicBoolean(false)
+    private val gate = FrameGate()
     private var frameReady = false
-    /** mpv has given the plane a frame, shown or not ([takeFrame]), since its render context attached: a forced render shows it again. */
-    private var rendered = false
-    /** The latest frame mpv gave the plane was only taken ([takeFrame]), never drawn. */
-    private var unshown = false
     /** The plane surface's frame callbacks: requested under [surfaceLock], answered and given up on on the plane's thread. */
     private val frames = WaylandFrames(
         frame = { onDone ->
@@ -211,7 +208,8 @@ internal class VideoPlane private constructor(
     @Volatile private var hdrAllowed = false
     @Volatile private var toneMapping = HdrToneMapping.COMPOSITOR
     @Volatile private var source = HdrMetadata()
-    @Volatile private var sourceKnown = true
+    /** The latest [setSource] was of a known source (mpv thread). */
+    private var sourceKnown = true
     private val hdrReapply = AtomicBoolean(false)
     @Volatile var hdrActive = false
         private set
@@ -222,10 +220,6 @@ internal class VideoPlane private constructor(
     private var stagedState = Staged.NONE
     private var stagedError: String? = null
     private var outputColour: OutputColour? = null
-    /** mpv's output colour is being switched on the mpv thread ([applyHdr]): nothing is shown until it answered. */
-    private var switchingColour = false
-    /** The last [applyHdr] had no source to go by yet ([setSource]): a new frame, taken [unshown], waits for the one that has. */
-    private var awaitingSource = false
 
     private enum class Staged { NONE, PENDING, READY, FAILED }
 
@@ -410,7 +404,7 @@ internal class VideoPlane private constructor(
         this.bufferWidth = bufferWidth
         this.bufferHeight = bufferHeight
         resizeSerial++
-        forceRender.set(true)
+        gate.owe()
     }
 
     /**
@@ -430,7 +424,7 @@ internal class VideoPlane private constructor(
             firstFramePresented = false
         }
         // Shown again: the last frame goes out again at once, paused or not ([presents]).
-        forceRender.set(true)
+        gate.owe()
         loop.post {}
     }
 
@@ -467,13 +461,14 @@ internal class VideoPlane private constructor(
 
     /**
      * The source's colour space and HDR10 metadata changed (mpv's `video-params`). Not [known]: a file whose first frame
-     * mpv hasn't told of yet, or none; a frame that comes before its colours do isn't shown until then.
+     * mpv hasn't told of yet, or none; a frame that comes before its colours do isn't shown until then ([FrameGate]).
      */
     fun setSource(metadata: HdrMetadata, known: Boolean) {
         val changed = metadata != source
         if (!changed && known == sourceKnown) return
         source = metadata
         sourceKnown = known
+        gate.source(known)
         if (changed) {
             log.i(TAG) {
                 "video plane: source ${metadata.transfer}/${metadata.primaries} MaxCLL=${metadata.maxCll} MaxFALL=${metadata.maxFall} " +
@@ -481,6 +476,22 @@ internal class VideoPlane private constructor(
             }
         }
         requestHdr()
+    }
+
+    /** mpv has no video any more: the last picture goes, and the UI shows black again. */
+    fun clear() {
+        loop.post {
+            if (destroyed) return@post
+            gate.noFrame()
+            surfaceLock.withLock {
+                if (!firstFramePresented) return@post
+                Wl.request(surface, 1, null, 0, 0) // attach(null)
+                Wl.request(surface, 6)
+                firstFramePresented = false
+            }
+            Wl.flush(display)
+            commitParent()
+        }
     }
 
     /** A new file or a seek: a fresh chance to name the output, whatever the last one ended in. */
@@ -583,7 +594,7 @@ internal class VideoPlane private constructor(
         renderArena = null
         core = null
         outputColour = null
-        switchingColour = false
+        gate.switching = false
         surfaceLock.withLock {
             if (surface.address() != 0L) {
                 Wl.request(surface, 1, null, 0, 0)
@@ -591,8 +602,7 @@ internal class VideoPlane private constructor(
             }
         }
         firstFramePresented = false
-        rendered = false
-        unshown = false
+        gate.noFrame()
         Wl.flush(display)
     }
 
@@ -629,7 +639,7 @@ internal class VideoPlane private constructor(
             guard.applyQueued(queuedRect, ::applyRect)
             guard.applyQueued(queuedVisible, ::applyVisible)
         }
-        if (switchingColour) {
+        if (gate.holds) {
             takeFrame()
             return -1
         }
@@ -643,13 +653,9 @@ internal class VideoPlane private constructor(
         }
         if (render.address() == 0L) return -1
         updateFromMpv()
-        if (awaitingSource && (frameReady || unshown)) {
-            takeFrame()
-            return -1
-        }
         val (shown, size) = surfaceLock.withLock { (hasRect && visible) to (bufferWidth to bufferHeight) }
         if (!shown) return -1
-        if (presents(frameReady, forceRender.get(), rendered)) present(size.first, size.second)
+        if (gate.presents(frameReady)) present(size.first, size.second)
         return -1
     }
 
@@ -677,8 +683,7 @@ internal class VideoPlane private constructor(
             MpvFfi.mpv_render_context_render(render, params)
         }
         MpvFfi.mpv_render_context_report_swap(render)
-        rendered = true
-        unshown = true
+        gate.gotFrame()
     }
 
     /**
@@ -686,9 +691,8 @@ internal class VideoPlane private constructor(
      * pending: [finishHdr] presents out of turn.
      */
     private fun present(w: Int, h: Int) {
-        forceRender.set(false)
+        gate.presenting()
         frameReady = false
-        unshown = false
         if (w != presentedWidth || h != presentedHeight) Egl.resizeWindow(eglWindow, w, h)
         val rc = Arena.ofConfined().use { a ->
             val fbo = mpv_opengl_fbo.allocate(a)
@@ -718,7 +722,7 @@ internal class VideoPlane private constructor(
             if (destroyed) return
             if (!visible) {
                 // Redisplayed once shown again ([applyVisible] forces it).
-                rendered = true
+                gate.gotFrame()
                 return
             }
             frames.request(::frameDone)
@@ -734,10 +738,10 @@ internal class VideoPlane private constructor(
         MpvFfi.mpv_render_context_report_swap(render)
         if (!swapped) {
             log.w(TAG) { "video plane: eglSwapBuffers failed: 0x${Integer.toHexString(Egl.error())}" }
-            forceRender.set(true)
+            gate.owe()
             return
         }
-        rendered = true
+        gate.gotFrame()
         presentedWidth = w
         presentedHeight = h
         frameCount++
@@ -861,15 +865,16 @@ internal class VideoPlane private constructor(
     /**
      * The HDR transaction, on the plane's thread: decide, stage and validate a description, switch mpv on its own thread
      * while this one takes mpv's frames unshown, then attach the description and present mpv's first frame in the new
-     * colour space in one commit ([finishHdr]). One at a time: a request meanwhile is decided when it ended.
+     * colour space in one commit ([finishHdr]). One at a time: a request meanwhile is decided when it ended. Nothing
+     * changes while the source isn't known, so the picture still up keeps the colours it was drawn in.
      */
     private fun applyHdr() {
         val colour = outputColour ?: return
-        if (switchingColour) {
+        if (gate.switching) {
             hdrReapply.set(true)
             return
         }
-        awaitingSource = !sourceKnown
+        if (!gate.decide()) return
         val source = source
         val decision = decide(source)
         lastHdrDecision = decision
@@ -878,7 +883,7 @@ internal class VideoPlane private constructor(
         val description = if (decision.describe && !(hdrActive && activeDescription == described)) {
             stageDescription(described) ?: run {
                 log.w(TAG) { "video plane: HDR description refused ($stagedError); HDR stays as it was" }
-                forceRender.set(true)
+                gate.owe()
                 return
             }
         } else {
@@ -889,13 +894,13 @@ internal class VideoPlane private constructor(
             finishHdr(decision, described, description, OutputColour.Result.APPLIED)
             return
         }
-        switchingColour = true
+        gate.switching = true
         onMpvThread {
             val result = colour.apply(transfer, peak, source.isHdr)
             loop.post {
                 // Detached meanwhile: the staged description goes with the plane.
                 if (outputColour === colour) {
-                    switchingColour = false
+                    gate.switching = false
                     finishHdr(decision, described, description, result)
                 }
             }
@@ -940,12 +945,12 @@ internal class VideoPlane private constructor(
         stagedDescription = MemorySegment.NULL
         // The new colour space and its description reach the screen together, with the next frame: now, whatever frame
         // callback is pending (present replaces it).
-        forceRender.set(true)
+        gate.owe()
         if (hdrReapply.getAndSet(false)) {
             applyHdr()
             return
         }
-        if (awaitingSource && unshown) return
+        if (gate.holds) return
         if (render.address() != 0L && surfaceLock.withLock { hasRect && visible } && firstFramePresented) {
             val (w, h) = surfaceLock.withLock { bufferWidth to bufferHeight }
             present(w, h)
@@ -1033,10 +1038,3 @@ internal class VideoPlane private constructor(
             }
     }
 }
-
-/**
- * Whether the plane presents now: mpv has a new frame ([frameReady]), or a present is owed ([forced]: a new size, shown
- * again, a colour change) and mpv rendered into the plane before ([rendered]), so it has a frame to render again, paused
- * or not. Never an empty buffer as the first present: a compositor may ignore the frame callback of that commit forever.
- */
-internal fun presents(frameReady: Boolean, forced: Boolean, rendered: Boolean): Boolean = frameReady || (forced && rendered)

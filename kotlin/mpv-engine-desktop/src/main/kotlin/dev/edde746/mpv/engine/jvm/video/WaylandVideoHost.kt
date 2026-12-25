@@ -147,6 +147,10 @@ internal class WaylandVideoHost(private val log: EngineLog) : VideoHost {
         plane?.setSource(parseSourceHdrMetadata(json).toHdrMetadata(), known = MpvState.sideways(json) != null)
     }
 
+    override fun videoGone() {
+        plane?.clear()
+    }
+
     override fun playbackRestarted() {
         plane?.playbackRestarted()
     }
