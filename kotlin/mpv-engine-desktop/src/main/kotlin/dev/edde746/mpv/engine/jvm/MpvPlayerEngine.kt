@@ -753,12 +753,17 @@ public class MpvPlayerEngine internal constructor(
         // file's decoder. An extra option or a line of the user's mpv.conf of the same name wins.
         val decoding = MpvLoad.decodingOptions(request.options, request.live).filter { (name, value) -> name !in options.extraOptions && c.getString(name) != value }
         val fileValues = MpvLoad.fileProperties(request, cacheForced = userConfig["cache"] == "yes") + lifecycle.fileProperties
-        val values = userConfig.yielding(decoding + fileValues) + ("http-header-fields" to MpvLoad.headerFields(request.headers))
-        for ((name, value) in values) {
+        for ((name, value) in userConfig.yielding(decoding + fileValues)) {
             val rc = c.setString(name, value)
             if (rc < 0 && MpvLoad.refusalFailsLoad(name)) return refusal(name, rc)
             logIfFailed(name, rc)
         }
+        val headers = if (request.headers.isEmpty()) {
+            c.command(*MpvLoad.CLEAR_HEADERS.toTypedArray())
+        } else {
+            c.setString("http-header-fields", MpvLoad.headerFields(request.headers))
+        }
+        if (headers < 0) return refusal("http-header-fields", headers)
         val (rc, entry) = c.loadfile(request.url, "replace")
         if (rc < 0) return refusal("loadfile", rc)
         sentRequest = request

@@ -95,6 +95,35 @@ class MpvPlayerEngineTest {
     }
 
     /**
+     * A load without headers, after one with some, sends none of its own: an empty item in mpv's list would end the
+     * request before the password of the link, which the server then never gets.
+     */
+    @Test
+    fun aLinksPasswordArrivesWithALoadWithoutHeaders() {
+        val requests = CopyOnWriteArrayList<Pair<String?, String?>>()
+        server.createContext("/") { exchange ->
+            val authorization = exchange.requestHeaders.getFirst("Authorization")
+            requests += exchange.requestHeaders.getFirst("X-Player") to authorization
+            if (authorization == null) exchange.responseHeaders.add("WWW-Authenticate", "Basic realm=\"media\"")
+            exchange.sendResponseHeaders(if (authorization == null) 401 else 404, -1)
+            exchange.close()
+        }
+        server.start()
+        val reports = Reports()
+        engine.setListener(reports)
+        engine.startWithoutWindow()
+        val link = "http://user:secret@127.0.0.1:${server.address.port}/file.mkv"
+        val first = engine.load(LoadRequest(url = link, options = OPTIONS, headers = mapOf("X-Player" to "one")))
+        reports.await("the first load's error") { it.loadId == first && it.error != null }
+        assertEquals("one", requests.last().first)
+
+        val second = engine.load(LoadRequest(url = link, options = OPTIONS))
+        val failed = reports.await("the second load's error") { it.loadId == second && it.error != null }
+        assertEquals(null to "Basic dXNlcjpzZWNyZXQ=", requests.last(), "$requests")
+        assertEquals(404, failed.error?.httpStatus)
+    }
+
+    /**
      * An HTTPS stream whose certificate no authority the engine trusts signed never gets the request: the engine
      * checks certificates (`tls-verify`), here against mpv's own roots, which hold no test authority.
      */
