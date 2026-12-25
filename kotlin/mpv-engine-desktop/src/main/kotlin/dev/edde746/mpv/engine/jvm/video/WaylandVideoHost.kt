@@ -87,6 +87,9 @@ internal class WaylandVideoHost(private val log: EngineLog) : VideoHost {
         "vo" to "libmpv",
         // Peak detection costs nothing while the compositor tone-maps and adapts mpv's own tone mapping once it does.
         "hdr-compute-peak" to "auto",
+        // Image subtitles at SDR white over HDR video too: at mpv's 1000 cd/m² the tone mapping to an SDR output makes a
+        // white authored at 203 a grey.
+        "image-subs-hdr-peak" to "sdr",
     )
 
     override val reservedOptions: Map<String, String> =
