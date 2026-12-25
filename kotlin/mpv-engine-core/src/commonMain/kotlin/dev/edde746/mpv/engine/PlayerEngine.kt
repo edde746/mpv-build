@@ -84,7 +84,8 @@ public interface PlayerEngine {
      * Runs the user shaders at [paths] over the picture, in order, from now on and for the files after this one; empty
      * for none. They go into mpv's `glsl-shaders` after the ones the user's mpv.conf lists ([MpvShaderList]). The app
      * sends what the shader preset needs ([ShaderPreset.files]). An output that renders no user shaders moves to one
-     * that does while the list isn't empty: Android leaves its video plane (`vo=mediacodec`) for the GPU output.
+     * that does while the list isn't empty: Android leaves its video plane (`vo=mediacodec`) for the GPU output, except
+     * for Dolby Vision profile 5 on a decoder that converts it, which only the plane shows right: it plays without them.
      */
     public fun setShaders(paths: List<String>)
 
