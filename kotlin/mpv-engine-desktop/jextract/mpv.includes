@@ -52,11 +52,13 @@
 --include-function mpv_render_context_update
 --include-constant MPV_RENDER_API_TYPE_OPENGL
 --include-constant MPV_RENDER_PARAM_API_TYPE
+--include-constant MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME
 --include-constant MPV_RENDER_PARAM_DEPTH
 --include-constant MPV_RENDER_PARAM_FLIP_Y
 --include-constant MPV_RENDER_PARAM_INVALID
 --include-constant MPV_RENDER_PARAM_OPENGL_FBO
 --include-constant MPV_RENDER_PARAM_OPENGL_INIT_PARAMS
+--include-constant MPV_RENDER_PARAM_SKIP_RENDERING
 --include-constant MPV_RENDER_PARAM_WL_DISPLAY
 --include-constant MPV_RENDER_UPDATE_FRAME
 --include-typedef mpv_render_update_fn

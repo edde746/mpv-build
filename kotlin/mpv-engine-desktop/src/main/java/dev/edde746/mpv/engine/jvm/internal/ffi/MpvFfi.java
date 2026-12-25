@@ -1391,6 +1391,24 @@ public class MpvFfi extends MpvFfi$shared {
     public static int MPV_RENDER_PARAM_WL_DISPLAY() {
         return MPV_RENDER_PARAM_WL_DISPLAY;
     }
+    private static final int MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME = (int)12L;
+    /**
+     * {@snippet lang=c :
+     * enum mpv_render_param_type.MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME = 12
+     * }
+     */
+    public static int MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME() {
+        return MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME;
+    }
+    private static final int MPV_RENDER_PARAM_SKIP_RENDERING = (int)13L;
+    /**
+     * {@snippet lang=c :
+     * enum mpv_render_param_type.MPV_RENDER_PARAM_SKIP_RENDERING = 13
+     * }
+     */
+    public static int MPV_RENDER_PARAM_SKIP_RENDERING() {
+        return MPV_RENDER_PARAM_SKIP_RENDERING;
+    }
 
     private static class mpv_render_context_create {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(

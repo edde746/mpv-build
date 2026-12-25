@@ -51,7 +51,8 @@ class MpvPlayerEngineLoadFailureTest {
 
         override fun options(): Map<String, String> = mapOf("vo" to "null")
 
-        override fun bind(core: MpvCore, onVideoReady: (error: String?) -> Unit) = onVideoReady("no video in this test")
+        override fun bind(core: MpvCore, onMpvThread: (block: () -> Unit) -> Unit, onVideoReady: (error: String?) -> Unit) =
+            onVideoReady("no video in this test")
 
         override fun unbind(core: MpvCore) = Unit
 

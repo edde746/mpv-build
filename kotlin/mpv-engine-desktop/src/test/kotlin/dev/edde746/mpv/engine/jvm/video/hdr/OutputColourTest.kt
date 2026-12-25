@@ -3,6 +3,7 @@ package dev.edde746.mpv.engine.jvm.video.hdr
 import dev.edde746.mpv.engine.jvm.video.hdr.OutputColour.Result
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
@@ -16,7 +17,6 @@ class OutputColourTest {
     private class Core {
         val writes = mutableListOf<Pair<String, String>>()
         val refusals = mutableSetOf<Int>()
-        var commandable = true
 
         fun forget() {
             writes.clear()
@@ -31,7 +31,6 @@ class OutputColourTest {
             core.writes += name to value
             if (position in core.refusals) MPV_ERROR_PROPERTY_ERROR else 0
         },
-        canCommand = { core.commandable },
     )
 
     /** A real HDR state first, so rollbacks restore values mpv held rather than the all-"auto" defaults. */
@@ -254,24 +253,17 @@ class OutputColourTest {
         assertEquals(Result.UNKNOWN, result)
     }
 
-    /** A core that can no longer be commanded writes nothing and owes the same answer about the unknown state. */
+    /** What mpv holds already needs no trip to its thread; a set it may not hold does, whatever was asked for last. */
     @Test
-    fun anUncommandableCoreInheritsTheUnknownState() {
-        makeTheStateUnknown()
-        core.commandable = false
-        val before = core.writes.size
-        assertEquals(Result.UNKNOWN, output.apply(SourceTransfer.PQ, 0, hdrSource = true))
-        assertEquals(before, core.writes.size)
-    }
-
-    /** With the state known, an uncommandable core leaves it standing: nothing was touched. */
-    @Test
-    fun anUncommandableCoreReportsAKnownStateRestored() {
+    fun onlyKnownValuesInForceAreHeld() {
+        assertTrue(output.holds(SourceTransfer.SDR, 600, hdrSource = false))
+        assertFalse(output.holds(SourceTransfer.SDR, 600, hdrSource = true))
         applyPqBaseline()
-        core.commandable = false
-        assertEquals(Result.RESTORED, output.apply(SourceTransfer.SDR, 203, hdrSource = false))
-        assertTrue(core.writes.isEmpty())
-        assertEquals(listOf("pq", "bt.2020", "auto", "auto"), output.applied)
+        assertTrue(output.holds(SourceTransfer.PQ, 0, hdrSource = true))
+        assertFalse(output.holds(SourceTransfer.PQ, 1000, hdrSource = true))
+        core.refusals += listOf(3, 4, 5)
+        assertEquals(Result.UNKNOWN, output.apply(SourceTransfer.HLG, 1000, hdrSource = true))
+        assertFalse(output.holds(SourceTransfer.PQ, 0, hdrSource = true))
     }
 
     private companion object {

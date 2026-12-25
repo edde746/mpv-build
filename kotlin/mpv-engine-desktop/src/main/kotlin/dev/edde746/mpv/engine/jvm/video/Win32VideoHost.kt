@@ -151,7 +151,7 @@ internal class Win32VideoHost(private val windowClass: String, private val log: 
         if (qualcomm) put("vf", "format:hdr10plus=no")
     }
 
-    override fun bind(core: MpvCore, onVideoReady: (error: String?) -> Unit) = onVideoReady(null)
+    override fun bind(core: MpvCore, onMpvThread: (block: () -> Unit) -> Unit, onVideoReady: (error: String?) -> Unit) = onVideoReady(null)
 
     /** mpv still renders into the child until it terminates ([released]). */
     override fun unbind(core: MpvCore) = Unit

@@ -691,7 +691,7 @@ public class MpvPlayerEngine internal constructor(
         if (shaders.isNotEmpty()) applyShaders()
         reconcileAudio(audio.requestAll())
         audioDevice?.let { logIfFailed("audio-device", c.setString("audio-device", it)) }
-        host.bind(c) { error -> post { onVideoReady(error) } }
+        host.bind(c, onMpvThread = { block -> post(block = block) }) { error -> post { onVideoReady(error) } }
     }
 
     /**
