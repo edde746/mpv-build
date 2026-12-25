@@ -83,6 +83,8 @@ internal class VideoPlane private constructor(
     private val parent: MemorySegment,
     /** Asks the window for a commit soon (any thread), which carries the plane's synchronized state. */
     private val commitParent: () -> Unit,
+    /** Whether mpv is told the output's refresh rate ([applyRefresh]). */
+    private val tellsRefresh: Boolean,
     private val log: EngineLog,
 ) {
     private val queue = Wl.createQueue(display)
@@ -762,13 +764,14 @@ internal class VideoPlane private constructor(
 
     /**
      * vo=libmpv has no display of its own to time against, so mpv is told the refresh rate of the output the plane is
-     * on ([SurfaceOutputs]; `display-fps-override`), whenever it changes.
+     * on ([SurfaceOutputs]; `display-fps-override`), whenever it changes, unless the user's mpv.conf names one.
      */
     private fun applyRefresh() {
         val c = core ?: return
         val refresh = surfaceOutputs.refreshMilliHz ?: return
         if (refresh == outputRefresh) return
         outputRefresh = refresh
+        if (!tellsRefresh) return
         onMpvThread {
             val rc = c.setString("display-fps-override", String.format(Locale.ROOT, "%.3f", refresh / 1000.0))
             if (rc < 0) log.w(TAG) { "video plane: display-fps-override: ${MpvCore.errorString(rc)}" }
@@ -1021,8 +1024,8 @@ internal class VideoPlane private constructor(
          * A plane under [parent] (the window's `wl_surface`) on the window's Wayland connection [display]. Call on the
          * UI thread. Throws with the reason when the compositor or the GPU can't give one.
          */
-        fun create(display: MemorySegment, parent: MemorySegment, commitParent: () -> Unit, log: EngineLog): VideoPlane =
-            VideoPlane(display, parent, commitParent, log).apply {
+        fun create(display: MemorySegment, parent: MemorySegment, commitParent: () -> Unit, tellsRefresh: Boolean, log: EngineLog): VideoPlane =
+            VideoPlane(display, parent, commitParent, tellsRefresh, log).apply {
                 try {
                     create()
                 } catch (t: Throwable) {

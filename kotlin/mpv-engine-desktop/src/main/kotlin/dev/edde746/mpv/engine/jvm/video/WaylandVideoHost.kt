@@ -38,7 +38,11 @@ import kotlin.math.floor
  * ([DirectCompositionWindowScope.addOnFramePresentedListener]). The plane's colour management follows the app's HDR
  * permission ([setHdrOutput]), the tone-mapping choice ([setToneMapping]) and the source's `video-params`.
  */
-internal class WaylandVideoHost(private val log: EngineLog) : VideoHost {
+internal class WaylandVideoHost(
+    private val log: EngineLog,
+    /** Whether the plane tells mpv its output's refresh rate: not over a `display-fps-override` of the user's mpv.conf. */
+    private val tellsRefresh: Boolean,
+) : VideoHost {
     @Volatile private var window: DirectCompositionWindowScope? = null
     @Volatile private var plane: VideoPlane? = null
     @Volatile private var planeError: String? = null
@@ -66,7 +70,7 @@ internal class WaylandVideoHost(private val log: EngineLog) : VideoHost {
             val parent = MemorySegment.ofAddress(window.nativeSurfaceHandle)
             // A window that failed or was lost has no handles, while its UI thread still runs tasks such as this one.
             check(display.address() != 0L && parent.address() != 0L) { "the window has ended" }
-            plane = VideoPlane.create(display, parent, window::requestCommit, log).also {
+            plane = VideoPlane.create(display, parent, window::requestCommit, tellsRefresh, log).also {
                 it.setHdrAllowed(hdrAllowed)
                 it.setToneMapping(toneMapping)
             }
