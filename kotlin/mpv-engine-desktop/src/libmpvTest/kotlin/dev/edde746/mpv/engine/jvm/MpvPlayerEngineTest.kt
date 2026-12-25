@@ -624,6 +624,8 @@ class MpvPlayerEngineTest {
             exchange.responseBody.use { it.write(body) }
         }
         val playlist = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:5\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:4.8,\naudio.ac3\n#EXT-X-ENDLIST\n"
+        // The playlist's connection stays open while the segment is asked for on another.
+        server.executor = java.util.concurrent.Executors.newCachedThreadPool { Thread(it).apply { isDaemon = true } }
         serve("/play", "application/octet-stream", playlist.encodeToByteArray())
         serve("/audio.ac3", "audio/ac3", Files.readAllBytes(audio))
         server.start()
