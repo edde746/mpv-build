@@ -20,39 +20,43 @@ that is left in; with the first one's playlist gone there was neither.
 
 While the header is read, three segments in a row that fail put the search in a
 playlist off, instead of asking for every segment to the playlist's end. It is
-left out once another one of its kind is open: a main playlist for a main
-playlist, a rendition of the same group for a rendition. If none is, it is
-searched to its end after all.
+left out if another one of its kind opens at its beginning: a main playlist for
+a main playlist, a rendition of the same group for a rendition. If none does,
+all of them are searched on, or a stream whose first segments are gone would
+have its first quality and language alone. The first of them is searched to its
+end, the others until a few segments after where one was found.
 
 test_hls_persistent.sh covers it. Not upstream (master of 2026-12-23).
 
 diff --git a/libavformat/hls.c b/libavformat/hls.c
-index a9426fd..a22d99e 100644
+index a9426fd..1cfc7d1 100644
 --- a/libavformat/hls.c
 +++ b/libavformat/hls.c
-@@ -50,6 +50,10 @@
+@@ -50,6 +50,11 @@
  
  #define INITIAL_BUFFER_SIZE 32768
  
 +/* How many segments in a row may fail before the search for one is put off
-+ * while the header is read. */
++ * while the header is read, and how many more than in another playlist of the
++ * same kind when it is resumed. */
 +#define MAX_PROBE_SKIPS 3
 +
  #define MAX_FIELD_LEN 64
  #define MAX_CHARACTERISTICS_LEN 512
  
-@@ -129,6 +133,10 @@ struct playlist {
+@@ -129,6 +134,11 @@ struct playlist {
      struct segment **segments;
      int needed;
      int broken;
 +    int has_picture; /* main playlist of a variant with a RESOLUTION */
-+    int opened;      /* read by hls_read_header() */
-+    int may_put_off; /* give up after MAX_PROBE_SKIPS segments */
-+    int put_off;     /* given up so, not yet searched to its end */
++    int opened;      /* the pass of hls_read_header() that opened it, from 1 */
++    int max_skips;   /* segments in a row that may fail before it is put off, 0 for all */
++    int put_off;     /* the search for a segment was given up so */
++    int nb_skipped;  /* the most segments skipped before one that opened */
      int64_t cur_seq_no;
      int64_t last_seq_no;
      int m3u8_hold_counters;
-@@ -348,6 +356,7 @@ struct variant_info {
+@@ -348,6 +358,7 @@ struct variant_info {
      char audio[MAX_FIELD_LEN];
      char video[MAX_FIELD_LEN];
      char subtitles[MAX_FIELD_LEN];
@@ -60,7 +64,7 @@ index a9426fd..a22d99e 100644
  };
  
  static struct variant *new_variant(HLSContext *c, struct variant_info *info,
-@@ -369,6 +378,7 @@ static struct variant *new_variant(HLSContext *c, struct variant_info *info,
+@@ -369,6 +380,7 @@ static struct variant *new_variant(HLSContext *c, struct variant_info *info,
          strcpy(var->audio_group, info->audio);
          strcpy(var->video_group, info->video);
          strcpy(var->subtitles_group, info->subtitles);
@@ -68,7 +72,7 @@ index a9426fd..a22d99e 100644
      }
  
      dynarray_add(&c->variants, &c->n_variants, var);
-@@ -376,6 +386,17 @@ static struct variant *new_variant(HLSContext *c, struct variant_info *info,
+@@ -376,6 +388,17 @@ static struct variant *new_variant(HLSContext *c, struct variant_info *info,
      return var;
  }
  
@@ -86,7 +90,7 @@ index a9426fd..a22d99e 100644
  static void handle_variant_args(struct variant_info *info, const char *key,
                                  int key_len, char **dest, int *dest_len)
  {
-@@ -391,6 +412,9 @@ static void handle_variant_args(struct variant_info *info, const char *key,
+@@ -391,6 +414,9 @@ static void handle_variant_args(struct variant_info *info, const char *key,
      } else if (!strncmp(key, "SUBTITLES=", key_len)) {
          *dest     =        info->subtitles;
          *dest_len = sizeof(info->subtitles);
@@ -96,7 +100,7 @@ index a9426fd..a22d99e 100644
      }
  }
  
-@@ -1157,8 +1181,8 @@ fail:
+@@ -1157,8 +1183,8 @@ fail:
          ff_format_io_close(c->ctx, &in);
      c->ctx->ctx_flags = c->ctx->ctx_flags & ~(unsigned)AVFMTCTX_UNSEEKABLE;
      if (!c->n_variants || !c->variants[0]->n_playlists ||
@@ -107,7 +111,7 @@ index a9426fd..a22d99e 100644
          c->ctx->ctx_flags |= AVFMTCTX_UNSEEKABLE;
      return ret;
  }
-@@ -1700,6 +1724,7 @@ static int read_data_continuous(void *opaque, uint8_t *buf, int buf_size)
+@@ -1700,6 +1726,7 @@ static int read_data_continuous(void *opaque, uint8_t *buf, int buf_size)
      int ret;
      int just_opened = 0;
      int segment_retries = 0;
@@ -115,20 +119,28 @@ index a9426fd..a22d99e 100644
      struct segment *seg;
  
      if (c->http_persistent && v->input_read_done) {
-@@ -1743,6 +1768,12 @@ restart:
+@@ -1743,12 +1770,20 @@ restart:
                         v->index);
                  v->cur_seq_no++;
                  segment_retries = 0;
 +                /* While the header is read, a playlist that another may
 +                 * replace is not searched to its end for a segment yet. */
-+                if (v->may_put_off && ++skipped >= MAX_PROBE_SKIPS) {
++                skipped++;
++                if (v->max_skips && skipped >= v->max_skips) {
 +                    v->put_off = 1;
 +                    return ret;
 +                }
              } else {
                  segment_retries++;
              }
-@@ -2196,10 +2227,58 @@ static int hls_close(AVFormatContext *s)
+             goto restart;
+         }
+         segment_retries = 0;
++        v->nb_skipped = FFMAX(v->nb_skipped, skipped);
+         just_opened = 1;
+         v->cur_seg_offset = 0;
+     }
+@@ -2196,10 +2231,67 @@ static int hls_close(AVFormatContext *s)
      return 0;
  }
  
@@ -139,24 +151,33 @@ index a9426fd..a22d99e 100644
 +    return pls->n_renditions > 0 && pls->renditions[0]->playlist ? pls->renditions[0] : NULL;
 +}
 +
-+/* Whether another playlist of the same kind can replace this one: a main
-+ * playlist for a main playlist, with a picture if this one has it, a rendition
-+ * for one of its group. If opened is set, only one that was opened counts. */
-+static int is_replaceable(HLSContext *c, const struct playlist *pls, int opened)
++/* How many segments in a row may fail in this playlist, 0 for all of them, or -1
++ * to leave it out. That depends on the others of its kind, which can replace it:
++ * main playlists for a main playlist, with a picture if this one has it, the
++ * renditions of its group for a rendition. In the first pass any of them may
++ * turn out to open. In the second, one that opened in the first replaces it; if
++ * they all start late, one that opened since tells about where. */
++static int get_max_skips(HLSContext *c, const struct playlist *pls, int pass)
 +{
 +    const struct rendition *own = own_rendition(pls);
++    int max_skips = 0;
 +
 +    for (int i = 0; i < c->n_playlists; i++) {
 +        const struct playlist *other = c->playlists[i];
 +        const struct rendition *rend = own_rendition(other);
 +
-+        if (other == pls || other->broken || !other->n_segments || (opened && !other->opened))
++        if (other == pls || other->broken || !other->n_segments || (pass == 2 && !other->opened))
 +            continue;
-+        if (own ? rend && rend->type == own->type && !strcmp(rend->group_id, own->group_id)
-+                : !rend && other->has_picture >= pls->has_picture)
-+            return 1;
++        if (own ? !rend || rend->type != own->type || strcmp(rend->group_id, own->group_id)
++                : rend || other->has_picture < pls->has_picture)
++            continue;
++        if (pass == 1)
++            return MAX_PROBE_SKIPS;
++        if (other->opened == 1)
++            return -1;
++        max_skips = FFMAX(max_skips, other->nb_skipped + MAX_PROBE_SKIPS);
 +    }
-+    return 0;
++    return max_skips;
 +}
 +
 +static int program_has_sound(const AVFormatContext *s, const AVProgram *program)
@@ -187,7 +208,7 @@ index a9426fd..a22d99e 100644
      int64_t highest_cur_seq_no = 0;
  
      c->ctx                = s;
-@@ -2233,6 +2312,8 @@ static int hls_read_header(AVFormatContext *s)
+@@ -2233,6 +2325,8 @@ static int hls_read_header(AVFormatContext *s)
              if ((ret = parse_playlist(c, pls->url, pls, NULL)) < 0) {
                  av_log(s, AV_LOG_WARNING, "parse_playlist error %s [%s]\n", av_err2str(ret), pls->url);
                  pls->broken = 1;
@@ -196,7 +217,7 @@ index a9426fd..a22d99e 100644
                  if (c->n_playlists > 1)
                      continue;
                  return ret;
-@@ -2249,10 +2330,10 @@ static int hls_read_header(AVFormatContext *s)
+@@ -2249,10 +2343,10 @@ static int hls_read_header(AVFormatContext *s)
  
      /* If this isn't a live stream, calculate the total duration of the
       * stream. */
@@ -210,7 +231,7 @@ index a9426fd..a22d99e 100644
          s->duration = duration;
      }
  
-@@ -2292,9 +2373,10 @@ static int hls_read_header(AVFormatContext *s)
+@@ -2292,9 +2386,11 @@ static int hls_read_header(AVFormatContext *s)
  
      av_dict_set(&c->seg_format_opts, "prefer_hls_mpegts_pts", "1", 0);
  
@@ -221,21 +242,22 @@ index a9426fd..a22d99e 100644
 +     * replaced. */
 +    for (i = 0; i < 2 * c->n_playlists; i++) {
 +        struct playlist *pls = c->playlists[i % c->n_playlists];
++        const int pass = 1 + i / c->n_playlists;
          const AVInputFormat *in_fmt = NULL;
          char *url;
          AVDictionary *options = NULL;
-@@ -2302,15 +2384,26 @@ static int hls_read_header(AVFormatContext *s)
+@@ -2302,13 +2398,23 @@ static int hls_read_header(AVFormatContext *s)
          uint8_t *buf;
          int buf_size;
  
-+        if (i >= c->n_playlists) {
-+            if (!pls->put_off || pls->opened)
-+                continue;
-+            if (is_replaceable(c, pls, 1)) {
-+                av_log(s, AV_LOG_WARNING, "Leaving out playlist %d\n", pls->index);
-+                pls->broken = 1;
-+                continue;
-+            }
++        if (pass == 2 && (!pls->put_off || pls->opened))
++            continue;
++        pls->put_off   = 0;
++        pls->max_skips = get_max_skips(c, pls, pass);
++        if (pls->max_skips < 0) {
++            av_log(s, AV_LOG_WARNING, "Leaving out playlist %d\n", pls->index);
++            pls->broken = 1;
++            continue;
 +        }
 +
          if (!(pls->ctx = avformat_alloc_context()))
@@ -248,11 +270,8 @@ index a9426fd..a22d99e 100644
 +        pls->index  = i % c->n_playlists;
          pls->needed = 1;
          pls->parent = s;
-+        pls->may_put_off = i < c->n_playlists && is_replaceable(c, pls, 0);
  
-         /*
-          * If this is a live stream and this playlist looks like it is one segment
-@@ -2353,7 +2446,7 @@ static int hls_read_header(AVFormatContext *s)
+@@ -2353,7 +2459,7 @@ static int hls_read_header(AVFormatContext *s)
                  if (ret != AVERROR_EOF) {
                      avformat_free_context(pls->ctx);
                      pls->ctx = NULL;
@@ -261,18 +280,18 @@ index a9426fd..a22d99e 100644
                  }
              }
              ret = 0;
-@@ -2398,6 +2491,10 @@ static int hls_read_header(AVFormatContext *s)
+@@ -2398,6 +2504,10 @@ static int hls_read_header(AVFormatContext *s)
                  if (ret >= 0)
                      ret = test_segment(s, in_fmt, pls, pls->segments[n]);
  
 +            /* The start of a playlist that then broke off is not enough. */
-+            if (ret >= 0 && pls->may_put_off && pls->put_off)
++            if (ret >= 0 && pls->put_off)
 +                ret = AVERROR(EIO);
 +
              if (ret < 0) {
                  /* Free the ctx - it isn't initialized properly at this point,
                  * so avformat_close_input shouldn't be called. If
-@@ -2407,10 +2504,11 @@ static int hls_read_header(AVFormatContext *s)
+@@ -2407,10 +2517,11 @@ static int hls_read_header(AVFormatContext *s)
                  avformat_free_context(pls->ctx);
                  pls->ctx = NULL;
                  av_free(url);
@@ -281,11 +300,11 @@ index a9426fd..a22d99e 100644
              }
              av_free(url);
          }
-+        pls->may_put_off = 0;
++        pls->max_skips = 0;
  
          seg = current_segment(pls);
          if (seg && seg->key_type == KEY_SAMPLE_AES) {
-@@ -2440,7 +2538,7 @@ static int hls_read_header(AVFormatContext *s)
+@@ -2440,7 +2551,7 @@ static int hls_read_header(AVFormatContext *s)
          ret = avformat_open_input(&pls->ctx, pls->segments[0]->url, in_fmt, &options);
          av_dict_free(&options);
          if (ret < 0)
@@ -294,11 +313,11 @@ index a9426fd..a22d99e 100644
  
          if (pls->id3_deferred_extra && pls->ctx->nb_streams == 1) {
              if (av_match_name(pls->ctx->iformat->name, PACKED_AUDIO_FORMATS))
-@@ -2495,6 +2593,63 @@ static int hls_read_header(AVFormatContext *s)
+@@ -2495,6 +2606,63 @@ static int hls_read_header(AVFormatContext *s)
          add_metadata_from_renditions(s, pls, AVMEDIA_TYPE_AUDIO);
          add_metadata_from_renditions(s, pls, AVMEDIA_TYPE_VIDEO);
          add_metadata_from_renditions(s, pls, AVMEDIA_TYPE_SUBTITLE);
-+        pls->opened = 1;
++        pls->opened = pass;
 +        continue;
 +
 +unusable:
@@ -312,7 +331,7 @@ index a9426fd..a22d99e 100644
 +        pls->needed = 0;
 +        if (!main_err && !own_rendition(pls))
 +            main_err = ret;
-+        if (pls->may_put_off && pls->put_off) {
++        if (pass == 1 && pls->put_off) {
 +            /* Start over once the others are open. */
 +            av_freep(&pls->pb.pub.buffer);
 +            pls->input_read_done = 0;
