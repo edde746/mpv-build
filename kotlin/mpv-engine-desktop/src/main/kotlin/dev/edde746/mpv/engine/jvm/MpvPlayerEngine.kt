@@ -156,6 +156,8 @@ public class MpvPlayerEngine internal constructor(
     private var videoLayout = VideoLayout.DEFAULT
     private var surfaceAspect: Double? = null
     private val appliedLayout = HashMap<String, String>()
+    /** mpv turns the current picture by a quarter, which a stretch counts ([VideoLayout.properties]). */
+    private var pictureSideways = false
 
     /** The audio output, applied as soon as the core exists; null for mpv's own choice. */
     private var audioDevice: String? = null
@@ -371,7 +373,7 @@ public class MpvPlayerEngine internal constructor(
 
     /** The layout's properties for the output's shape, each written when it changes (mpv thread). */
     private fun applyVideoLayout() {
-        for ((name, value) in videoLayout.properties(surfaceAspect)) {
+        for ((name, value) in videoLayout.properties(surfaceAspect, pictureSideways)) {
             if (appliedLayout[name] == value) continue
             if (setAppProperty(name, value)) appliedLayout[name] = value
         }
@@ -926,6 +928,10 @@ public class MpvPlayerEngine internal constructor(
             "video-params" -> {
                 host.videoParams(string)
                 ambientLighting.onVideoParams(MpvState.displayAspect(string))
+                MpvState.sideways(string)?.takeIf { it != pictureSideways }?.let {
+                    pictureSideways = it
+                    if (core != null) applyVideoLayout()
+                }
                 update { if (string != null) text(name, string) else unavailable(name) }
             }
             else -> update {

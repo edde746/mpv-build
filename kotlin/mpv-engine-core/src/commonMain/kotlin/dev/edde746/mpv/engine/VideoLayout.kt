@@ -39,9 +39,18 @@ public data class VideoLayout(val fit: VideoFit = VideoFit.CONTAIN, val zoom: Do
      * - `video-zoom`, [videoZoom], on top of either;
      * - `sub-ass-force-margins` keeps styled subtitles on the surface while the picture runs past it ([overflows]).
      */
-    public fun properties(surfaceAspect: Double?): Map<String, String> = linkedMapOf(
+    public fun properties(surfaceAspect: Double?): Map<String, String> = properties(surfaceAspect, sideways = false)
+
+    /**
+     * [properties] of a picture mpv turns by a quarter as it shows it ([sideways], [MpvState.sideways]: a phone's upright
+     * video): mpv gives the picture its `video-aspect-override` before the turn, so a fill then takes the surface's shape
+     * on its side.
+     */
+    public fun properties(surfaceAspect: Double?, sideways: Boolean): Map<String, String> = linkedMapOf(
         "panscan" to if (fit == VideoFit.COVER) "1" else "0",
-        "video-aspect-override" to (surfaceAspect?.takeIf { fit == VideoFit.FILL && it.isFinite() && it > 0.0 }?.let(::number) ?: "no"),
+        "video-aspect-override" to (
+            surfaceAspect?.takeIf { fit == VideoFit.FILL && it.isFinite() && it > 0.0 }?.let { number(if (sideways) 1 / it else it) } ?: "no"
+        ),
         "video-zoom" to number(videoZoom),
         "sub-ass-force-margins" to if (overflows) "yes" else "no",
     )
