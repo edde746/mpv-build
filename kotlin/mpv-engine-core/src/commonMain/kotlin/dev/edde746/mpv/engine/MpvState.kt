@@ -304,10 +304,19 @@ public object MpvState {
      * one. Null with nothing read.
      */
     internal fun cacheEnd(cacheState: JsonObject, duration: Double): Double? =
-        if (cacheState.flag("eof") && duration > 0) duration else lastRead(cacheState)
+        if (cacheState.flag("eof") && duration > 0) duration else cacheState.double("cache-end")
 
-    /** The last timestamp read (`demuxer-cache-state`'s `cache-end`), also at the file's end; null with nothing read. */
-    internal fun lastRead(cacheState: JsonObject): Double? = cacheState.double("cache-end")
+    /**
+     * The last timestamp read of the video and of the audio, by mpv's name of the type (`demuxer-cache-state`'s
+     * `ts-per-stream`), also at the file's end. The state's own `cache-end` is that of whichever has the least buffered,
+     * so it moves from one to the other with nothing read.
+     */
+    internal fun readEnds(cacheState: JsonObject): Map<String, Double> = buildMap {
+        for (stream in (cacheState["ts-per-stream"] as? JsonArray).objects()) {
+            val type = stream.string("type")
+            if (type == "video" || type == "audio") put(type, stream.double("cache-end") ?: continue)
+        }
+    }
 
     /** How many bytes mpv has read of the file (`EngineState.inputBytes`): `demuxer-cache-state`'s `raw-input-bytes`. */
     internal fun inputBytes(cacheState: JsonObject): Long? = cacheState.long("raw-input-bytes")
