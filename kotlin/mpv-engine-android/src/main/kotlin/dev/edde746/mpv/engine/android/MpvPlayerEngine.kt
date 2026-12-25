@@ -369,9 +369,12 @@ public class MpvPlayerEngine(
      */
     private val audio = AudioStateReconciler(
         normalizationFilter = ANDROID_LOUDNESS_NORMALIZATION_FILTER,
-        codecs = { passthroughCodecs.joinToString(",") },
+        // None where mpv.conf lists its own, which stay: the app's passthrough is then never in effect.
+        codecs = { if (userConfig.appWrites("audio-spdif")) passthroughCodecs.joinToString(",") else "" },
         warn = { message, e -> log.w(TAG, e) { "mpv $message" } },
     ) { name, value ->
+        // The speed is the player's own; the filter, the channels and passthrough yield to mpv.conf's.
+        if (name != "speed" && !userConfig.appWrites(name)) return@AudioStateReconciler
         checkNotNull(player).setProperty(name, value)
         if (name != "speed") log.i(TAG) { "$name=${value.ifEmpty { "(none)" }}" }
     }
