@@ -160,6 +160,7 @@ public final class dev/edde746/mpv/engine/android/MpvPlayerEngine : dev/edde746/
 	public fun setVolume (D)V
 	public fun stop ()V
 	public fun subtitleSeek (Z)V
+	public final fun withdrawFrameRateVote ()V
 }
 
 public final class dev/edde746/mpv/engine/android/MpvPlayerEngine$Companion {

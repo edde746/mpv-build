@@ -545,6 +545,7 @@ public class MpvPlayerEngine(
         decoderHolds.onLoad(id)
         submit("load") {
             publish {
+                frameRateVote.onLoad()
                 load(id, request.live)
                 initFailure?.let { fail(it) }
             }
@@ -859,7 +860,8 @@ public class MpvPlayerEngine(
      * Holds playback while the display switches mode ([held]), so the picture doesn't go blank under the sound: the
      * output host's call, from any thread. mpv pauses and the state reports buffering, with [EngineState.paused] the
      * viewer's own; a pause or play asked for meanwhile ([setPaused]) is what the release leaves. Released, playback
-     * goes on unless the viewer paused (once the video Surface is back, if it went meanwhile).
+     * goes on unless the viewer paused (once the video Surface is back, if it went meanwhile). The frame-rate vote stands
+     * through the hold, since the display switches for it: [withdrawFrameRateVote] takes it back.
      */
     public fun holdForDisplay(held: Boolean) {
         submit("display hold") {
@@ -1230,13 +1232,24 @@ public class MpvPlayerEngine(
     /**
      * How the engine's frame-rate vote may switch the display (API 31+): only where the switch is seamless
      * ([seamlessOnly], the default), or even where it blanks the screen for a moment. The vote is the presented frame
-     * rate times the speed while playback runs (Android 11+), as Media3 places it ([SurfaceFrameRateVote]); the
-     * system's own "match content frame rate" setting decides whether the display follows. Any thread.
+     * rate times the speed while playback runs (Android 11+), as Media3 places it ([SurfaceFrameRateVote]); it stands
+     * while a display hold, a seek or the cache keeps playback waiting, and goes with the viewer's pause, the end, the
+     * Surface and [withdrawFrameRateVote]. The system's own "match content frame rate" setting decides whether the display
+     * follows. Any thread.
      */
     public fun setFrameRateSwitching(seamlessOnly: Boolean) {
         if (frameRateChangeAlways == !seamlessOnly) return
         frameRateChangeAlways = !seamlessOnly
         synchronized(stateLock) { frameRateVote.revote() }
+    }
+
+    /**
+     * Clears the frame-rate vote ([setFrameRateSwitching]) until the next [load], so a display that switched for it goes
+     * back to its own mode: for a player that waits for that before it leaves, with playback held ([holdForDisplay]).
+     * Any thread.
+     */
+    public fun withdrawFrameRateVote() {
+        submit("frame-rate vote withdrawal") { synchronized(stateLock) { frameRateVote.withdraw() } }
     }
 
     /**
@@ -2080,9 +2093,7 @@ public class MpvPlayerEngine(
             val state = lifecycle.state
             val tall = state.video?.tall == true
             if (tall != wasTall) host?.onVideoTall(tall)
-            frameRateVote.onFrameRate(state.video?.fps?.toFloat() ?: 0f)
-            frameRateVote.onPlaybackSpeed(state.speed.toFloat())
-            frameRateVote.onRunning(state.loaded && !state.paused && !state.buffering)
+            frameRateVote.onState(state)
             lifecycle.publishable()?.let(::tell)
         }
     }

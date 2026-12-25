@@ -1,5 +1,8 @@
 package dev.edde746.mpv.engine.android
 
+import dev.edde746.mpv.engine.DynamicRange
+import dev.edde746.mpv.engine.EngineState
+import dev.edde746.mpv.engine.VideoInfo
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -78,6 +81,45 @@ class SurfaceFrameRateVoteTest {
         vote.onFrameRate(Float.NaN)
         vote.onFrameRate(-24f)
         assertEquals(2, calls.size)
+    }
+
+    /** Playback is held (buffering) while the display switches for the vote: without the vote the display goes back. */
+    @Test
+    fun theVoteStandsWhilePlaybackWaitsAndGoesWithTheViewersPauseAndTheEnd() {
+        val surface = Surface("a")
+        val film = VideoInfo(width = 1920, height = 1080, codec = "h264", fps = 24.0, dynamicRange = DynamicRange.SDR)
+        val playing = EngineState(loaded = true, video = film)
+        vote.onState(playing)
+        vote.onSurfaceChanged(surface)
+        assertEquals(listOf(surface to 24f), calls)
+        vote.onState(playing.copy(buffering = true))
+        assertEquals(1, calls.size)
+
+        vote.onState(playing.copy(paused = true))
+        assertEquals(surface to 0f, calls.last())
+        vote.onState(playing)
+        assertEquals(surface to 24f, calls.last())
+        vote.onState(playing.copy(eof = true))
+        assertEquals(surface to 0f, calls.last())
+        assertEquals(4, calls.size)
+    }
+
+    /** A player waiting for the display to go back before it leaves takes the vote back, though playback only waits. */
+    @Test
+    fun aWithdrawnVoteStaysAwayUntilTheNextLoad() {
+        val surface = Surface("a")
+        vote.onFrameRate(24f)
+        vote.onRunning(true)
+        vote.onSurfaceChanged(surface)
+        vote.withdraw()
+        assertEquals(surface to 0f, calls.last())
+        vote.onFrameRate(25f)
+        vote.revote()
+        assertEquals(surface to 0f, calls.last())
+
+        vote.onLoad()
+        vote.onFrameRate(24f)
+        assertEquals(surface to 24f, calls.last())
     }
 
     @Test
