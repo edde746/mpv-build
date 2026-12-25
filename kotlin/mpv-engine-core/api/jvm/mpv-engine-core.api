@@ -888,6 +888,7 @@ public final class dev/edde746/mpv/engine/MpvLoad {
 	public final fun fileProperties (Ldev/edde746/mpv/engine/LoadRequest;JLjava/util/List;Z)Ljava/util/Map;
 	public static synthetic fun fileProperties$default (Ldev/edde746/mpv/engine/MpvLoad;Ldev/edde746/mpv/engine/LoadRequest;JLjava/util/List;ZILjava/lang/Object;)Ljava/util/Map;
 	public final fun getANDROID_UNCACHED_ROOTS ()Ljava/util/List;
+	public final fun getCLEAR_HEADERS ()Ljava/util/List;
 	public final fun getIOS_UNCACHED_ROOTS ()Ljava/util/List;
 	public final fun hdrSurfaceOptions (Ljava/lang/String;ZZ)Ljava/util/Map;
 	public final fun headerFields (Ljava/util/Map;)Ljava/lang/String;

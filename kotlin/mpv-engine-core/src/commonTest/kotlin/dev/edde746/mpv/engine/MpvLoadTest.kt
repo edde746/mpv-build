@@ -160,11 +160,6 @@ class MpvLoadTest {
     }
 
     @Test
-    fun noHeadersClearTheLastFilesList() {
-        assertEquals("", MpvLoad.headerFields(emptyMap()))
-    }
-
-    @Test
     fun aRequestNamesItsUrlRedactedAndItsHeadersByNameOnly() {
         val text = LoadRequest("https://media.example/v/0123456789abcdef0123456789abcdef/a.mkv?api_key=s3cr3t", options, headers = mapOf("Authorization" to "Bearer s3cr3t")).toString()
         assertFalse("s3cr3t" in text || "0123456789abcdef" in text, text)

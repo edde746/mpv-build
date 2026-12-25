@@ -1866,6 +1866,8 @@ final object dev.edde746.mpv.engine/MpvLoad { // dev.edde746.mpv.engine/MpvLoad|
 
     final val ANDROID_UNCACHED_ROOTS // dev.edde746.mpv.engine/MpvLoad.ANDROID_UNCACHED_ROOTS|{}ANDROID_UNCACHED_ROOTS[0]
         final fun <get-ANDROID_UNCACHED_ROOTS>(): kotlin.collections/List<kotlin/String> // dev.edde746.mpv.engine/MpvLoad.ANDROID_UNCACHED_ROOTS.<get-ANDROID_UNCACHED_ROOTS>|<get-ANDROID_UNCACHED_ROOTS>(){}[0]
+    final val CLEAR_HEADERS // dev.edde746.mpv.engine/MpvLoad.CLEAR_HEADERS|{}CLEAR_HEADERS[0]
+        final fun <get-CLEAR_HEADERS>(): kotlin.collections/List<kotlin/String> // dev.edde746.mpv.engine/MpvLoad.CLEAR_HEADERS.<get-CLEAR_HEADERS>|<get-CLEAR_HEADERS>(){}[0]
     final val IOS_UNCACHED_ROOTS // dev.edde746.mpv.engine/MpvLoad.IOS_UNCACHED_ROOTS|{}IOS_UNCACHED_ROOTS[0]
         final fun <get-IOS_UNCACHED_ROOTS>(): kotlin.collections/List<kotlin/String> // dev.edde746.mpv.engine/MpvLoad.IOS_UNCACHED_ROOTS.<get-IOS_UNCACHED_ROOTS>|<get-IOS_UNCACHED_ROOTS>(){}[0]
 

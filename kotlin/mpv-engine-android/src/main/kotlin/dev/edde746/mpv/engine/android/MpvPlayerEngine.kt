@@ -636,7 +636,11 @@ public class MpvPlayerEngine(
         try {
             applyFileOptions(p, request.options, request.live)
             decideHdrSurface(p, request)
-            p.setProperty("http-header-fields", MpvLoad.headerFields(request.headers))
+            if (request.headers.isEmpty()) {
+                p.command(*MpvLoad.CLEAR_HEADERS.toTypedArray())
+            } else {
+                p.setProperty("http-header-fields", MpvLoad.headerFields(request.headers))
+            }
             val fileProperties = MpvLoad.fileProperties(
                 request,
                 DemuxerBudget.streamRingCapBytes(totalMemBytes),
