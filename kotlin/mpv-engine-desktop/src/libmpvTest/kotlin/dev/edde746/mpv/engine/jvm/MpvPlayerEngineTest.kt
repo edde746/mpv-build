@@ -640,6 +640,42 @@ class MpvPlayerEngineTest {
     }
 
     /**
+     * An HLS stream opened by its demuxer's name, as its address and type don't tell FFmpeg's probe what it is, takes
+     * external subtitles: one added before its file opened and one after.
+     */
+    @Test
+    fun aStreamOpenedByItsDemuxersNameTakesExternalSubtitles() {
+        val audio = silentAc3()
+        val subtitle = Files.createTempFile("external", ".srt")
+        fun serve(path: String, type: String, body: ByteArray) = server.createContext(path) { exchange ->
+            exchange.responseHeaders.add("Content-Type", type)
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        val playlist = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:5\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:4.8,\naudio.ac3\n#EXT-X-ENDLIST\n"
+        serve("/play", "application/octet-stream", playlist.encodeToByteArray())
+        serve("/audio.ac3", "audio/ac3", Files.readAllBytes(audio))
+        server.start()
+        try {
+            Files.writeString(subtitle, "1\n00:00:00,000 --> 00:00:02,000\nHello\n")
+            val reports = Reports()
+            engine.setListener(reports)
+            engine.startWithoutWindow()
+            val url = "http://127.0.0.1:${server.address.port}/play"
+            val id = engine.load(LoadRequest(url = url, options = OPTIONS, demuxerFormat = "hls"))
+            engine.addSubtitle(subtitle.toString(), "before", "en")
+            fun EngineState.has(title: String) = loadId == id && tracks.any { it.kind == TrackKind.SUBTITLE && it.title == title }
+            reports.await("the subtitle added before the file opened") { it.has("before") }
+            assertEquals("hls", engine.properties(listOf("file-format"))["file-format"])
+            engine.addSubtitle(subtitle.toString(), "after", "en")
+            reports.await("the subtitle added after it") { it.has("after") }
+        } finally {
+            Files.deleteIfExists(audio)
+            Files.deleteIfExists(subtitle)
+        }
+    }
+
+    /**
      * An HLS stream's subtitle line shows once after a seek back to before it, which reads the line again. mpv tells a
      * text line it decoded before by its byte position, which an HLS demuxer's packets don't carry, so each pass over
      * the line added a copy (mpv-build's mpv carries the fix).
