@@ -360,6 +360,9 @@ public class MpvPlayerEngine(
     private val appliedLayout = HashMap<String, String>()
     private var layoutOverflows = false
 
+    /** mpv turns the current picture by a quarter, which a stretch counts ([VideoLayout.properties]). */
+    private var pictureSideways = false
+
     /** The route's passthrough formats as last reported ([setAudioPassthrough]), for `audio-spdif`. */
     private var passthroughCodecs = emptyList<String>()
 
@@ -996,7 +999,7 @@ public class MpvPlayerEngine(
     private fun applyVideoLayout() {
         val p = player ?: return
         val layout = videoLayout
-        val properties = layout.properties(viewportAspect ?: surfaceAspect) +
+        val properties = layout.properties(viewportAspect ?: surfaceAspect, pictureSideways) +
             ("sub-use-margins" to yesNo(subtitleStyle.useMargins || layout.overflows))
         for ((name, value) in properties) {
             if (appliedLayout[name] == value) continue
@@ -2193,6 +2196,14 @@ public class MpvPlayerEngine(
                     if (droppedHdr) submit("HDR aspects route") { onHardwareDroppedHdr() }
                     val aspect = MpvState.displayAspect(change.string())
                     submit("ambient lighting aspect") { ambientLighting.onVideoParams(aspect) }
+                    MpvState.sideways(change.string())?.let { sideways ->
+                        submit("picture turn") {
+                            if (sideways != pictureSideways) {
+                                pictureSideways = sideways
+                                applyVideoLayout()
+                            }
+                        }
+                    }
                     submit("tone-map route") { applyToneMapRoute() }
                 }
                 "hwdec-current" -> {
