@@ -802,8 +802,9 @@ public class MpvPlayerEngine internal constructor(
     /**
      * mpv refused [load] with [error]: the load fails with it, then the load it replaced is current again
      * ([MpvLifecycle.keepOutgoing]) with the subtitles that waited for its file, and what mpv reported of it meanwhile:
-     * its first file-loaded that answered nothing then adds those subtitles now, as that file-loaded would have. A load
-     * current again that mpv was never sent goes to mpv now: the video output is ready, as this load's send shows.
+     * its first file-loaded that answered nothing then adds those subtitles now, as that file-loaded would have. A file
+     * already open lets go of the refused load's demuxer ([releaseDemuxer]) in either case. A load current again that mpv
+     * was never sent goes to mpv now: the video output is ready, as this load's send shows.
      */
     private fun refuse(load: Load, error: EngineError) {
         update { fail(error) }
@@ -811,8 +812,17 @@ public class MpvPlayerEngine internal constructor(
         pendingSubtitles += load.outgoingSubtitles
         var opened = false
         update { opened = MpvLifecycle.KeptEvent.OPENED in keepOutgoing().events }
+        if (lifecycle.isFileLoaded) releaseDemuxer()
         if (opened) addPendingSubtitles()
         load.replaced?.let(::startLoad)
+    }
+
+    /**
+     * The current load's file is open: a demuxer it asked for by name ([LoadRequest.demuxerFormat]) is not for what mpv
+     * opens beside it, as the hls one refuses a subtitle file. The next load, a live reload too, writes its own.
+     */
+    private fun releaseDemuxer() {
+        if (userConfig.appWrites("demuxer-lavf-format")) core?.setString("demuxer-lavf-format", "")?.let { logIfFailed("demuxer-lavf-format", it) }
     }
 
     /** The subtitles added before the load's file opened ([addSubtitle]), now that it did. */
@@ -842,8 +852,11 @@ public class MpvPlayerEngine internal constructor(
                 var opened = false
                 update { opened = fileLoadedOf(loadEntries.loadOf(startedEntry)) }
                 audioRecovery?.setFileLoaded(true, nowMillis())
-                // The load's subtitles go to its own file: a replaced file's late file-loaded keeps them.
-                if (opened) addPendingSubtitles()
+                // The load's demuxer and subtitles are its own file's: a replaced file's late file-loaded keeps them.
+                if (opened) {
+                    releaseDemuxer()
+                    addPendingSubtitles()
+                }
             }
             MpvFfi.MPV_EVENT_PLAYBACK_RESTART() -> {
                 host.playbackRestarted()
