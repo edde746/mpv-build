@@ -185,7 +185,7 @@ int main(void)
         {"other metadata", streaming_1000(), 809.0},
         // mpv's guess for a video without metadata is PQ's ceiling.
         {"mpv's guess", {.prim = bright.prim, .max_luma = 10000.0f}, 1000.0},
-        {"no metadata", {0}, 1000.0},
+        {"no metadata", {.max_luma = 0}, 1000.0},
         {"mastering display only", {.max_luma = 600.0f, .min_luma = 0.0001f}, 600.0},
         {"MaxFALL without MaxCLL", {.max_luma = 600.0f, .max_fall = 90.0f}, 600.0},
         {"MaxCLL only", {.max_cll = 700.0f, .max_fall = 90.0f}, 700.0},
