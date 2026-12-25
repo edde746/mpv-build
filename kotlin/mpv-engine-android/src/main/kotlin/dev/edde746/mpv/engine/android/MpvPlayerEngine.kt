@@ -899,6 +899,8 @@ public class MpvPlayerEngine(
             DECODER_HOLD_TIMEOUT_MS,
             TimeUnit.MILLISECONDS,
         )
+        // The host or the video Surface may have changed since the switch was asked for (a hold for the display).
+        applyGpuVoTarget()
     }
 
     private fun switchForPlaneHook() {
