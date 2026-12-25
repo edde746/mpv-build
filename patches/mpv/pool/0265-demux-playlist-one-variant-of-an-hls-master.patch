@@ -1,0 +1,35 @@
+From: edde746 <86283021+edde746@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 13:30:00 +0100
+Subject: [PATCH] demux_playlist: play one variant of an HLS master, not all
+
+An HLS master that libavformat's demuxer does not open is read as a playlist,
+in which each quality level is an entry: at the end of the film mpv went on to
+the next entry, the same film again. Add only the first variant.
+
+test_demux_hls_master.sh covers it. Not upstream.
+
+diff --git a/demux/demux_playlist.c b/demux/demux_playlist.c
+index 4f78d93..9ea6bb0 100644
+--- a/demux/demux_playlist.c
++++ b/demux/demux_playlist.c
+@@ -273,8 +273,10 @@ ok:
+     }
+ 
+     char *title = NULL;
++    bool master = false;
+     while (line.len || !pl_eof(p)) {
+         bstr line_dup = line;
++        master |= bstr_startswith0(line_dup, "#EXT-X-STREAM-INF:");
+         if (bstr_eatstart0(&line_dup, "#EXTINF:")) {
+             bstr duration, btitle;
+             if (bstr_split_tok(line_dup, ",", &duration, &btitle) && btitle.len) {
+@@ -285,6 +287,9 @@ ok:
+             // Note that this is only used for user advice. Actual HLS demuxing
+             // must happen through demux_lavf.
+             p->format = "hls";
++        } else if (master && p->pl->num_entries) {
++            // An HLS master that demux_lavf refused: its entries are the same
++            // video in other qualities, not files to play one after another.
+         } else if (line_dup.len > 0 && !bstr_startswith0(line_dup, "#")) {
+             pl_add(p, line);
+             struct playlist_entry *e = playlist_get_last(p->pl);
