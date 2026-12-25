@@ -769,17 +769,27 @@ class MpvPlayerEngineTest {
         }
     }
 
-    /** The filter and the channels the user's mpv.conf sets stay through the audio settings; the speed is the player's. */
+    /**
+     * The filter, the channels and the passthrough the user's mpv.conf sets stay through the audio settings, the filter
+     * also where a line adds it to the list; the speed is the player's.
+     */
     @Test
     fun theUsersAudioLinesStayThroughTheAudioSettings() {
-        val conf = "af=format=s16\naudio-channels=mono"
-        val names = listOf("af", "audio-channels")
+        for (filter in listOf("af=format=s16", "af-add=format=s16")) audioLinesStay("$filter\naudio-channels=mono\naudio-spdif=ac3")
+    }
+
+    private fun audioLinesStay(conf: String) {
+        val names = listOf("af", "audio-channels", "audio-spdif")
         val configured = MpvPlayerEngine(WINDOWLESS.toBuilder().apply { userConfig = MpvUserConfig.of(conf) }.build(), WindowlessHost())
         try {
             configured.startWithoutWindow()
             val own = configured.properties(names)
             assertEquals("mono", own["audio-channels"])
+            assertEquals("ac3", own["audio-spdif"])
             assertTrue(own["af"].orEmpty().startsWith("format"), "$own")
+            configured.setAudioPassthrough(true)
+            configured.setAudioPassthrough(false)
+            assertEquals(own, configured.properties(names), "passthrough")
             configured.setAudioNormalization(true)
             configured.setAudioChannels(AudioChannels.STEREO, Downmix())
             configured.setSpeed(1.5)

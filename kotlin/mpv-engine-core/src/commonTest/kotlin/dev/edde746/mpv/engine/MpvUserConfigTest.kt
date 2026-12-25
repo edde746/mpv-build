@@ -61,6 +61,17 @@ class MpvUserConfigTest {
         assertEquals(emptyMap(), config.yielding(mapOf("sub-outline-size" to "3", "sub-back-color" to "#000000")))
     }
 
+    /** A line that edits an audio list keeps the list, but not a profile's line. */
+    @Test
+    fun anAudioListTheConfigEditsIsItsOwn() {
+        for (action in listOf("add", "append", "pre")) assertFalse(of("af-$action=format=s16\n").appWrites("af"), action)
+        assertFalse(of("af-clr\n").appWrites("af"))
+        assertFalse(of("audio-swresample-o-append=matrix_encoding=dplii\n").appWrites("audio-swresample-o"))
+        val profile = of("[night]\naf-add=format=s16\n")
+        assertTrue(profile.appWrites("af"), "a profile's line")
+        assertTrue(of("audio-channels=mono\n").appWrites("audio-swresample-o"))
+    }
+
     /**
      * A profile's options apply only while mpv applies the profile, and a `profile-cond` needs mpv's conditional
      * profiles script, which the engines otherwise leave off: it comes on ahead of the config, and the whole text,

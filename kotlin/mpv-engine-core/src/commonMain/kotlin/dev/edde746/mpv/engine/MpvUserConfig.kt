@@ -33,8 +33,12 @@ public class MpvUserConfig private constructor(
     /** The value the config's default section gives [name]; null when it sets none. */
     public operator fun get(name: String): String? = values[name]
 
-    /** Whether the engine's own write of [name] goes: the config doesn't set it, or it is the file's own ([FILE_OWNED]). */
-    public fun appWrites(name: String): Boolean = name !in values || name in FILE_OWNED
+    /**
+     * Whether the engine's own write of [name] goes: the config doesn't set it, nor edits it where it is a list of the
+     * audio's (`af-add`, [AUDIO_LISTS]), or it is the file's own ([FILE_OWNED]).
+     */
+    public fun appWrites(name: String): Boolean =
+        name in FILE_OWNED || name !in values && (name !in AUDIO_LISTS || ACTIONS.none { "$name-$it" in values })
 
     /** [writes] without the names the config keeps ([appWrites]). */
     public fun yielding(writes: Map<String, String>): Map<String, String> = if (values.isEmpty()) writes else writes.filterKeys(::appWrites)
@@ -142,6 +146,9 @@ public class MpvUserConfig private constructor(
          */
         private fun actionBase(name: String): String =
             ACTIONS.firstOrNull { name.endsWith("-$it") && name.length > it.length + 1 }?.let { name.dropLast(it.length + 1) } ?: name
+
+        /** The audio options an engine writes that take mpv's list actions ([ACTIONS]). */
+        private val AUDIO_LISTS = setOf("af", "audio-swresample-o")
 
         /** The list actions mpv takes as an option name's suffix (`m_option.c`'s option types' `actions`). */
         private val ACTIONS = listOf("add", "append", "clr", "del", "pre", "set", "toggle", "remove", "help")
