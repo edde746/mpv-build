@@ -1,0 +1,24 @@
+From: edde746 <86283021+edde746@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 18:00:00 +0100
+Subject: [PATCH] avformat/dashdec: leave libxml2's global state alone
+
+Every open and refresh of a manifest ended with xmlCleanupParser(), which frees
+the state that all of the process shares. libxml2 asks for that call only when
+no other thread uses the library: two players that read DASH at the same time,
+or an app with XML of its own, could have it freed while they parsed. The
+document and the copied node are freed as before; what stays is allocated once.
+
+test_hls_persistent.sh covers it. Not upstream.
+
+diff --git a/libavformat/dashdec.c b/libavformat/dashdec.c
+index b04b9c9..030669d 100644
+--- a/libavformat/dashdec.c
++++ b/libavformat/dashdec.c
+@@ -1440,7 +1440,6 @@ static int parse_manifest(AVFormatContext *s, const char *url, AVIOContext *in)
+ cleanup:
+         /*free the document */
+         xmlFreeDoc(doc);
+-        xmlCleanupParser();
+         xmlFreeNode(mpd_baseurl_node);
+     }
+ 

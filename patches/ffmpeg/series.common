@@ -82,6 +82,9 @@
 # once per segment and playlist, in HLS and in DASH; the stream then ends there
 # as a whole. If only some segments are refused, they are skipped. Not upstream.
 0089-hls-dash-wait-for-a-server-once-per-outage.patch
+# The DASH demuxer no longer frees libxml2's global state after every manifest,
+# which another player's thread may be using. Not upstream.
+0090-dashdec-leave-libxml2s-global-state-alone.patch
 # A read ended by the interrupt callback can be continued: mpv patch 0259 ends
 # one for a seek and goes on with the same context. Not upstream.
 0049-http-continue-after-an-interrupted-read.patch

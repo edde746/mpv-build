@@ -30,6 +30,7 @@
 //     segments are gone is left out only if another of its kind has its first
 //     ones, and a quality level that lost its own audio if another has sound
 //     (patch 0088);
+//   - manifests are read on several threads at once (patch 0090);
 //   - a read or a request ahead that waits for a silent server ends when the
 //     caller interrupts it, and a seek or the end of the stream follows at once.
 #include <arpa/inet.h>
@@ -885,6 +886,53 @@ static void no_segments(void)
     }
 }
 
+// Several players read manifests at once: one that is done must not free
+// libxml2's state under the others. The fragment a manifest lists is asked for,
+// and refused, so the open ends there.
+static int refuse(AVFormatContext *s, AVIOContext **pb, const char *url, int flags, AVDictionary **opts)
+{
+    *(bool *)s->opaque |= !strcmp(url, "http://127.0.0.1/0.ts");
+    return AVERROR(EIO);
+}
+
+static void *read_manifests(void *arg)
+{
+    static const char mpd[] = "<?xml version=\"1.0\"?>\n<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" type=\"static\" "
+                              "mediaPresentationDuration=\"PT1S\"><BaseURL>http://127.0.0.1/</BaseURL><Period>"
+                              "<AdaptationSet contentType=\"video\"><Representation id=\"0\" bandwidth=\"1000\">"
+                              "<SegmentTemplate media=\"$Number$.ts\" startNumber=\"0\" duration=\"1\"/>"
+                              "</Representation></AdaptationSet></Period></MPD>";
+    intptr_t unread = 0;
+    for (int i = 0; i < 1000; i++) {
+        struct memory m = {.size = sizeof(mpd) - 1};
+        bool asked = false;
+        memcpy(m.data, mpd, m.size);
+        AVFormatContext *s = avformat_alloc_context();
+        AVIOContext *pb = s->pb = avio_alloc_context(av_malloc(4096), 4096, 0, &m, read_memory, NULL, NULL);
+        s->opaque = &asked;
+        s->io_open = refuse;
+        avformat_open_input(&s, "list.mpd", av_find_input_format("dash"), NULL);
+        unread += !asked;
+        avformat_close_input(&s);
+        av_freep(&pb->buffer);
+        avio_context_free(&pb);
+    }
+    return (void *)unread;
+}
+
+static void manifests(void)
+{
+    pthread_t t[4];
+    av_log_set_level(AV_LOG_QUIET);
+    for (int i = 0; i < 4; i++)
+        pthread_create(&t[i], NULL, read_manifests, NULL);
+    for (int i = 0; i < 4; i++) {
+        void *unread;
+        pthread_join(t[i], &unread);
+        CHECK(!unread, "manifests at once: %d not read", (int)(intptr_t)unread);
+    }
+}
+
 int main(void)
 {
     signal(SIGPIPE, SIG_IGN);
@@ -909,6 +957,7 @@ int main(void)
     outages();
     masters();
     no_segments();
+    manifests();
 
     if (failures)
         return 1;
