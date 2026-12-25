@@ -2399,14 +2399,14 @@ public class MpvPlayerEngine(
             var kept = emptyList<MpvLifecycle.KeptEvents>()
             publish {
                 kept = takeKept()
-                if (fileLoadedOf(load)) opened = load
+                if (fileLoadedOf(load)) {
+                    opened = load
+                    // Queued before the app sees the file open and adds its subtitles. A newer load's demuxer stays.
+                    submit("file's demuxer") { if (synchronized(stateLock) { lifecycle.state.loadId } == load) releaseDemuxer() }
+                }
             }
             tellKept(kept)
-            opened?.let { id ->
-                // Queued before the app hears of the file and adds its subtitles. A newer load's demuxer stays.
-                submit("file's demuxer") { if (synchronized(stateLock) { lifecycle.state.loadId } == id) releaseDemuxer() }
-                event("file opened") { it.onFileOpened(id) }
-            }
+            opened?.let { id -> event("file opened") { it.onFileOpened(id) } }
             submit("decode stall watch") { watchDecodeStall() }
         }
 
