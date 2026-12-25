@@ -156,6 +156,8 @@ public class MpvPlayerEngine internal constructor(
     private var videoLayout = VideoLayout.DEFAULT
     private var surfaceAspect: Double? = null
     private val appliedLayout = HashMap<String, String>()
+    /** mpv turns the current picture by a quarter, which a stretch counts ([VideoLayout.properties]). */
+    private var pictureSideways = false
 
     /** The audio output, applied as soon as the core exists; null for mpv's own choice. */
     private var audioDevice: String? = null
@@ -371,7 +373,7 @@ public class MpvPlayerEngine internal constructor(
 
     /** The layout's properties for the output's shape, each written when it changes (mpv thread). */
     private fun applyVideoLayout() {
-        for ((name, value) in videoLayout.properties(surfaceAspect)) {
+        for ((name, value) in videoLayout.properties(surfaceAspect, pictureSideways)) {
             if (appliedLayout[name] == value) continue
             if (setAppProperty(name, value)) appliedLayout[name] = value
         }
@@ -414,9 +416,9 @@ public class MpvPlayerEngine internal constructor(
 
     /**
      * Passthrough: mpv offers the formats the output takes undecoded ([MpvEngineOptions.passthroughCodecs]) and decodes
-     * the rest, and the audio an output refuses as it opens. In effect only while the audio is neither normalized,
-     * limited to stereo nor played at another speed than 1 ([AudioState.passesThrough]). Whether the playing audio goes
-     * out undecoded is [EngineState.audioPassthrough].
+     * the rest, and the audio an output refuses as it opens; of a refused DTS-HD track it tries the DTS core first. In
+     * effect only while the audio is neither normalized, limited to stereo nor played at another speed than 1
+     * ([AudioState.passesThrough]). Whether the playing audio goes out undecoded is [EngineState.audioPassthrough].
      */
     public fun setAudioPassthrough(enabled: Boolean) {
         post { reconcileAudio(audio.requestPassthrough(enabled)) }
@@ -689,7 +691,7 @@ public class MpvPlayerEngine internal constructor(
         if (shaders.isNotEmpty()) applyShaders()
         reconcileAudio(audio.requestAll())
         audioDevice?.let { logIfFailed("audio-device", c.setString("audio-device", it)) }
-        host.bind(c) { error -> post { onVideoReady(error) } }
+        host.bind(c, onMpvThread = { block -> post(block = block) }) { error -> post { onVideoReady(error) } }
     }
 
     /**
@@ -753,12 +755,17 @@ public class MpvPlayerEngine internal constructor(
         // file's decoder. An extra option or a line of the user's mpv.conf of the same name wins.
         val decoding = MpvLoad.decodingOptions(request.options, request.live).filter { (name, value) -> name !in options.extraOptions && c.getString(name) != value }
         val fileValues = MpvLoad.fileProperties(request, cacheForced = userConfig["cache"] == "yes") + lifecycle.fileProperties
-        val values = userConfig.yielding(decoding + fileValues) + ("http-header-fields" to MpvLoad.headerFields(request.headers))
-        for ((name, value) in values) {
+        for ((name, value) in userConfig.yielding(decoding + fileValues)) {
             val rc = c.setString(name, value)
             if (rc < 0 && MpvLoad.refusalFailsLoad(name)) return refusal(name, rc)
             logIfFailed(name, rc)
         }
+        val headers = if (request.headers.isEmpty()) {
+            c.command(*MpvLoad.CLEAR_HEADERS.toTypedArray())
+        } else {
+            c.setString("http-header-fields", MpvLoad.headerFields(request.headers))
+        }
+        if (headers < 0) return refusal("http-header-fields", headers)
         val (rc, entry) = c.loadfile(request.url, "replace")
         if (rc < 0) return refusal("loadfile", rc)
         sentRequest = request
@@ -917,10 +924,15 @@ public class MpvPlayerEngine internal constructor(
                 subtitleCodec = string
                 applySubtitlePlacement()
             }
+            "vo-configured" -> if (format == MpvFfi.MPV_FORMAT_FLAG() && data.address() != 0L && data.get(ValueLayout.JAVA_INT, 0) == 0) host.videoGone()
             "video-target-params" -> update { outputRange(MpvState.outputRange(string)) }
             "video-params" -> {
                 host.videoParams(string)
                 ambientLighting.onVideoParams(MpvState.displayAspect(string))
+                MpvState.sideways(string)?.takeIf { it != pictureSideways }?.let {
+                    pictureSideways = it
+                    if (core != null) applyVideoLayout()
+                }
                 update { if (string != null) text(name, string) else unavailable(name) }
             }
             else -> update {
@@ -1090,6 +1102,8 @@ public class MpvPlayerEngine internal constructor(
                     "current-tracks/sub/codec" to MpvFfi.MPV_FORMAT_STRING(),
                     // The colour space mpv renders to for the display: what the display gets (HDR or SDR).
                     "video-target-params" to MpvFfi.MPV_FORMAT_STRING(),
+                    // mpv has a video output: false once nothing with a picture plays (VideoHost.videoGone).
+                    "vo-configured" to MpvFfi.MPV_FORMAT_FLAG(),
                     // The audio output in use: `null` once mpv fell back from a device that failed (AudioRecovery).
                     "current-ao" to MpvFfi.MPV_FORMAT_STRING(),
                 )

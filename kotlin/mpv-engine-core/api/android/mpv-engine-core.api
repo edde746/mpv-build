@@ -888,6 +888,7 @@ public final class dev/edde746/mpv/engine/MpvLoad {
 	public final fun fileProperties (Ldev/edde746/mpv/engine/LoadRequest;JLjava/util/List;Z)Ljava/util/Map;
 	public static synthetic fun fileProperties$default (Ldev/edde746/mpv/engine/MpvLoad;Ldev/edde746/mpv/engine/LoadRequest;JLjava/util/List;ZILjava/lang/Object;)Ljava/util/Map;
 	public final fun getANDROID_UNCACHED_ROOTS ()Ljava/util/List;
+	public final fun getCLEAR_HEADERS ()Ljava/util/List;
 	public final fun getIOS_UNCACHED_ROOTS ()Ljava/util/List;
 	public final fun hdrSurfaceOptions (Ljava/lang/String;ZZ)Ljava/util/Map;
 	public final fun headerFields (Ljava/util/Map;)Ljava/lang/String;
@@ -949,6 +950,7 @@ public final class dev/edde746/mpv/engine/MpvState {
 	public final fun passthroughFormat (Ljava/lang/String;)Ljava/lang/String;
 	public final fun presentedRateFactor (Ljava/lang/Double;Ljava/lang/Double;ZZ)D
 	public final fun presentsFields (Ljava/lang/Double;Ljava/lang/Double;Z)Z
+	public final fun sideways (Ljava/lang/String;)Ljava/lang/Boolean;
 	public final fun standardRate (Ljava/lang/Double;)Ljava/lang/Double;
 	public final fun stats (Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Ldev/edde746/mpv/engine/MpvState$DisplayMode;Ldev/edde746/mpv/engine/AudioRendering;)Ldev/edde746/mpv/engine/PlaybackStats;
 	public static synthetic fun stats$default (Ldev/edde746/mpv/engine/MpvState;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Ldev/edde746/mpv/engine/MpvState$DisplayMode;Ldev/edde746/mpv/engine/AudioRendering;ILjava/lang/Object;)Ldev/edde746/mpv/engine/PlaybackStats;
@@ -1649,6 +1651,7 @@ public final class dev/edde746/mpv/engine/VideoLayout {
 	public final fun getZoom ()D
 	public fun hashCode ()I
 	public final fun properties (Ljava/lang/Double;)Ljava/util/Map;
+	public final fun properties (Ljava/lang/Double;Z)Ljava/util/Map;
 	public fun toString ()Ljava/lang/String;
 }
 

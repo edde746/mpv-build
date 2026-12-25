@@ -1,0 +1,214 @@
+From: edde746 <86283021+edde746@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 14:00:00 +0100
+Subject: [PATCH] player: try a DTS-HD track's DTS core before PCM
+
+With audio-spdif=dts,dts-hd a DTS-HD track goes out as DTS-HD only, and an
+output that refuses it (an optical connection, a TV's ARC) got the track
+decoded to PCM. Such a connection carries PCM in stereo and DTS in 5.1, and the
+DTS core that fits it is inside the track.
+
+A refused DTS-HD bitstream is now tried again as the DTS core, if dts is
+listed, and only then decoded. As with the fallback to PCM the next reload of
+the output starts over with DTS-HD, whoever asked for it: a new audio-device,
+ao-reload, or an output that follows the system's default to another device. A
+new track or file starts over too.
+
+test_audio_dts_core_fallback.sh covers it. Not upstream (master of 2026-12-23).
+
+diff --git a/DOCS/man/options.rst b/DOCS/man/options.rst
+index e10f1326b4..93c36842d1 100644
+--- a/DOCS/man/options.rst
++++ b/DOCS/man/options.rst
+@@ -2179,7 +2179,8 @@ Audio
+     ``dsd``. Multiple codecs can be specified by separating them with ``,``.
+     ``dts`` refers to low bitrate DTS core, while ``dts-hd`` refers to DTS MA
+     (receiver and OS support varies). If both ``dts`` and ``dts-hd`` are
+-    specified, it behaves equivalent to specifying ``dts-hd`` only.
++    specified, DTS-HD is sent, or its DTS core if the audio output can't be
++    opened for DTS-HD.
+ 
+     ``dsd`` enables bit-perfect passthrough of DSD audio, requires an audio
+     output with exclusive device access (currently ``wasapi``) and a DAC that
+diff --git a/audio/decode/ad_spdif.c b/audio/decode/ad_spdif.c
+index a237047fc5..2c22f8a224 100644
+--- a/audio/decode/ad_spdif.c
++++ b/audio/decode/ad_spdif.c
+@@ -471,7 +471,9 @@ static bool find_codec(const char *name)
+ // codec is the libavcodec name of the source audio codec.
+ // pref is a ","-separated list of names, some of them which do not match with
+ // libavcodec names (like dts-hd).
+-struct mp_decoder_list *select_spdif_codec(const char *codec, const char *pref)
++// With dts_core, dts-hd in pref is ignored: the DTS core goes out if dts is listed.
++struct mp_decoder_list *select_spdif_codec(const char *codec, const char *pref,
++                                           bool dts_core)
+ {
+     struct mp_decoder_list *list = talloc_zero(NULL, struct mp_decoder_list);
+ 
+@@ -486,7 +488,8 @@ struct mp_decoder_list *select_spdif_codec(const char *codec, const char *pref)
+         if (decoder.len) {
+             if (bstr_equals0(decoder, codec))
+                 spdif_allowed = true;
+-            if (bstr_equals0(decoder, "dts-hd") && strcmp(codec, "dts") == 0)
++            if (!dts_core && bstr_equals0(decoder, "dts-hd") &&
++                strcmp(codec, "dts") == 0)
+                 spdif_allowed = dts_hd_allowed = true;
+         }
+     }
+diff --git a/filters/f_decoder_wrapper.c b/filters/f_decoder_wrapper.c
+index 09c14a46a9..ca8d33b2e9 100644
+--- a/filters/f_decoder_wrapper.c
++++ b/filters/f_decoder_wrapper.c
+@@ -231,6 +231,7 @@ struct priv {
+     // --- Protected by cache_lock.
+     char *cur_hwdec;
+     bool try_spdif;
++    bool dts_core;
+     bool attached_picture;
+     bool pts_reset;
+     int attempt_framedrops; // try dropping this many frames
+@@ -447,11 +448,13 @@ static bool reinit_decoder(struct priv *p)
+ 
+         mp_mutex_lock(&p->cache_lock);
+         bool try_spdif = p->try_spdif;
++        bool dts_core = p->dts_core;
+         mp_mutex_unlock(&p->cache_lock);
+ 
+         if (try_spdif && p->codec->codec) {
+             struct mp_decoder_list *spdif =
+-                select_spdif_codec(p->codec->codec, p->opts->audio_spdif);
++                select_spdif_codec(p->codec->codec, p->opts->audio_spdif,
++                                   dts_core);
+             if (spdif->num_entries) {
+                 driver = &ad_spdif;
+                 list = spdif;
+@@ -592,6 +595,14 @@ void mp_decoder_wrapper_set_spdif_flag(struct mp_decoder_wrapper *d, bool spdif)
+     mp_mutex_unlock(&p->cache_lock);
+ }
+ 
++void mp_decoder_wrapper_set_dts_core_flag(struct mp_decoder_wrapper *d, bool core)
++{
++    struct priv *p = d->f->priv;
++    mp_mutex_lock(&p->cache_lock);
++    p->dts_core = core;
++    mp_mutex_unlock(&p->cache_lock);
++}
++
+ void mp_decoder_wrapper_set_coverart_flag(struct mp_decoder_wrapper *d, bool c)
+ {
+     struct priv *p = d->f->priv;
+diff --git a/filters/f_decoder_wrapper.h b/filters/f_decoder_wrapper.h
+index b39d3f5f2a..b565446024 100644
+--- a/filters/f_decoder_wrapper.h
++++ b/filters/f_decoder_wrapper.h
+@@ -56,6 +56,9 @@ double mp_decoder_wrapper_get_container_fps(struct mp_decoder_wrapper *d);
+ // Whether to prefer spdif wrapper over real decoders on next reinit.
+ void mp_decoder_wrapper_set_spdif_flag(struct mp_decoder_wrapper *d, bool spdif);
+ 
++// Whether the spdif wrapper sends only the DTS core of DTS-HD on next reinit.
++void mp_decoder_wrapper_set_dts_core_flag(struct mp_decoder_wrapper *d, bool core);
++
+ // Whether to decode only 1 frame and then stop, and cache the frame across resets.
+ void mp_decoder_wrapper_set_coverart_flag(struct mp_decoder_wrapper *d, bool c);
+ 
+@@ -125,7 +128,8 @@ void lavc_process(struct mp_filter *f, struct lavc_state *state,
+                   int (*receive)(struct mp_filter *f, struct mp_frame *res));
+ 
+ // ad_spdif.c
+-struct mp_decoder_list *select_spdif_codec(const char *codec, const char *pref);
++struct mp_decoder_list *select_spdif_codec(const char *codec, const char *pref,
++                                           bool dts_core);
+ 
+ // ad_dsd.c
+ struct mp_decoder_list *select_dsd_codec(const char *codec, const char *pref);
+diff --git a/player/audio.c b/player/audio.c
+index 397eb7f8fc..b006a9962a 100644
+--- a/player/audio.c
++++ b/player/audio.c
+@@ -361,6 +361,28 @@ static void ao_chain_set_ao(struct ao_chain *ao_c, struct ao *ao)
+     mp_filter_wakeup(ao_c->ao_filter);
+ }
+ 
++// The output refused the passthrough format: switch the chain's track to the
++// next one to try. An optical or ARC connection that can't take DTS-HD may take
++// the DTS core in it, where PCM would be stereo. Returns false if the decoder
++// could not be reinitialized.
++static bool fall_back_from_spdif(struct MPContext *mpctx, struct ao_chain *ao_c,
++                                 int format)
++{
++    struct mp_decoder_wrapper *dec = ao_c->track->dec;
++
++    if (format == AF_FORMAT_S_DTSHD) {
++        MP_VERBOSE(mpctx, "DTS-HD refused, falling back to the DTS core.\n");
++        ao_c->dts_hd_failed = true;
++        mp_decoder_wrapper_set_dts_core_flag(dec, true);
++    } else {
++        MP_VERBOSE(mpctx, "Falling back to PCM output.\n");
++        ao_c->spdif_passthrough = false;
++        ao_c->spdif_failed = true;
++        mp_decoder_wrapper_set_spdif_flag(dec, false);
++    }
++    return mp_decoder_wrapper_reinit(dec);
++}
++
+ static int reinit_audio_filters_and_output(struct MPContext *mpctx)
+ {
+     struct MPOpts *opts = mpctx->opts;
+@@ -483,13 +505,9 @@ static int reinit_audio_filters_and_output(struct MPContext *mpctx)
+     }
+ 
+     if (!mpctx->ao) {
+-        // If spdif was used, try to fallback to PCM.
++        // If spdif was used, try to fallback to the DTS core, then to PCM.
+         if (spdif_fallback && ao_c->track && ao_c->track->dec) {
+-            MP_VERBOSE(mpctx, "Falling back to PCM output.\n");
+-            ao_c->spdif_passthrough = false;
+-            ao_c->spdif_failed = true;
+-            mp_decoder_wrapper_set_spdif_flag(ao_c->track->dec, false);
+-            if (!mp_decoder_wrapper_reinit(ao_c->track->dec))
++            if (!fall_back_from_spdif(mpctx, ao_c, out_format))
+                 goto init_error;
+             reset_audio_state(mpctx);
+             mp_output_chain_reset_harder(ao_c->filter);
+@@ -544,8 +562,10 @@ int init_audio_decoder(struct MPContext *mpctx, struct track *track)
+     if (!track->dec)
+         goto init_error;
+ 
+-    if (track->ao_c)
++    if (track->ao_c) {
+         mp_decoder_wrapper_set_spdif_flag(track->dec, true);
++        mp_decoder_wrapper_set_dts_core_flag(track->dec, track->ao_c->dts_hd_failed);
++    }
+ 
+     if (!mp_decoder_wrapper_reinit(track->dec))
+         goto init_error;
+@@ -822,13 +842,15 @@ void reload_audio_output(struct MPContext *mpctx)
+ 
+     // Whether we can use spdif might have changed. If we failed to use spdif
+     // in the previous initialization, try it with spdif again (we'll fallback
+-    // to PCM again if necessary).
++    // to PCM again if necessary). The same goes for DTS-HD and its core.
+     if (ao_c && ao_c->track) {
+         struct mp_decoder_wrapper *dec = ao_c->track->dec;
+-        if (dec && ao_c->spdif_failed) {
++        if (dec && (ao_c->spdif_failed || ao_c->dts_hd_failed)) {
+             ao_c->spdif_passthrough = true;
+             ao_c->spdif_failed = false;
+-            mp_decoder_wrapper_set_spdif_flag(ao_c->track->dec, true);
++            ao_c->dts_hd_failed = false;
++            mp_decoder_wrapper_set_spdif_flag(dec, true);
++            mp_decoder_wrapper_set_dts_core_flag(dec, false);
+             if (!mp_decoder_wrapper_reinit(dec)) {
+                 MP_ERR(mpctx, "Error reinitializing audio.\n");
+                 error_on_track(mpctx, ao_c->track);
+diff --git a/player/core.h b/player/core.h
+index ecfb7d7792..c2a93697dc 100644
+--- a/player/core.h
++++ b/player/core.h
+@@ -191,6 +191,7 @@ struct ao_chain {
+     struct MPContext *mpctx;
+ 
+     bool spdif_passthrough, spdif_failed;
++    bool dts_hd_failed; // passthrough sends the DTS core
+ 
+     struct mp_output_chain *filter;
+ 

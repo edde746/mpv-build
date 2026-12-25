@@ -182,7 +182,8 @@ public object MpvLoad {
     private const val LIVE_BUFFER_SECONDS = "6"
 
     /**
-     * [headers] as mpv's `http-header-fields` value, in their order; empty for none, which clears the last file's.
+     * [headers] as mpv's `http-header-fields` value, in their order. None has no value: mpv reads an empty text as one
+     * empty item, a blank header line in every request, so the last file's headers go by [CLEAR_HEADERS] instead.
      *
      * mpv logs the values as they are, whichever way they reach it: the property's write (`Set property:
      * http-header-fields="…" -> 1`, level `v`), a loadfile's per-file option (`Setting option 'http-header-fields' =
@@ -192,6 +193,9 @@ public object MpvLoad {
      */
     public fun headerFields(headers: Map<String, String>): String =
         headers.entries.joinToString(STRING_LIST_SEPARATOR) { (name, value) -> "$name: $value".replace(STRING_LIST_SEPARATOR, "\\$STRING_LIST_SEPARATOR") }
+
+    /** The mpv command that empties `http-header-fields`, for a load without headers ([headerFields]). */
+    public val CLEAR_HEADERS: List<String> = listOf("change-list", "http-header-fields", "clr", "")
 
     private const val STRING_LIST_SEPARATOR = ","
 

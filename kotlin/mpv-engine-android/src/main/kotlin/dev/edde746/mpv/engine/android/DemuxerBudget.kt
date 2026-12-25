@@ -7,9 +7,9 @@ import android.content.ComponentCallbacks2
  * the device's memory, and its 150 MiB ahead plus 50 MiB back crowds a 1-2 GB TV stick until the low-memory killer
  * ends the app mid-playback. A device with little memory ([forDeviceMemory]) holds less from the start.
  *
- * Android's memory pressure narrows it ([forTrimLevel], [narrowedTo]); Android never says when the pressure ends, so
- * the engine samples the low-memory killer's threshold and walks the budget back one rung at a time ([widenedToward],
- * gated by [canWiden]).
+ * Android's memory pressure narrows it ([forTrimLevel], [narrowedTo]), which from API 34 the engine samples itself
+ * while a file plays ([pressureLevel]); Android never says when the pressure ends, so the engine samples the low-memory
+ * killer's threshold and walks the budget back one rung at a time ([widenedToward], gated by [canWiden]).
  */
 internal data class DemuxerBudget(val aheadBytes: Long, val backBytes: Long) {
     /** Ahead and back: with `demuxer-donate-buffer` on (mpv's default), the resident ceiling. */
@@ -53,6 +53,9 @@ internal data class DemuxerBudget(val aheadBytes: Long, val backBytes: Long) {
 
         /** The read-ahead sizes the walk back climbs, then the steady budget's own. */
         private val AHEAD_RUNGS = listOf(32 * MIB, 64 * MIB, 100 * MIB)
+
+        /** How often the engine samples the memory for pressure while a file plays, where Android doesn't report it. */
+        const val PRESSURE_POLL_MS = 5_000L
 
         /** How often the engine samples the memory while a budget is narrowed. */
         const val RESTORE_POLL_MS = 30_000L
@@ -123,6 +126,20 @@ internal data class DemuxerBudget(val aheadBytes: Long, val backBytes: Long) {
                 ComponentCallbacks2.TRIM_MEMORY_MODERATE,
                 -> steady.copy(backBytes = 0)
                 else -> null
+            }
+        }
+
+        /**
+         * The trim level ([forTrimLevel]) `ActivityManager.MemoryInfo` stands for, null without pressure. Since API 34
+         * the system tells an app in the foreground nothing (no `TRIM_MEMORY_RUNNING_*`, no `onLowMemory`). It reports
+         * [lowMemory] somewhat above the low-memory killer's [thresholdBytes]: running low there, critical below it.
+         */
+        fun pressureLevel(availMemBytes: Long, thresholdBytes: Long, lowMemory: Boolean): Int? {
+            @Suppress("DEPRECATION")
+            return when {
+                !lowMemory -> null
+                availMemBytes < thresholdBytes -> ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+                else -> ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
             }
         }
 

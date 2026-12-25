@@ -53,7 +53,7 @@ class MpvVideoSurfaceTest {
 
         override fun options(): Map<String, String> = emptyMap()
 
-        override fun bind(core: MpvCore, onVideoReady: (error: String?) -> Unit) = Unit
+        override fun bind(core: MpvCore, onMpvThread: (block: () -> Unit) -> Unit, onVideoReady: (error: String?) -> Unit) = Unit
 
         override fun unbind(core: MpvCore) = Unit
 

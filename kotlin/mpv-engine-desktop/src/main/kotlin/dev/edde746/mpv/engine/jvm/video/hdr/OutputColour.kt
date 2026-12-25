@@ -9,13 +9,10 @@ package dev.edde746.mpv.engine.jvm.video.hdr
  * itself refused forces SDR (all four to "auto", always valid and always describable); and a refused "auto" means mpv
  * no longer takes orders, so the state becomes unknown until a clean apply.
  *
- * [write] sets one mpv property and returns mpv's status, negative when refused. [canCommand] is false once the core
- * is gone.
+ * [write] sets one mpv property and returns mpv's status, negative when refused. mpv answers some of the writes only once
+ * it rendered the frame it has out, so [apply] never runs on the thread that renders. One thread at a time.
  */
-internal class OutputColour(
-    private val write: (name: String, value: String) -> Int,
-    private val canCommand: () -> Boolean,
-) {
+internal class OutputColour(private val write: (name: String, value: String) -> Int) {
     /** What mpv emits after a request, which decides whether the caller's committed surface description still holds. */
     enum class Result {
         /** The requested values are in force. */
@@ -42,6 +39,20 @@ internal class OutputColour(
     /** What mpv holds as far as this transaction knows: target-trc, target-prim, tone-mapping, target-peak. */
     val applied: List<String> get() = values.toList()
 
+    /** Whether [apply] of the same would write nothing: mpv holds these values already. */
+    fun holds(transfer: SourceTransfer, targetPeakNits: Long, hdrSource: Boolean): Boolean =
+        known && requested(transfer, targetPeakNits, hdrSource) == values
+
+    private fun requested(transfer: SourceTransfer, targetPeakNits: Long, hdrSource: Boolean): List<String> = when (transfer) {
+        SourceTransfer.SDR -> listOf(if (hdrSource) "gamma2.2" else "auto", "auto", "auto", "auto")
+        SourceTransfer.HLG, SourceTransfer.PQ -> listOf(
+            if (transfer == SourceTransfer.HLG) "hlg" else "pq",
+            "bt.2020",
+            "auto",
+            if (targetPeakNits in 10..PQ_MAX_LUMINANCE_NITS) targetPeakNits.toString() else "auto",
+        )
+    }
+
     /**
      * Puts mpv's output on [transfer]. An HDR transfer names its curve over BT.2020 with mpv mapping to
      * [targetPeakNits] (0, or anything outside mpv's 10..10000, leaves the peak on auto). SDR leaves the rest on auto,
@@ -53,16 +64,7 @@ internal class OutputColour(
      * already in force writes nothing: playback restarts on every seek ask for it again.
      */
     fun apply(transfer: SourceTransfer, targetPeakNits: Long, hdrSource: Boolean): Result {
-        if (!canCommand()) return if (known) Result.RESTORED else Result.UNKNOWN
-        val requested = when (transfer) {
-            SourceTransfer.SDR -> listOf(if (hdrSource) "gamma2.2" else "auto", "auto", "auto", "auto")
-            SourceTransfer.HLG, SourceTransfer.PQ -> listOf(
-                if (transfer == SourceTransfer.HLG) "hlg" else "pq",
-                "bt.2020",
-                "auto",
-                if (targetPeakNits in 10..PQ_MAX_LUMINANCE_NITS) targetPeakNits.toString() else "auto",
-            )
-        }
+        val requested = requested(transfer, targetPeakNits, hdrSource)
         if (known && requested == values) return Result.APPLIED
         for (index in PROPERTIES.indices) {
             if (write(PROPERTIES[index], requested[index]) < 0) return unwind(index)
