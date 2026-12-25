@@ -109,7 +109,7 @@ internal interface VideoHost {
             val os = System.getProperty("os.name")
             return when {
                 os.startsWith("Windows") -> Win32VideoHost(options.windowClassName, options.log)
-                os.startsWith("Linux") -> WaylandVideoHost(options.log)
+                os.startsWith("Linux") -> WaylandVideoHost(options.log, tellsRefresh = options.userConfig.appWrites("display-fps-override"))
                 else -> error("No desktop video host for $os (macOS uses the native Swift player)")
             }
         }

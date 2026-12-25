@@ -1661,9 +1661,8 @@ public class MpvPlayerEngine(
     private fun followDisplayRate(rate: Float) {
         val p = player ?: return
         if (rate == appliedDisplayFps) return
-        p.setProperty("display-fps-override", rate.toString())
+        p.setAppProperty("display-fps-override", rate.toString())
         appliedDisplayFps = rate
-        log.i(TAG) { "display-fps-override=$rate" }
     }
 
     private fun defaultDisplay(): Display? = appContext.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)
