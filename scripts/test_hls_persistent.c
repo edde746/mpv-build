@@ -165,8 +165,9 @@ static size_t playlist(char *out, size_t size)
     return n + snprintf(out + n, size - n, "#EXT-X-ENDLIST\n");
 }
 
-// A master's playlists: its separate audio, then its quality levels. Each is the
-// playlist above, or one of these.
+// A master's playlists: its separate audio, then its quality levels, whose
+// segments have video unless it is sound_only. Each is the playlist above, or one
+// of these.
 enum state {
     GOOD,
     GONE,       // 100 segments that all answer 404
@@ -174,7 +175,7 @@ enum state {
     MISSING,    // the playlist itself answers 404
     EMPTY,      // a playlist without a segment
     REFUSED,    // the playlist itself answers 503
-    PICTURE,    // good ones with video
+    PICTURE,    // good ones with video, as separate audio
 };
 static const char *const files[] = {"list.m3u8", "gone.m3u8", "late.m3u8", "missing.m3u8", "empty.m3u8",
                                     "refused.m3u8", "picture.m3u8"};
@@ -182,7 +183,8 @@ struct master {
     const char *name;
     int nb_audio, nb_video;
     enum state audio[2], video[2];
-    bool sound_only[2]; // a quality without a RESOLUTION beside one that has it
+    bool sound_only[2]; // a quality without video, nor a RESOLUTION
+    bool no_size[2];    // a quality with video whose RESOLUTION is left out
     bool own_audio;     // each quality has an audio group to itself
     bool subtitles;     // the qualities have a subtitle track, a cue per segment
     int streams;        // that the demuxer has, 0 where the open fails
@@ -195,7 +197,6 @@ static const struct master *master;
 
 static size_t master_playlist(char *out, size_t size)
 {
-    bool picture = master->sound_only[0] || master->sound_only[1];
     size_t n = snprintf(out, size, "#EXTM3U\n");
     for (int i = 0; i < master->nb_audio; i++)
         n += snprintf(out + n, size - n, "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a%d\",NAME=\"%d\",URI=\"%s?a%d\"\n",
@@ -204,28 +205,28 @@ static size_t master_playlist(char *out, size_t size)
         n += snprintf(out + n, size - n, "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"s\",NAME=\"s\",URI=\"cues.m3u8\"\n");
     for (int i = 0; i < master->nb_video; i++)
         n += snprintf(out + n, size - n, "#EXT-X-STREAM-INF:BANDWIDTH=%d%s%s%s\n%s?v%d\n", 1000 * (i + 1),
-                      picture && !master->sound_only[i] ? ",RESOLUTION=640x360" : "",
+                      !master->sound_only[i] && !master->no_size[i] ? ",RESOLUTION=640x360" : "",
                       !master->nb_audio ? "" : master->own_audio && i ? ",AUDIO=\"a1\"" : ",AUDIO=\"a0\"",
                       master->subtitles ? ",SUBTITLES=\"s\"" : "",
                       files[master->video[i]], i);
     return n;
 }
 
-static size_t late_playlist(char *out, size_t size)
+static size_t late_playlist(char *out, size_t size, bool picture)
 {
     size_t n = snprintf(out, size, "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-PLAYLIST-TYPE:VOD\n");
     for (int i = 0; i < 3; i++)
-        n += snprintf(out + n, size - n, "#EXTINF:0.853,\ngone%d.aac\n", i);
+        n += snprintf(out + n, size - n, "#EXTINF:0.853,\ngone%d.%s\n", i, picture ? "ts" : "aac");
     for (int i = 0; i < SEGMENTS; i++)
-        n += snprintf(out + n, size - n, "#EXTINF:0.853,\nseg%d.aac\n", i);
+        n += snprintf(out + n, size - n, picture ? "#EXTINF:0.853,\npicture%d.ts\n" : "#EXTINF:0.853,\nseg%d.aac\n", i);
     return n + snprintf(out + n, size - n, "#EXT-X-ENDLIST\n");
 }
 
-static size_t gone_playlist(char *out, size_t size)
+static size_t gone_playlist(char *out, size_t size, bool picture)
 {
     size_t n = snprintf(out, size, "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-PLAYLIST-TYPE:VOD\n");
     for (int i = 0; i < 100; i++)
-        n += snprintf(out + n, size - n, "#EXTINF:1,\ngone%d.aac\n", i);
+        n += snprintf(out + n, size - n, "#EXTINF:1,\ngone%d.%s\n", i, picture ? "ts" : "aac");
     return n + snprintf(out + n, size - n, "#EXT-X-ENDLIST\n");
 }
 
@@ -283,6 +284,8 @@ static void *serve_one(void *arg)
         const char *range = strstr(req, "Range: bytes=");
         if (range && ranges)
             start = strtoul(range + 13, NULL, 10);
+        const char *quality = strstr(req, ".m3u8?v");
+        bool video = quality && !master->sound_only[quality[7] - '0'];
         bool picture = sscanf(req, "GET /picture%d.ts", &seg) == 1;
         if (picture || sscanf(req, "GET /seg%d.aac", &seg) == 1) {
             if (seg >= SEGMENTS) { // DASH looks for one past the end
@@ -332,7 +335,7 @@ static void *serve_one(void *arg)
                 break;
             continue;
         } else if (!strncmp(req, "GET /gone", 9)) {
-            len = gone_playlist((char *)body, sizeof(body));
+            len = gone_playlist((char *)body, sizeof(body), video);
         } else if (!strncmp(req, "GET /missing", 12)) {
             if (!answer(fd, "404 Gone"))
                 break;
@@ -350,9 +353,11 @@ static void *serve_one(void *arg)
         } else if (!strncmp(req, "GET /offair", 11)) {
             len = snprintf((char *)body, sizeof(body), "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:1\n");
         } else if (!strncmp(req, "GET /late", 9)) {
-            len = late_playlist((char *)body, sizeof(body));
+            len = late_playlist((char *)body, sizeof(body), video);
         } else if (!strncmp(req, "GET /master", 11)) {
             len = master_playlist((char *)body, sizeof(body));
+        } else if (video) {
+            len = picture_playlist((char *)body, sizeof(body));
         } else {
             len = playlist((char *)body, sizeof(body));
         }
@@ -840,8 +845,13 @@ static void masters(void)
         {"every quality's playlist is empty", 1, 2, .video = {EMPTY, EMPTY}, .error = AVERROR_INVALIDDATA},
         {"the picture's playlist is missing beside a variant without one", 0, 2, .video = {MISSING, GOOD},
          .sound_only = {false, true}, .error = AVERROR_HTTP_NOT_FOUND},
+        // A RESOLUTION is optional: what was read tells which one is the picture.
+        {"only the missing quality has a RESOLUTION", 1, 2, .video = {MISSING, GOOD}, .no_size = {false, true},
+         .streams = 2, .program = {0, 2}},
+        {"a picture without a RESOLUTION starts late beside a variant without one", 0, 2, .video = {LATE, GOOD},
+         .sound_only = {false, true}, .no_size = {true}, .streams = 2, .program = {1, 1}, .gone = 6},
         {"one quality's playlist is missing", 1, 2, .video = {MISSING, GOOD}, .streams = 2, .program = {0, 2}},
-        {"sound only, by its main playlist", 0, 1, .streams = 1, .program = {1}},
+        {"sound only, by its main playlist", 0, 1, .sound_only = {true}, .streams = 1, .program = {1}},
 
         // A silent quality does not stand for one with sound.
         {"the best quality's own audio is gone", 2, 2, .audio = {GOOD, GONE}, .video = {PICTURE, PICTURE}, .own_audio = true,
