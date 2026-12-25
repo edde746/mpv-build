@@ -18,6 +18,10 @@ alone. So does that of a variant whose separate audio is left out while another
 variant has sound, or mpv would play the best one without any. The length, and whether the stream can seek, come from the first variant
 that is left in; with the first one's playlist gone there was neither.
 
+A media playlist on its own that lists no segment, as of a channel that is off
+air, still opens without streams. If that failed, mpv would read it as a list of
+files, find none and wait for one instead of reporting an error.
+
 While the header is read, three segments in a row that fail put the search in a
 playlist off, instead of asking for every segment to the playlist's end. It is
 left out if another one of its kind opens at its beginning: a main playlist for
@@ -313,7 +317,7 @@ index a9426fd..1cfc7d1 100644
  
          if (pls->id3_deferred_extra && pls->ctx->nb_streams == 1) {
              if (av_match_name(pls->ctx->iformat->name, PACKED_AUDIO_FORMATS))
-@@ -2495,6 +2606,63 @@ static int hls_read_header(AVFormatContext *s)
+@@ -2495,6 +2606,65 @@ static int hls_read_header(AVFormatContext *s)
          add_metadata_from_renditions(s, pls, AVMEDIA_TYPE_AUDIO);
          add_metadata_from_renditions(s, pls, AVMEDIA_TYPE_VIDEO);
          add_metadata_from_renditions(s, pls, AVMEDIA_TYPE_SUBTITLE);
@@ -346,14 +350,16 @@ index a9426fd..1cfc7d1 100644
 +    }
 +
 +    /* Without a main playlist there is no stream: its renditions alone, or a
-+     * variant for those who want no picture, are the sound of it. */
++     * variant for those who want no picture, are the sound of it. A playlist on
++     * its own that only lists no segment (a channel that is off air) opens
++     * without streams. */
 +    for (i = 0; i < c->n_variants; i++)
 +        has_picture |= c->variants[i]->playlists[0]->has_picture;
 +    for (i = 0; i < c->n_variants; i++) {
 +        struct playlist *pls = c->variants[i]->playlists[0];
 +        left += !pls->broken && pls->has_picture == has_picture;
 +    }
-+    if (!left)
++    if (!left && (main_err < 0 || c->n_playlists > 1))
 +        return main_err < 0 ? main_err : AVERROR_INVALIDDATA;
 +
 +    /* Nor does a variant whose separate audio is left out stand for one that

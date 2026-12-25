@@ -386,7 +386,7 @@ index 1cfc7d1..bff5a9f 100644
          just_opened = 1;
          v->cur_seg_offset = 0;
      }
-@@ -2778,6 +2844,8 @@ static int hls_read_packet(AVFormatContext *s, AVPacket *pkt)
+@@ -2780,6 +2846,8 @@ static int hls_read_packet(AVFormatContext *s, AVPacket *pkt)
                  if (ret < 0) {
                      if (!avio_feof(&pls->pb.pub) && ret != AVERROR_EOF)
                          return ret;
@@ -395,7 +395,7 @@ index 1cfc7d1..bff5a9f 100644
                      break;
                  } else {
                      /* stream_index check prevents matching picture attachments etc. */
-@@ -2965,6 +3033,7 @@ static int hls_read_seek(AVFormatContext *s, int stream_index,
+@@ -2967,6 +3035,7 @@ static int hls_read_seek(AVFormatContext *s, int stream_index,
          pls->input_next_requested = 0;
          av_packet_unref(pls->pkt);
          pb->eof_reached = 0;
@@ -403,7 +403,7 @@ index 1cfc7d1..bff5a9f 100644
          /* Clear any buffered data */
          pb->buf_end = pb->buf_ptr = pb->buffer;
          /* Reset the pos, to let the mpegts/mov demuxer know we've seeked. */
-@@ -2993,6 +3062,7 @@ static int hls_read_seek(AVFormatContext *s, int stream_index,
+@@ -2995,6 +3064,7 @@ static int hls_read_seek(AVFormatContext *s, int stream_index,
      }
  
      c->cur_timestamp = seek_timestamp;
