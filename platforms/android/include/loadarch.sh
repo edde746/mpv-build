@@ -54,8 +54,10 @@ loadarch () {
 	# crash tracker pairs each .so with its debug file by (lib/build-aar.sh
 	# packs those); the NDK's clang passes none by itself, and sha1 hashes the
 	# linked output, so a rebuild still reproduces the bytes. FFmpeg's
-	# configure and meson (mpv) both link with these.
-	export LDFLAGS="-Wl,-O1,--icf=safe -Wl,-z,max-page-size=16384 -Wl,--build-id=sha1"
+	# configure and meson (mpv) both link with these. -L (and the crossfile's
+	# -I): meson looks for iconv, which has no pkg-config file, as a system
+	# library.
+	export LDFLAGS="-Wl,-O1,--icf=safe -Wl,-z,max-page-size=16384 -Wl,--build-id=sha1 -L$prefix_dir/lib"
 	export AR=llvm-ar
 	export RANLIB=llvm-ranlib
 }
@@ -85,7 +87,7 @@ buildtype = 'release'
 b_ndebug = 'true'
 default_library = 'static'
 wrap_mode = 'nodownload'
-c_args = ['-gline-tables-only']
+c_args = ['-gline-tables-only', '-I$prefix_dir/include']
 cpp_args = ['-gline-tables-only']
 [binaries]
 c = '$CC'

@@ -109,6 +109,8 @@ libass_version="4.4.4"
 mpv_version="8.8.8"
 nv_codec_headers_version="5.5.5"
 wayland_version="1.1.1"
+libxml2_version="3.3.3"
+uchardet_version="0.1.2"
 
 # Each stub records the vector it was called with, one argument per line, plus
 # the directory it ran in - which is what tells mpv's meson call apart from
@@ -225,6 +227,25 @@ git -C "$wayland_repository" commit --quiet -m wayland
 git -C "$wayland_repository" -c tag.gpgsign=false tag release
 wayland_commit="$(git -C "$wayland_repository" rev-parse HEAD)"
 
+# libxml2 is a meson build and uchardet a CMake one, for the same stubs.
+libxml2_repository="$temporary/libxml2-source"
+init_repository "$libxml2_repository"
+printf 'stub libxml2\n' >"$libxml2_repository/meson.build"
+git -C "$libxml2_repository" add meson.build
+licence "$libxml2_repository" Copyright
+git -C "$libxml2_repository" commit --quiet -m libxml2
+git -C "$libxml2_repository" -c tag.gpgsign=false tag release
+libxml2_commit="$(git -C "$libxml2_repository" rev-parse HEAD)"
+
+uchardet_repository="$temporary/uchardet-source"
+init_repository "$uchardet_repository"
+printf 'stub uchardet\n' >"$uchardet_repository/CMakeLists.txt"
+git -C "$uchardet_repository" add CMakeLists.txt
+licence "$uchardet_repository" COPYING
+git -C "$uchardet_repository" commit --quiet -m uchardet
+git -C "$uchardet_repository" -c tag.gpgsign=false tag release
+uchardet_commit="$(git -C "$uchardet_repository" rev-parse HEAD)"
+
 # libass builds autotools-style out of its fork checkout: the committed
 # autogen.sh stands in for autoreconf and plants the recording configure stub,
 # which is exactly the sequence the real build runs.
@@ -300,6 +321,20 @@ cat >"$manifest" <<JSON
       "url": "file://$wayland_repository",
       "ref": "release",
       "commit": "$wayland_commit"
+    },
+    "libxml2": {
+      "kind": "git",
+      "version": "$libxml2_version",
+      "url": "file://$libxml2_repository",
+      "ref": "release",
+      "commit": "$libxml2_commit"
+    },
+    "uchardet": {
+      "kind": "git",
+      "version": "$uchardet_version",
+      "url": "file://$uchardet_repository",
+      "ref": "release",
+      "commit": "$uchardet_commit"
     },
     "libass": {
       "kind": "git",
@@ -415,6 +450,9 @@ assert_argument "$mpv_meson" "-Dvaapi-wayland=enabled" "mpv's meson setup"
 assert_argument "$mpv_meson" "-Dcuda-hwaccel=enabled" "mpv's meson setup"
 assert_argument "$mpv_meson" "-Dcuda-interop=enabled" "mpv's meson setup"
 
+# Without uchardet mpv reads a text subtitle that isn't UTF-8 as Latin-1.
+assert_argument "$mpv_meson" "-Duchardet=enabled" "mpv's meson setup"
+
 # vaapi and nvdec have to reach ffmpeg too, or mpv's hwdec has no decoder
 # behind them (nvdec additionally needs ffnvcodec itself enabled). And
 # the bundled ffmpeg needs a software AV1 decoder: its native av1 codec is
@@ -424,6 +462,7 @@ ffmpeg_configure="$(recorded_call configure "ffmpeg-$ffmpeg_version")" ||
   fail "the build plan never configured ffmpeg"
 assert_argument "$ffmpeg_configure" "--enable-vaapi" "ffmpeg's configure"
 assert_argument "$ffmpeg_configure" "--enable-libdav1d" "ffmpeg's configure"
+assert_argument "$ffmpeg_configure" "--enable-libxml2" "ffmpeg's configure"
 assert_argument "$ffmpeg_configure" "--enable-ffnvcodec" "ffmpeg's configure"
 assert_argument "$ffmpeg_configure" "--enable-nvdec" "ffmpeg's configure"
 
@@ -484,6 +523,14 @@ assert_argument "$nv_codec_headers_make" "install" "nv-codec-headers' make"
 dav1d_meson="$(recorded_call meson "dav1d-v$dav1d_version")" ||
   fail "the build plan never ran meson in the dav1d source tree"
 assert_argument "$dav1d_meson" "--default-library=static" "dav1d's meson setup"
+
+# libxml2 and uchardet likewise: a shared one would tie libmpv to a soname that
+# differs between distributions, or that few hosts have.
+libxml2_meson="$(recorded_call meson "libxml2-$libxml2_version")" ||
+  fail "the build plan never ran meson in the libxml2 source tree"
+assert_argument "$libxml2_meson" "--default-library=static" "libxml2's meson setup"
+cat "$records"/record.* | grep -A20 -E "/uchardet-$uchardet_version\$" | grep -Fxq -- "-DBUILD_SHARED_LIBS=OFF" ||
+  fail "uchardet's cmake does not pass -DBUILD_SHARED_LIBS=OFF"
 
 # libplacebo runs meson as well, and its call carries no Wayland flag: finding
 # it separately is what proves the directory above really discriminated.
