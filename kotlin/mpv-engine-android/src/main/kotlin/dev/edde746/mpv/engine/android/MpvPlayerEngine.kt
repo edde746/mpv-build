@@ -479,9 +479,18 @@ public class MpvPlayerEngine(
 
     /**
      * A load mpv hasn't been sent ([id] and [request]), with the one it replaced that mpv hasn't been sent either
-     * ([replaced]): a refusal of this load gives that one back, to be sent in turn ([keepPlayingFile]).
+     * ([replaced]) and the subtitles that waited for the replaced load's file ([outgoingSubtitles]): a refusal of this
+     * load gives them back ([keepPlayingFile]).
      */
-    private class UnsentLoad(val id: Long, val request: LoadRequest, val replaced: UnsentLoad?)
+    private class UnsentLoad(
+        val id: Long,
+        val request: LoadRequest,
+        val replaced: UnsentLoad?,
+        val outgoingSubtitles: List<List<String>>,
+    )
+
+    /** The current load's `sub-add` commands, held until its file is open ([onLoadFileOpen]); executor-confined. */
+    private val subtitles = LoadSubtitles { args -> mpvCall("sub-add") { it.command(*args.toTypedArray()) } }
 
     /** A load waiting for the bound host's first video Surface; executor-confined. */
     private var pendingLoad: UnsentLoad? = null
@@ -587,7 +596,7 @@ public class MpvPlayerEngine(
                 initFailure?.let { fail(it) }
             }
             // A load still waiting is replaced, but a refusal of this one gives it back.
-            val unsent = UnsentLoad(id, request, replaced = pendingLoad)
+            val unsent = UnsentLoad(id, request, replaced = pendingLoad, outgoingSubtitles = subtitles.replaced())
             if (host != null && !onRealSurface()) {
                 pendingLoad = unsent
                 return@submit
@@ -643,6 +652,7 @@ public class MpvPlayerEngine(
         if (pendingReload != null) return
         val request = sentRequest ?: return
         val id = synchronized(stateLock) { lifecycle.state.loadId.takeIf { lifecycle.reload(reload) } } ?: return
+        subtitles.reopening()
         sendFile(id, request) { error -> publish { fail(error) } }
     }
 
@@ -720,8 +730,9 @@ public class MpvPlayerEngine(
             if (MpvLifecycle.KeptEvent.STARTED in kept.events) hdrTransferSeen = false
             untoldKept += kept
         }
-        // The refused load may have written its own.
-        if (synchronized(stateLock) { lifecycle.isFileLoaded }) releaseDemuxer()
+        subtitles.refused(refused.outgoingSubtitles)
+        // The refused load may have written its own demuxer.
+        if (synchronized(stateLock) { lifecycle.isFileLoaded }) onLoadFileOpen()
         loadEntries.deliverInOrder { tellKept(synchronized(stateLock) { takeKept() }) }
         refused.replaced?.let { givenBack ->
             pendingLoad = givenBack
@@ -732,10 +743,12 @@ public class MpvPlayerEngine(
 
     /**
      * The current load's file is open: a demuxer it asked for by name ([LoadRequest.demuxerFormat]) is not for what mpv
-     * opens beside it, as the hls one refuses a subtitle file. The next load, a live reload too, writes its own. Executor.
+     * opens beside it, as the hls one refuses a subtitle file. The next load, a live reload too, writes its own. The
+     * subtitles that waited for the file follow. Executor.
      */
-    private fun releaseDemuxer() {
+    private fun onLoadFileOpen() {
         mpvCall("demuxer-lavf-format") { it.setAppProperty("demuxer-lavf-format", "") }
+        subtitles.opened()
     }
 
     /** What [untoldKept] holds, now emptied; under stateLock. */
@@ -1254,14 +1267,13 @@ public class MpvPlayerEngine(
 
     override fun addSubtitle(url: String, title: String?, lang: String?) {
         submit("subtitle") {
-            val args = buildList {
+            subtitles.add(buildList {
                 add("sub-add")
                 add(url)
                 add("auto")
                 if (title != null || lang != null) add(title.orEmpty())
                 if (lang != null) add(lang)
-            }
-            player?.command(*args.toTypedArray())
+            })
         }
     }
 
@@ -2419,8 +2431,10 @@ public class MpvPlayerEngine(
                 kept = takeKept()
                 if (fileLoadedOf(load)) {
                     opened = load
-                    // Queued before the app sees the file open and adds its subtitles. A newer load's demuxer stays.
-                    submit("file's demuxer") { if (synchronized(stateLock) { lifecycle.state.loadId } == load) releaseDemuxer() }
+                    // A newer load's demuxer and subtitles stay; a refusal of it comes back to this file ([keepPlayingFile]).
+                    submit("file open") {
+                        if (synchronized(stateLock) { lifecycle.state.loadId == load && lifecycle.isFileLoaded }) onLoadFileOpen()
+                    }
                 }
             }
             tellKept(kept)
