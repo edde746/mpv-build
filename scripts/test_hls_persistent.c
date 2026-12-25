@@ -322,6 +322,8 @@ static void *serve_one(void *arg)
             len = manifest((char *)body, sizeof(body));
         } else if (!strncmp(req, "GET /empty", 10)) {
             len = snprintf((char *)body, sizeof(body), "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-ENDLIST\n");
+        } else if (!strncmp(req, "GET /offair", 11)) {
+            len = snprintf((char *)body, sizeof(body), "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:1\n");
         } else if (!strncmp(req, "GET /late", 9)) {
             len = late_playlist((char *)body, sizeof(body));
         } else if (!strncmp(req, "GET /master", 11)) {
@@ -809,6 +811,30 @@ static void masters(void)
         read_master(&all[i]);
 }
 
+// A playlist on its own without a segment opens without streams. If that failed,
+// mpv would read it as a list of files, find none and wait for one.
+static void no_segments(void)
+{
+    static const struct master one = {.nb_video = 1, .video = {EMPTY}};
+    master = &one;
+    for (int i = 0; i < 3; i++) {
+        const char *file = (const char *[]){"empty.m3u8", "offair.m3u8", "master.m3u8"}[i];
+        AVFormatContext *s = NULL;
+        char url[64];
+        snprintf(url, sizeof(url), "http://127.0.0.1:%d/%s", port, file);
+        int ret = avformat_open_input(&s, url, av_find_input_format("hls"), NULL);
+        CHECK(ret >= 0, "no segment in %s: open: %s", file, av_err2str(ret));
+        if (ret < 0)
+            continue;
+        CHECK(!s->nb_streams, "no segment in %s: %d streams", file, s->nb_streams);
+        AVPacket *pkt = av_packet_alloc();
+        ret = av_read_frame(s, pkt);
+        CHECK(ret == AVERROR_EOF, "no segment in %s: read: %s", file, av_err2str(ret));
+        av_packet_free(&pkt);
+        avformat_close_input(&s);
+    }
+}
+
 int main(void)
 {
     signal(SIGPIPE, SIG_IGN);
@@ -832,6 +858,7 @@ int main(void)
     faults();
     outages();
     masters();
+    no_segments();
 
     if (failures)
         return 1;
