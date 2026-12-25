@@ -127,6 +127,9 @@ public class MpvPlayerEngine(
         /** The GL vo's reason while ambient lighting is on: the plane runs no user shaders. */
         private const val REASON_AMBIENT_LIGHTING = "ambient-lighting"
 
+        /** The GL vo's reasons a file can do without: what they ask for changes how the picture looks, not whether it shows. */
+        private val EFFECT_REASONS = setOf(GpuVoPolicy.REASON_SHADERS, REASON_AMBIENT_LIGHTING)
+
         /** The GL vo's reason for a file whose video shows turned: MediaCodec's Surface output shows it as it is coded. */
         private const val REASON_ROTATION = "rotation"
 
@@ -326,6 +329,9 @@ public class MpvPlayerEngine(
     // Confined to the executor.
     private var player: MpvPlayer? = null
 
+    /** The ambient lighting shader the app asked for ([setAmbientLighting]), null for off (executor). */
+    private var ambientShader: String? = null
+
     /** Ambient lighting on [player] (executor). */
     private val ambientLighting = MpvAmbientLighting(
         set = { name, value -> mpvCall(name) { it.setProperty(name, value) } },
@@ -471,6 +477,17 @@ public class MpvPlayerEngine(
      * Vision picture; executor-confined.
      */
     private var dolbyVisionDecoder = false
+
+    /**
+     * The current file is Dolby Vision P5 on a decoder that converts it ([applyDvRouting]). Such a decoder converts for
+     * the plane alone: into the GL vo it hands the unconverted base layer (Shield, Google TV Streamer) or doesn't start
+     * (Amlogic), and the boxes that have one can't decode 4K in software. So the file stays on the plane, without the
+     * shaders and the ambient lighting that run only on the GL vo; executor-confined.
+     */
+    private var p5NeedsPlane = false
+
+    /** The hook of a P5 file waiting for the plane ([continueOnPlane]): lets mpv go on; executor-confined. */
+    private var planeHook: (() -> Unit)? = null
 
     /** The [statsClock] tick while the playback info shows ([setStatsWanted]); written on the executor. */
     @Volatile private var statsTick: ScheduledFuture<*>? = null
@@ -842,10 +859,35 @@ public class MpvPlayerEngine(
                 else "Display not ready after $heldMs ms; opening the video decoder"
             }
             // Once the engine is released its teardown destroys mpv, the waiting hook with it.
-            submit("decoder hold end") { p.continueHook(id) }
+            submit("decoder hold end") { continueOnPlane(p, id) }
         }
         timeout = statsClock.schedule({ goOn(released = false) }, DECODER_HOLD_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         hold.released.invokeOnCompletion { goOn(released = true) }
+    }
+
+    /**
+     * Lets mpv go on from the hook [id] of [p]'s file, whose decoder then opens on the output there is. A P5 file that
+     * needs the plane ([p5NeedsPlane]) waits for a GL vo to make way first, whose switch waits for the OSD Surface
+     * ([applyGpuVoTarget]), at most [DECODER_HOLD_TIMEOUT_MS]; executor.
+     */
+    private fun continueOnPlane(p: MpvPlayer, id: Long) {
+        if (!p5NeedsPlane || appliedGpuVo == gpuVoTarget() || videoOutputFailed) {
+            p.continueHook(id)
+            return
+        }
+        val hook = { p.continueHook(id) }
+        planeHook = hook
+        statsClock.schedule(
+            { submit("plane wait end") { if (planeHook === hook) runPlaneHook() } },
+            DECODER_HOLD_TIMEOUT_MS,
+            TimeUnit.MILLISECONDS,
+        )
+    }
+
+    private fun runPlaneHook() {
+        val hook = planeHook ?: return
+        planeHook = null
+        hook()
     }
 
     /**
@@ -1009,6 +1051,7 @@ public class MpvPlayerEngine(
      * mpv's `glsl-shaders`, a session option that stays for the files after this one: the app's shaders after the ones
      * mpv.conf lists ([MpvShaderList]). The video plane renders no user shaders, so a non-empty list holds the session
      * on the GL vo ([GpuVoPolicy.REASON_SHADERS]), which no file change clears; an empty one lets it back onto the plane.
+     * A file that needs the plane ([p5NeedsPlane]) plays there without them.
      */
     override fun setShaders(paths: List<String>) {
         submit("shaders") {
@@ -1022,12 +1065,14 @@ public class MpvPlayerEngine(
 
     /**
      * Ambient lighting ([MpvAmbientLighting]): its shader runs on the GL vo, so while it is on the session holds that
-     * ([REASON_AMBIENT_LIGHTING]), which lays the picture out across the whole view.
+     * ([REASON_AMBIENT_LIGHTING]), which lays the picture out across the whole view. A file that needs the plane
+     * ([p5NeedsPlane]) plays there without it.
      */
     override fun setAmbientLighting(shaderPath: String?) {
         submit("ambient lighting") {
+            ambientShader = shaderPath
             setGpuVoRequirement(REASON_AMBIENT_LIGHTING, shaderPath != null)
-            ambientLighting.set(shaderPath)
+            if (!p5NeedsPlane) ambientLighting.set(shaderPath)
             log.i(TAG) { "Ambient lighting: ${if (shaderPath != null) "on" else "off"}" }
         }
     }
@@ -1337,7 +1382,7 @@ public class MpvPlayerEngine(
         submit("OSD attach") {
             syncSurfaces()
             // A return to the plane waits for its OSD Surface.
-            if (appliedGpuVo != GpuVoPolicy.targetFor(gpuVoReasons)) applyGpuVoTarget()
+            if (appliedGpuVo != gpuVoTarget()) applyGpuVoTarget()
         }
     }
 
@@ -1716,8 +1761,27 @@ public class MpvPlayerEngine(
     private fun setGpuVoRequirement(reason: String, active: Boolean) {
         val changed = if (active) gpuVoReasons.add(reason) else gpuVoReasons.remove(reason)
         if (!changed) return
-        log.i(TAG) { "Video route: ${appliedGpuVo ?: "mediacodec"} -> ${GpuVoPolicy.targetFor(gpuVoReasons) ?: "mediacodec"} (reasons=$gpuVoReasons)" }
+        logVideoRoute()
         applyGpuVoTarget()
+    }
+
+    /** Holds the file on the plane, its shaders and ambient lighting left out, or lets it go where they run again. */
+    private fun setP5NeedsPlane(needed: Boolean) {
+        if (needed == p5NeedsPlane) return
+        p5NeedsPlane = needed
+        logVideoRoute()
+        applyGpuVoTarget()
+        ambientLighting.set(if (needed) null else ambientShader)
+    }
+
+    private fun gpuVoTarget(): String? =
+        GpuVoPolicy.targetFor(if (p5NeedsPlane) gpuVoReasons - EFFECT_REASONS else gpuVoReasons)
+
+    private fun logVideoRoute() {
+        log.i(TAG) {
+            "Video route: ${appliedGpuVo ?: "mediacodec"} -> ${gpuVoTarget() ?: "mediacodec"} " +
+                "(reasons=$gpuVoReasons${if (p5NeedsPlane) ", P5 on its decoder" else ""})"
+        }
     }
 
     /**
@@ -1726,7 +1790,7 @@ public class MpvPlayerEngine(
      * plane again retries from [attachOsdSurface].
      */
     private fun applyGpuVoTarget() {
-        val target = GpuVoPolicy.targetFor(gpuVoReasons)
+        val target = gpuVoTarget()
         if (target == appliedGpuVo || videoOutputFailed) return
         val p = player ?: return
         val placeholderSurface = placeholder?.surface ?: return
@@ -1743,6 +1807,7 @@ public class MpvPlayerEngine(
             parkingVideoForRebuild(p) { p.attachSurfaces(video, osd, attachedVideoGeneration, osdGeneration, target ?: "mediacodec") }
         } catch (e: Exception) {
             failVideoOutput(e)
+            runPlaneHook()
             return
         }
         attachedOsd = osd
@@ -1761,6 +1826,7 @@ public class MpvPlayerEngine(
         applySurfaceSize()
         applyVideoRect()
         host?.onGpuVo(target != null)
+        runPlaneHook()
     }
 
     /**
@@ -1908,6 +1974,7 @@ public class MpvPlayerEngine(
         }
         holdHwdec(p, GpuVoPolicy.REASON_DV_RESHAPE, reshape)
         setGpuVoRequirement(GpuVoPolicy.REASON_DV_RESHAPE, reshape)
+        setP5NeedsPlane(doviProfile == 5 && dolbyVisionDecoder && !softwareChosen)
     }
 
     /** The hardware decoder dropped this file's HDR colour aspects: software decode on the GL vo for the rest of it. */
@@ -2202,6 +2269,7 @@ public class MpvPlayerEngine(
                             if (value == "no") player?.let { holdHwdec(it, GpuVoPolicy.REASON_HW_DECODE_FAILURE, true) }
                             setGpuVoRequirement(GpuVoPolicy.REASON_SW_DECODE, true)
                             if (dvReshape) setGpuVoRequirement(GpuVoPolicy.REASON_DV_RESHAPE, true)
+                            setP5NeedsPlane(false)
                         }
                     }
                 }
@@ -2331,7 +2399,7 @@ public class MpvPlayerEngine(
                             it.answer(null)
                             decoderHolds.finish(it)
                         }
-                        player.continueHook(id)
+                        continueOnPlane(player, id)
                     }
                 }
             }
