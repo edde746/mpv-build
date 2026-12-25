@@ -537,8 +537,13 @@ main() {
   # nvdec/nvdec-copy hwdecs, which libva cannot serve there without a
   # third-party VA driver, and the CUDA GL interop that takes nvdec zero-copy
   # through any GL context, EGL or not.
+  #
+  # --exclude-libs: libmpv.so would export the static libxml2's symbols, and
+  # GTK or librsvg in the same process bind to whichever libxml2 comes first,
+  # the system's or this one, which has another ABI. uchardet likewise.
   PATH="$prefix/bin:$PATH" meson setup build \
     --prefix="$prefix" \
+    -Dc_link_args=-Wl,--exclude-libs,libxml2.a:libuchardet.a \
     -Dlibmpv=true \
     -Dcplayer=false \
     -Dbuild-date=false \

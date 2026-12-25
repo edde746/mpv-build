@@ -452,6 +452,8 @@ assert_argument "$mpv_meson" "-Dcuda-interop=enabled" "mpv's meson setup"
 
 # Without uchardet mpv reads a text subtitle that isn't UTF-8 as Latin-1.
 assert_argument "$mpv_meson" "-Duchardet=enabled" "mpv's meson setup"
+# An exported libxml2 would answer for the system's in the embedder's process.
+assert_argument "$mpv_meson" "-Dc_link_args=-Wl,--exclude-libs,libxml2.a:libuchardet.a" "mpv's meson setup"
 
 # vaapi and nvdec have to reach ffmpeg too, or mpv's hwdec has no decoder
 # behind them (nvdec additionally needs ffnvcodec itself enabled). And
@@ -529,8 +531,15 @@ assert_argument "$dav1d_meson" "--default-library=static" "dav1d's meson setup"
 libxml2_meson="$(recorded_call meson "libxml2-$libxml2_version")" ||
   fail "the build plan never ran meson in the libxml2 source tree"
 assert_argument "$libxml2_meson" "--default-library=static" "libxml2's meson setup"
-cat "$records"/record.* | grep -A20 -E "/uchardet-$uchardet_version\$" | grep -Fxq -- "-DBUILD_SHARED_LIBS=OFF" ||
-  fail "uchardet's cmake does not pass -DBUILD_SHARED_LIBS=OFF"
+# Of cmake's three calls there (configure, build, install), the first alone has it.
+uchardet_static=
+for candidate in "$records"/record.*; do
+  if [ "$(basename -- "$(sed -n 2p "$candidate")")" = "uchardet-$uchardet_version" ] &&
+    grep -Fxq -- "-DBUILD_SHARED_LIBS=OFF" "$candidate"; then
+    uchardet_static=1
+  fi
+done
+[ -n "$uchardet_static" ] || fail "uchardet's cmake does not pass -DBUILD_SHARED_LIBS=OFF"
 
 # libplacebo runs meson as well, and its call carries no Wayland flag: finding
 # it separately is what proves the directory above really discriminated.
