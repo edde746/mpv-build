@@ -183,9 +183,10 @@ public object MpvLoad {
      * the next one's. Then it is skipped, and the ones after it are asked for without another wait. If the server refuses
      * two of those as well, and then one it served before, it stays away: the file ends there with all its streams, and an
      * open fails. If it serves that one, only the refused segments are lost (mpv-build's FFmpeg patch 0089). Any other 4xx
-     * is final. A live playlist moves on meanwhile, so a file loaded as live ([LoadRequest.live]) has none of it; a live
-     * stream loaded without it waits as well, for each segment that is refused for good. The value is quoted for mpv's
-     * list, whose separator it holds.
+     * is final. A live playlist moves on meanwhile, so a file loaded as live ([LoadRequest.live]) has none of it. A live
+     * stream loaded without it waits as well: a DASH one for each segment that is refused for good; an HLS one, once a
+     * wait ran out, asks for nothing again, its playlist's refresh included, until a segment loads or a seek. The value
+     * is quoted for mpv's list, whose separator it holds.
      */
     private const val SEGMENT_RECONNECT =
         "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=\"429,5xx\"," +
