@@ -7,6 +7,7 @@
     "platforms/windows/pin_packages.py",
     "platforms/windows/packages.json",
     "platforms/ffmpeg-deny.txt",
+    "scripts/check_demuxers.sh",
     "scripts/symbols.py",
     "scripts/licenses.py"
   ],

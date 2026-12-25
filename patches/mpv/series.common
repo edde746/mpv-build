@@ -106,3 +106,10 @@
 # clip its container turns, the next file's subtitles were drawn for that one's
 # picture. Before 0013, which moves this code.
 0263-sd-ass-a-render-without-a-time-keeps-a-change-of-size.patch
+# --sub-vsfilter-bidi-compat=yes put the punctuation of right-to-left subtitles
+# in logical order at the wrong end of the line; such a track is told by where
+# its lines have it.
+0264-sd-ass-detect-right-to-left-subtitles-in-logical-order.patch
+# An HLS master FFmpeg does not open played its quality levels one after
+# another, the same film each time.
+0265-demux-playlist-one-variant-of-an-hls-master.patch

@@ -209,6 +209,12 @@ jobs:
       - name: Test which program of a file is selected
         run: bash ./scripts/test_demux_programs.sh
 
+      - name: Test what of an HLS master is played when FFmpeg does not open it
+        run: bash ./scripts/test_demux_hls_master.sh
+
+      - name: Test which order right-to-left subtitles are taken for
+        run: bash ./scripts/test_sub_rtl_order.sh
+
       - name: Test the subtitle lines that come back after a style change
         run: bash ./scripts/test_sub_redecode.sh
 

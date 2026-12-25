@@ -108,6 +108,8 @@ RULES = {
     "harfbuzz": Rule(files=("src/ms-use/COPYING",)),
     # The Lua 5.2 tarball has no licence file; lua.h ends with the licence.
     "lua": Rule(excerpts=(("src/lua.h", "* Copyright (C) 1994-", MIT_END),)),
+    # The library is under the LGPL; the root COPYING is the GPL of the iconv program, which nothing links.
+    "libiconv": Rule(root=False, files=("COPYING.LIB",)),
     # Headers only, each under the MIT licence in its leading comment; no licence file.
     "nv-codec-headers": Rule(excerpts=(("include/ffnvcodec/*.h", "Copyright", MIT_END),)),
     # The SPIR-V compilers shaderc's libraries carry (utils/git-sync-deps fetches them).

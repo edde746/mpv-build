@@ -22,7 +22,7 @@ class MpvLoadTest {
     fun aPlainFileClearsTheLastFilesProperties() {
         assertEquals(
             mapOf(
-                "force-media-title" to "", "start" to "none", "demuxer-lavf-format" to "", "demuxer-lavf-o" to "",
+                "force-media-title" to "", "start" to "none", "demuxer-lavf-format" to "", "demuxer-lavf-o" to SEGMENT_RECONNECT,
                 "cache-pause-initial" to "no", "cache-pause-wait" to "1",
                 "demuxer-hysteresis-secs" to "0",
                 "stream-lavf-o" to "", "network-timeout" to "60", "stream-buffer-size" to "131072",
@@ -35,7 +35,8 @@ class MpvLoadTest {
     fun aFileOpensWhereAskedUnderItsTitleWithItsDemuxer() {
         assertEquals(
             mapOf(
-                "force-media-title" to "News, Live", "start" to "61.500", "demuxer-lavf-format" to "hls", "demuxer-lavf-o" to "",
+                "force-media-title" to "News, Live", "start" to "61.500", "demuxer-lavf-format" to "hls",
+                "demuxer-lavf-o" to SEGMENT_RECONNECT,
                 "cache-pause-initial" to "no", "cache-pause-wait" to "1",
                 "demuxer-hysteresis-secs" to "0",
                 "stream-lavf-o" to "", "network-timeout" to "60", "stream-buffer-size" to "131072",
@@ -129,7 +130,15 @@ class MpvLoadTest {
     /** A rewind in a live window reopens the stream at a segment counted from the playlist's end. */
     @Test
     fun aLiveRewindOpensAtItsSegment() {
-        assertEquals("live_start_index=-30", MpvLoad.fileProperties(request(liveStartIndex = -30))["demuxer-lavf-o"])
+        assertEquals("live_start_index=-30", MpvLoad.fileProperties(request(liveStartIndex = -30, live = true))["demuxer-lavf-o"])
+    }
+
+    /** A live playlist moves on while a segment is asked for again, and a file on the device has no server to wait for. */
+    @Test
+    fun onlySegmentsOverHttpThatStayAreAskedForAgain() {
+        assertEquals("", MpvLoad.fileProperties(request(live = true))["demuxer-lavf-o"])
+        assertEquals("", MpvLoad.fileProperties(request().copy(url = "file:///data/a.mkv"))["demuxer-lavf-o"])
+        assertEquals(SEGMENT_RECONNECT, MpvLoad.fileProperties(request().copy(url = "HTTPS://host/master.m3u8"))["demuxer-lavf-o"])
     }
 
     /**
@@ -196,5 +205,7 @@ class MpvLoadTest {
         const val MIB = 1024L * 1024
         const val RECONNECT = "reconnect=1,reconnect_on_network_error=1,reconnect_on_http_error=503,reconnect_streamed=1," +
             "reconnect_delay_max=600,reconnect_delay_cap=5,reconnect_delay_total_max=500"
+        const val SEGMENT_RECONNECT = "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1," +
+            "reconnect_on_http_error=\"429,5xx\",reconnect_delay_max=30,reconnect_delay_cap=2,reconnect_delay_total_max=30"
     }
 }

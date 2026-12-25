@@ -73,6 +73,8 @@ if [[ ! -f "$LOADER" ]]; then
 fi
 cp "$LOADER" "$DEV_DIR/vulkan-1.dll"
 
+bash "$ROOT/scripts/check_demuxers.sh" "$DEV_DIR/libmpv-2.dll"
+
 KEY="$(python3 "$ROOT/scripts/keys.py" keys --platform-group windows |
   python3 -c 'import json,sys; print(json.load(sys.stdin)["libmpv-windows"])')"
 

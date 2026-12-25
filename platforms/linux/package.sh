@@ -157,6 +157,7 @@ if ! (cd "$stage" && python3 "$REPO_ROOT/scripts/symbols.py" id "${shipped[@]}")
   echo "every library the tarball ships needs a GNU build-id note (-Wl,--build-id)" >&2
   exit 1
 fi
+bash "$REPO_ROOT/scripts/check_demuxers.sh" "$stage/$libmpv_rel/libmpv.so"
 # A library that calls into libstdc++ without needing it loads anywhere and
 # fails at the first such call in a process that has not loaded libstdc++
 # itself; that fails here too.

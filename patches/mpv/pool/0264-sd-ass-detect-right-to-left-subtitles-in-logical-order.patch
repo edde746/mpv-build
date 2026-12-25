@@ -1,0 +1,202 @@
+From: edde746 <86283021+edde746@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 13:00:00 +0100
+Subject: [PATCH] sd_ass: detect right-to-left subtitles in logical order
+
+--sub-vsfilter-bidi-compat=yes gives text subtitles a left-to-right base
+direction, which most Hebrew and Arabic files are written for: their lines
+start with the full stop that ends the sentence. A file in the order Unicode
+text is written in, with the full stop last, then shows it at the wrong end.
+
+Count a converted track's right-to-left lines by the end their punctuation is
+at, and give a track with mostly the second kind the detected direction. An
+external file is decoded as a whole before its first line shows; a track inside
+a video is judged by the lines read so far, at least two of them.
+
+test_sub_rtl_order.sh covers it. Not upstream.
+
+diff --git a/DOCS/man/options.rst b/DOCS/man/options.rst
+index e10f132..9bc52e8 100644
+--- a/DOCS/man/options.rst
++++ b/DOCS/man/options.rst
+@@ -2837,6 +2837,10 @@ Subtitles
+     Bidirectional Algorithm introduced in Unicode 6.3, and also affects how BiDi
+     runs are split and processed, as well as soft linewrapping of Unicode text.
+ 
++    With ``yes``, a track whose right-to-left lines are mostly stored in logical
++    order (their final punctuation is the last character, not the first) still
++    gets ``auto``: it was not written for ``ltr``.
++
+     This affects plaintext (non-ASS) subtitles only. Default: no.
+ 
+ ``--sub-ass-vsfilter-color-compat=<basic|full|force-601|no>``
+diff --git a/sub/sd_ass.c b/sub/sd_ass.c
+index fb53586..7719c87 100644
+--- a/sub/sd_ass.c
++++ b/sub/sd_ass.c
+@@ -24,6 +24,7 @@
+ #include <libavutil/common.h>
+ #include <ass/ass.h>
+ 
++#include "misc/ctype.h"
+ #include "mpv_talloc.h"
+ 
+ #include "config.h"
+@@ -61,6 +62,10 @@ struct sd_ass_priv {
+     struct seen_packet *seen_packets;
+     int num_seen_packets;
+     bool check_animated;
++    // The right-to-left lines of a converted track, by the end their
++    // punctuation is at: the last character (logical order) or the first.
++    int rtl_logical, rtl_ltr;
++    bool rtl_auto; // the track is in logical order
+ };
+ 
+ struct seen_packet {
+@@ -382,6 +387,123 @@ static bool is_animated(const char *str)
+     return false;
+ }
+ 
++static bool is_rtl_letter(int c)
++{
++    return (c >= 0x05D0 && c <= 0x08FF && !(c >= 0x0600 && c <= 0x060F) &&
++            !(c >= 0x0660 && c <= 0x066C) && !(c >= 0x06F0 && c <= 0x06F9)) ||
++           (c >= 0xFB1D && c <= 0xFDFF) || (c >= 0xFE70 && c <= 0xFEFC);
++}
++
++// Punctuation that ends a clause and has no direction of its own (the Arabic
++// question mark and semicolon do).
++static bool is_neutral_stop(int c)
++{
++    return c == '.' || c == ',' || c == '!' || c == '?' || c == ':' ||
++           c == ';' || c == 0x060C;
++}
++
++// Look at one line of event text, up to a line break or the end; returns the
++// rest. A line that starts in a right-to-left script counts by the end its
++// punctuation is at. One with a stop at both ends or an ellipsis (which starts
++// lines in either order), or that sets its direction itself, does not.
++static bstr count_rtl_line(struct sd_ass_priv *ctx, bstr text)
++{
++    int first = 0, second = 0, last = 0, before = 0, letter = 0;
++    bool controls = false;
++    while (text.len) {
++        if (text.start[0] == '{') {
++            int end = bstrchr(text, '}');
++            if (end >= 0) {
++                text = bstr_cut(text, end + 1);
++                continue;
++            }
++        }
++        if (text.start[0] == '\\' && text.len > 1) {
++            char tag = text.start[1];
++            if (tag == 'N' || tag == 'n' || tag == 'h') {
++                text = bstr_cut(text, 2);
++                if (tag == 'h')
++                    continue;
++                break;
++            }
++        }
++        int c = bstr_decode_utf8(text, &text);
++        if (c < 0) {
++            text = bstr_cut(text, 1);
++            continue;
++        }
++        if (c <= ' ' || c == 0xA0)
++            continue;
++        controls |= c == 0x200E || c == 0x200F || (c >= 0x202A && c <= 0x202E) ||
++                    (c >= 0x2066 && c <= 0x2069);
++        if (!letter && (is_rtl_letter(c) || (c < 128 && mp_isalpha(c)) ||
++                        (c >= 0xC0 && c < 0x590) || (c >= 0x900 && c < 0x2000) ||
++                        c >= 0x2C00))
++            letter = c;
++        if (!first) {
++            first = c;
++        } else if (!second) {
++            second = c;
++        }
++        before = last;
++        last = c;
++    }
++
++    if (!controls && is_rtl_letter(letter)) {
++        bool start = is_neutral_stop(first), end = is_neutral_stop(last);
++        bool ellipsis = (first == '.' && second == '.') ||
++                        (last == '.' && before == '.');
++        if (start != end && !ellipsis) {
++            ctx->rtl_logical += end;
++            ctx->rtl_ltr += start;
++        }
++    }
++    return text;
++}
++
++// The base direction of a converted track's lines (--sub-vsfilter-bidi-compat).
++static void set_base_direction(struct sd *sd, ASS_Track *track)
++{
++#if LIBASS_VERSION >= 0x01600010
++    struct sd_ass_priv *ctx = sd->priv;
++    bool detect = !sd->opts->sub_vsfilter_bidi_compat || ctx->rtl_auto;
++    for (int n = 0; n < track->n_styles; n++) {
++        if (detect) {
++            track->styles[n].Encoding = -1;
++        } else if (track->styles[n].Encoding == -1) {
++            track->styles[n].Encoding = 1;
++        }
++    }
++    ass_track_set_feature(track, ASS_FEATURE_BIDI_BRACKETS, detect);
++    ass_track_set_feature(track, ASS_FEATURE_WHOLE_TEXT_LAYOUT, detect);
++#endif
++}
++
++// Judge the order of a converted track's right-to-left lines from all of them
++// so far: an external file has them all before its first is shown.
++static void update_rtl_order(struct sd *sd, int first_event)
++{
++    struct sd_ass_priv *ctx = sd->priv;
++    ASS_Track *track = ctx->ass_track;
++
++    for (int n = first_event; n < track->n_events; n++) {
++        bstr text = bstr0(track->events[n].Text);
++        while (text.len)
++            text = count_rtl_line(ctx, text);
++    }
++
++    bool logical = ctx->rtl_auto ? ctx->rtl_logical >= ctx->rtl_ltr
++                                 : ctx->rtl_logical > MPMAX(1, 2 * ctx->rtl_ltr);
++    if (logical != ctx->rtl_auto) {
++        ctx->rtl_auto = logical;
++        MP_VERBOSE(sd, "Right-to-left lines are in %s order (%d to %d).\n",
++                   logical ? "logical" : "left-to-right players'",
++                   ctx->rtl_logical, ctx->rtl_ltr);
++        set_base_direction(sd, track);
++        set_base_direction(sd, ctx->shadow_track);
++    }
++}
++
+ // Note: pkt is not necessarily a fully valid refcounted packet.
+ static void filter_and_add(struct sd *sd, struct demux_packet *pkt)
+ {
+@@ -405,6 +527,8 @@ static void filter_and_add(struct sd *sd, struct demux_packet *pkt)
+                       floor(pkt->duration * 1000 + 1e-6));
+     if (pkt != orig_pkt)
+         talloc_free(pkt);
++    if (ctx->is_converted && !lavc_conv_is_styled(ctx->converter))
++        update_rtl_order(sd, old_n_events);
+     // the seen and animated state is kept on the original packet
+     pkt = orig_pkt;
+ 
+@@ -633,13 +757,7 @@ static void configure_ass(struct sd *sd, struct mp_osd_res *dim,
+ #if LIBASS_VERSION >= 0x01600010
+     if (converted) {
+         ass_track_set_feature(track, ASS_FEATURE_WRAP_UNICODE, 1);
+-        if (!opts->sub_vsfilter_bidi_compat) {
+-            for (int n = 0; n < track->n_styles; n++) {
+-                track->styles[n].Encoding = -1;
+-            }
+-            ass_track_set_feature(track, ASS_FEATURE_BIDI_BRACKETS, 1);
+-            ass_track_set_feature(track, ASS_FEATURE_WHOLE_TEXT_LAYOUT, 1);
+-        }
++        set_base_direction(sd, track);
+     }
+ #endif
+     if (converted) {
