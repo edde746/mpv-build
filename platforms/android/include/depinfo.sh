@@ -57,7 +57,8 @@ args_freetype="-Dharfbuzz=disabled"
 args_fribidi="-Dtests=false -Ddocs=false"
 args_harfbuzz="-Dtests=disabled -Ddocs=disabled"
 args_libplacebo="-Dvulkan=disabled -Ddemos=false"
-args_libiconv="--disable-nls"
+# The DOS code pages (IBM852, IBM855, CP737), which uchardet detects, are extra.
+args_libiconv="--disable-nls --enable-extra-encodings"
 args_uchardet="-DBUILD_BINARY=OFF -DBUILD_SHARED_LIBS=OFF"
 # No build date: mpv would stamp __DATE__/__TIME__ into libmpv.so, and a
 # rebuild of a published content key has to reproduce its bytes (keys.py
