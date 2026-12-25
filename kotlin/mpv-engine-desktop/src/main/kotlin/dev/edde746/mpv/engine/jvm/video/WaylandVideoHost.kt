@@ -17,6 +17,7 @@ import dev.composedcomp.DirectCompositionWindowScope
 import dev.composedcomp.UnsafeNativeHandleApi
 import dev.edde746.mpv.engine.EngineLog
 import dev.edde746.mpv.engine.HardwareDecoder
+import dev.edde746.mpv.engine.MpvState
 import dev.edde746.mpv.engine.jvm.WaylandSession
 import dev.edde746.mpv.engine.jvm.core.MpvCore
 import dev.edde746.mpv.engine.jvm.video.hdr.HdrToneMapping
@@ -100,14 +101,14 @@ internal class WaylandVideoHost(private val log: EngineLog) : VideoHost {
 
     override val hardwareDecoder = HardwareDecoder.LINUX
 
-    override fun bind(core: MpvCore, onVideoReady: (error: String?) -> Unit) {
+    override fun bind(core: MpvCore, onMpvThread: (block: () -> Unit) -> Unit, onVideoReady: (error: String?) -> Unit) {
         val p = plane
         if (p == null) {
             onVideoReady(planeError ?: "no video plane")
             return
         }
         bound = true
-        onVideoReady(p.attach(core))
+        onVideoReady(p.attach(core, onMpvThread))
     }
 
     override fun unbind(core: MpvCore) {
@@ -142,7 +143,8 @@ internal class WaylandVideoHost(private val log: EngineLog) : VideoHost {
     }
 
     override fun videoParams(json: String?) {
-        plane?.setSource(parseSourceHdrMetadata(json).toHdrMetadata())
+        // Before a file's first frame there are none, or the container's size alone.
+        plane?.setSource(parseSourceHdrMetadata(json).toHdrMetadata(), known = MpvState.sideways(json) != null)
     }
 
     override fun playbackRestarted() {

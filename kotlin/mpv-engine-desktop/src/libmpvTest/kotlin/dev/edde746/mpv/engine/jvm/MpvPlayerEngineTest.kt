@@ -949,7 +949,7 @@ class MpvPlayerEngineTest {
             return emptyMap()
         }
 
-        override fun bind(core: MpvCore, onVideoReady: (error: String?) -> Unit) {
+        override fun bind(core: MpvCore, onMpvThread: (block: () -> Unit) -> Unit, onVideoReady: (error: String?) -> Unit) {
             this.onVideoReady = onVideoReady
             onVideoReady(bindError)
         }
