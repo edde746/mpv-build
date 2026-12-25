@@ -27,7 +27,7 @@ mkdir -p "$build"
     --disable-autodetect --disable-asm --disable-avdevice --disable-avfilter \
     --disable-swscale --disable-swresample \
     --enable-protocol=http --enable-protocol=tcp \
-    --enable-demuxer=hls,aac,mpegts --enable-muxer=mpegts --enable-libxml2 --enable-demuxer=dash >"$workdir/configure.log" 2>&1) \
+    --enable-demuxer=hls,aac,mpegts,webvtt --enable-muxer=mpegts --enable-libxml2 --enable-demuxer=dash >"$workdir/configure.log" 2>&1) \
     || { cat "$workdir/configure.log"; exit 1; }
 make -C "$build" -j"$(getconf _NPROCESSORS_ONLN)" libavformat/libavformat.a libavcodec/libavcodec.a \
     libavutil/libavutil.a >"$workdir/make.log" 2>&1 || { tail -50 "$workdir/make.log"; exit 1; }

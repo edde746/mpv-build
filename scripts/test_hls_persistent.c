@@ -23,8 +23,8 @@
 //     the reconnect options, and one that stays away is waited for once, not
 //     once per segment, playlist or representation: the open fails, or all of
 //     them end at the same place, until a seek; one that refuses some segments
-//     and serves the others is waited for once, and loses only those (patch
-//     0089);
+//     and serves the others is waited for once, and loses only those, and its
+//     subtitles are waited for again after that (patch 0089);
 //   - a master is read without its audio or its quality level whose segments do
 //     not load, and fails when no quality level is left; one whose first
 //     segments are gone is left out only if another of its kind has its first
@@ -69,7 +69,8 @@ static enum {
     STALL_REPLY,   // silence
     OUTAGE,        // 503 to outage_from and what follows it, from the first request on,
                    // and to those before it that all readers had
-    HOLE,          // 503 to outage_from and the three after it, for good
+    HOLE,          // 503 to outage_from and the three after it, for good, and to
+                   // subtitle segment 6 for the first 500 ms
 } fault;
 static int outage_from = FAULTY;
 static bool ranges;
@@ -78,6 +79,7 @@ static int64_t outage_end; // of OUTAGE, once it began
 static int outage_ms;
 static int readers = 1; // playlists or representations with the same segments
 static int nb_gone_reqs;
+static int64_t cue_refused_until;
 static uint8_t *pictures[SEGMENTS]; // the segments with video, MPEG-TS
 static int picture_sizes[SEGMENTS];
 
@@ -182,6 +184,7 @@ struct master {
     enum state audio[2], video[2];
     bool sound_only[2]; // a quality without a RESOLUTION beside one that has it
     bool own_audio;     // each quality has an audio group to itself
+    bool subtitles;     // the qualities have a subtitle track, a cue per segment
     int streams;        // that the demuxer has, 0 where the open fails
     int program[2];     // streams of each quality's program
     int error;          // of an open that fails
@@ -197,10 +200,13 @@ static size_t master_playlist(char *out, size_t size)
     for (int i = 0; i < master->nb_audio; i++)
         n += snprintf(out + n, size - n, "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a%d\",NAME=\"%d\",URI=\"%s?a%d\"\n",
                       master->own_audio ? i : 0, i, files[master->audio[i]], i);
+    if (master->subtitles)
+        n += snprintf(out + n, size - n, "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"s\",NAME=\"s\",URI=\"cues.m3u8\"\n");
     for (int i = 0; i < master->nb_video; i++)
-        n += snprintf(out + n, size - n, "#EXT-X-STREAM-INF:BANDWIDTH=%d%s%s\n%s?v%d\n", 1000 * (i + 1),
+        n += snprintf(out + n, size - n, "#EXT-X-STREAM-INF:BANDWIDTH=%d%s%s%s\n%s?v%d\n", 1000 * (i + 1),
                       picture && !master->sound_only[i] ? ",RESOLUTION=640x360" : "",
                       !master->nb_audio ? "" : master->own_audio && i ? ",AUDIO=\"a1\"" : ",AUDIO=\"a0\"",
+                      master->subtitles ? ",SUBTITLES=\"s\"" : "",
                       files[master->video[i]], i);
     return n;
 }
@@ -228,6 +234,14 @@ static size_t picture_playlist(char *out, size_t size)
     size_t n = snprintf(out, size, "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-PLAYLIST-TYPE:VOD\n");
     for (int i = 0; i < SEGMENTS; i++)
         n += snprintf(out + n, size - n, "#EXTINF:0.853,\npicture%d.ts\n", i);
+    return n + snprintf(out + n, size - n, "#EXT-X-ENDLIST\n");
+}
+
+static size_t cue_playlist(char *out, size_t size)
+{
+    size_t n = snprintf(out, size, "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-PLAYLIST-TYPE:VOD\n");
+    for (int i = 0; i < SEGMENTS; i++)
+        n += snprintf(out + n, size - n, "#EXTINF:0.853,\ncue%d.vtt\n", i);
     return n + snprintf(out + n, size - n, "#EXT-X-ENDLIST\n");
 }
 
@@ -299,6 +313,17 @@ static void *serve_one(void *arg)
                 faulty = false;
             }
             pthread_mutex_unlock(&lock);
+        } else if (sscanf(req, "GET /cue%d.vtt", &seg) == 1) {
+            int ms = seg * 853;
+            len = snprintf((char *)body, sizeof(body), "WEBVTT\n\n00:%02d.%03d --> 00:%02d.%03d\n%d\n",
+                           ms / 1000, ms % 1000, (ms + 500) / 1000, (ms + 500) % 1000, seg);
+            pthread_mutex_lock(&lock);
+            if (seg == 6 && !cue_refused_until)
+                cue_refused_until = now_ms() + 500;
+            out = fault == HOLE && seg == 6 && now_ms() < cue_refused_until;
+            pthread_mutex_unlock(&lock);
+        } else if (!strncmp(req, "GET /cues", 9)) {
+            len = cue_playlist((char *)body, sizeof(body));
         } else if (!strncmp(req, "GET /gone", 9) && !strstr(req, "m3u8")) {
             pthread_mutex_lock(&lock);
             nb_gone_reqs++;
@@ -670,6 +695,7 @@ static void outages(void)
 {
     static const struct master separate = {.nb_audio = 1, .nb_video = 1, .audio = {PICTURE}, .video = {PICTURE}},
                                whole = {.nb_audio = 2, .nb_video = 2},
+                               subtitled = {.nb_video = 1, .video = {PICTURE}, .subtitles = true},
                                refused = {.nb_audio = 1, .nb_video = 2, .video = {REFUSED, REFUSED}};
     AVFormatContext *s;
     int frames[2];
@@ -733,6 +759,20 @@ static void outages(void)
         CHECK(frames[0] == (SEGMENTS - 4) * FRAMES && frames[1] == (SEGMENTS - 4) * FRAMES,
               "%s: %d and %d frames", name, frames[0], frames[1]);
         CHECK(took > 2000 && took < 5000, "%s: read after %d ms", name, took);
+        avformat_close_input(&s);
+    }
+
+    // The picture's wait ran out; the subtitles have one of their own later on.
+    master = &subtitled;
+    outage_from = 1;
+    int ret = open_url(&s, "master.m3u8", "hls", 100000);
+    CHECK(ret >= 0, "subtitles after a hole: open: %s", av_err2str(ret));
+    if (ret >= 0) {
+        // The subtitles come first, and are off until the caller selects them.
+        s->streams[0]->discard = AVDISCARD_DEFAULT;
+        count_frames(s, frames);
+        CHECK(frames[0] == SEGMENTS && frames[1] == (SEGMENTS - 4) * FRAMES,
+              "subtitles after a hole: %d cues and %d frames", frames[0], frames[1]);
         avformat_close_input(&s);
     }
     outage_from = FAULTY;
