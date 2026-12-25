@@ -1816,6 +1816,7 @@ final class dev.edde746.mpv.engine/VideoLayout { // dev.edde746.mpv.engine/Video
     final fun equals(kotlin/Any?): kotlin/Boolean // dev.edde746.mpv.engine/VideoLayout.equals|equals(kotlin.Any?){}[0]
     final fun hashCode(): kotlin/Int // dev.edde746.mpv.engine/VideoLayout.hashCode|hashCode(){}[0]
     final fun properties(kotlin/Double?): kotlin.collections/Map<kotlin/String, kotlin/String> // dev.edde746.mpv.engine/VideoLayout.properties|properties(kotlin.Double?){}[0]
+    final fun properties(kotlin/Double?, kotlin/Boolean): kotlin.collections/Map<kotlin/String, kotlin/String> // dev.edde746.mpv.engine/VideoLayout.properties|properties(kotlin.Double?;kotlin.Boolean){}[0]
     final fun toString(): kotlin/String // dev.edde746.mpv.engine/VideoLayout.toString|toString(){}[0]
 
     final object Companion { // dev.edde746.mpv.engine/VideoLayout.Companion|null[0]
@@ -1866,6 +1867,8 @@ final object dev.edde746.mpv.engine/MpvLoad { // dev.edde746.mpv.engine/MpvLoad|
 
     final val ANDROID_UNCACHED_ROOTS // dev.edde746.mpv.engine/MpvLoad.ANDROID_UNCACHED_ROOTS|{}ANDROID_UNCACHED_ROOTS[0]
         final fun <get-ANDROID_UNCACHED_ROOTS>(): kotlin.collections/List<kotlin/String> // dev.edde746.mpv.engine/MpvLoad.ANDROID_UNCACHED_ROOTS.<get-ANDROID_UNCACHED_ROOTS>|<get-ANDROID_UNCACHED_ROOTS>(){}[0]
+    final val CLEAR_HEADERS // dev.edde746.mpv.engine/MpvLoad.CLEAR_HEADERS|{}CLEAR_HEADERS[0]
+        final fun <get-CLEAR_HEADERS>(): kotlin.collections/List<kotlin/String> // dev.edde746.mpv.engine/MpvLoad.CLEAR_HEADERS.<get-CLEAR_HEADERS>|<get-CLEAR_HEADERS>(){}[0]
     final val IOS_UNCACHED_ROOTS // dev.edde746.mpv.engine/MpvLoad.IOS_UNCACHED_ROOTS|{}IOS_UNCACHED_ROOTS[0]
         final fun <get-IOS_UNCACHED_ROOTS>(): kotlin.collections/List<kotlin/String> // dev.edde746.mpv.engine/MpvLoad.IOS_UNCACHED_ROOTS.<get-IOS_UNCACHED_ROOTS>|<get-IOS_UNCACHED_ROOTS>(){}[0]
 
@@ -1898,6 +1901,7 @@ final object dev.edde746.mpv.engine/MpvState { // dev.edde746.mpv.engine/MpvStat
     final fun passthroughFormat(kotlin/String?): kotlin/String? // dev.edde746.mpv.engine/MpvState.passthroughFormat|passthroughFormat(kotlin.String?){}[0]
     final fun presentedRateFactor(kotlin/Double?, kotlin/Double?, kotlin/Boolean, kotlin/Boolean): kotlin/Double // dev.edde746.mpv.engine/MpvState.presentedRateFactor|presentedRateFactor(kotlin.Double?;kotlin.Double?;kotlin.Boolean;kotlin.Boolean){}[0]
     final fun presentsFields(kotlin/Double?, kotlin/Double?, kotlin/Boolean): kotlin/Boolean // dev.edde746.mpv.engine/MpvState.presentsFields|presentsFields(kotlin.Double?;kotlin.Double?;kotlin.Boolean){}[0]
+    final fun sideways(kotlin/String?): kotlin/Boolean? // dev.edde746.mpv.engine/MpvState.sideways|sideways(kotlin.String?){}[0]
     final fun standardRate(kotlin/Double?): kotlin/Double? // dev.edde746.mpv.engine/MpvState.standardRate|standardRate(kotlin.Double?){}[0]
     final fun stats(kotlin/Function1<kotlin/String, kotlin/String?>, kotlin/Function1<kotlin/String, kotlin/Double?>, dev.edde746.mpv.engine/MpvState.DisplayMode?, dev.edde746.mpv.engine/AudioRendering? = ...): dev.edde746.mpv.engine/PlaybackStats // dev.edde746.mpv.engine/MpvState.stats|stats(kotlin.Function1<kotlin.String,kotlin.String?>;kotlin.Function1<kotlin.String,kotlin.Double?>;dev.edde746.mpv.engine.MpvState.DisplayMode?;dev.edde746.mpv.engine.AudioRendering?){}[0]
     final fun subtitleFrame(kotlin/String?): dev.edde746.mpv.engine/SubtitleFrame // dev.edde746.mpv.engine/MpvState.subtitleFrame|subtitleFrame(kotlin.String?){}[0]

@@ -42,8 +42,12 @@ internal interface VideoHost {
      * Called on the mpv thread after mpv_initialize. Calls [onVideoReady] (any thread) with null once a file may be
      * loaded, or with the reason video cannot work; and with the reason once more should video stop working later,
      * while bound. The engine fails the playback, and every later load, with it.
+     *
+     * [onMpvThread] (any thread) queues a block for the mpv thread, where [core] takes properties and commands: the
+     * thread that renders mpv's video must not call them, as mpv may answer only once it rendered (render.h, Threading).
+     * A block queued once the core is going never runs.
      */
-    fun bind(core: MpvCore, onVideoReady: (error: String?) -> Unit)
+    fun bind(core: MpvCore, onMpvThread: (block: () -> Unit) -> Unit, onVideoReady: (error: String?) -> Unit)
 
     /** Called on the mpv thread once its event loop has stopped: the host lets go of [core] ([awaitUnbound]). */
     fun unbind(core: MpvCore)
@@ -75,6 +79,9 @@ internal interface VideoHost {
     /** mpv reports the source's `video-params` (its JSON; null while there is no video), on the mpv thread. */
     fun videoParams(json: String?) {}
 
+    /** mpv closed its video output (stopped, or a file without a picture), on the mpv thread; not between two videos. */
+    fun videoGone() {}
+
     /** A file started playing or a seek landed (mpv's playback-restart), on the mpv thread. */
     fun playbackRestarted() {}
 
@@ -102,7 +109,7 @@ internal interface VideoHost {
             val os = System.getProperty("os.name")
             return when {
                 os.startsWith("Windows") -> Win32VideoHost(options.windowClassName, options.log)
-                os.startsWith("Linux") -> WaylandVideoHost(options.log)
+                os.startsWith("Linux") -> WaylandVideoHost(options.log, tellsRefresh = options.userConfig.appWrites("display-fps-override"))
                 else -> error("No desktop video host for $os (macOS uses the native Swift player)")
             }
         }

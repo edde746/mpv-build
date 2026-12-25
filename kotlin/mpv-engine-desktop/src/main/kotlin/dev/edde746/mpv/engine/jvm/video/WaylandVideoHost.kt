@@ -17,6 +17,7 @@ import dev.composedcomp.DirectCompositionWindowScope
 import dev.composedcomp.UnsafeNativeHandleApi
 import dev.edde746.mpv.engine.EngineLog
 import dev.edde746.mpv.engine.HardwareDecoder
+import dev.edde746.mpv.engine.MpvState
 import dev.edde746.mpv.engine.jvm.WaylandSession
 import dev.edde746.mpv.engine.jvm.core.MpvCore
 import dev.edde746.mpv.engine.jvm.video.hdr.HdrToneMapping
@@ -37,7 +38,11 @@ import kotlin.math.floor
  * ([DirectCompositionWindowScope.addOnFramePresentedListener]). The plane's colour management follows the app's HDR
  * permission ([setHdrOutput]), the tone-mapping choice ([setToneMapping]) and the source's `video-params`.
  */
-internal class WaylandVideoHost(private val log: EngineLog) : VideoHost {
+internal class WaylandVideoHost(
+    private val log: EngineLog,
+    /** Whether the plane tells mpv its output's refresh rate: not over a `display-fps-override` of the user's mpv.conf. */
+    private val tellsRefresh: Boolean,
+) : VideoHost {
     @Volatile private var window: DirectCompositionWindowScope? = null
     @Volatile private var plane: VideoPlane? = null
     @Volatile private var planeError: String? = null
@@ -65,7 +70,7 @@ internal class WaylandVideoHost(private val log: EngineLog) : VideoHost {
             val parent = MemorySegment.ofAddress(window.nativeSurfaceHandle)
             // A window that failed or was lost has no handles, while its UI thread still runs tasks such as this one.
             check(display.address() != 0L && parent.address() != 0L) { "the window has ended" }
-            plane = VideoPlane.create(display, parent, window::requestCommit, log).also {
+            plane = VideoPlane.create(display, parent, window::requestCommit, tellsRefresh, log).also {
                 it.setHdrAllowed(hdrAllowed)
                 it.setToneMapping(toneMapping)
             }
@@ -87,6 +92,9 @@ internal class WaylandVideoHost(private val log: EngineLog) : VideoHost {
         "vo" to "libmpv",
         // Peak detection costs nothing while the compositor tone-maps and adapts mpv's own tone mapping once it does.
         "hdr-compute-peak" to "auto",
+        // Image subtitles at SDR white over HDR video too: at mpv's 1000 cd/m² the tone mapping to an SDR output makes a
+        // white authored at 203 a grey.
+        "image-subs-hdr-peak" to "sdr",
     )
 
     override val reservedOptions: Map<String, String> =
@@ -97,14 +105,14 @@ internal class WaylandVideoHost(private val log: EngineLog) : VideoHost {
 
     override val hardwareDecoder = HardwareDecoder.LINUX
 
-    override fun bind(core: MpvCore, onVideoReady: (error: String?) -> Unit) {
+    override fun bind(core: MpvCore, onMpvThread: (block: () -> Unit) -> Unit, onVideoReady: (error: String?) -> Unit) {
         val p = plane
         if (p == null) {
             onVideoReady(planeError ?: "no video plane")
             return
         }
         bound = true
-        onVideoReady(p.attach(core))
+        onVideoReady(p.attach(core, onMpvThread))
     }
 
     override fun unbind(core: MpvCore) {
@@ -139,7 +147,12 @@ internal class WaylandVideoHost(private val log: EngineLog) : VideoHost {
     }
 
     override fun videoParams(json: String?) {
-        plane?.setSource(parseSourceHdrMetadata(json).toHdrMetadata())
+        // Before a file's first frame there are none, or the container's size alone.
+        plane?.setSource(parseSourceHdrMetadata(json).toHdrMetadata(), known = MpvState.sideways(json) != null)
+    }
+
+    override fun videoGone() {
+        plane?.clear()
     }
 
     override fun playbackRestarted() {

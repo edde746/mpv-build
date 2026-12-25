@@ -390,9 +390,16 @@ public object MpvState {
         val params = obj(videoParams) ?: return null
         val width = params.long("dw")?.takeIf { it > 0 } ?: return null
         val height = params.long("dh")?.takeIf { it > 0 } ?: return null
-        val sideways = (params.long("rotate") ?: 0) % 180 == 90L
-        return if (sideways) height.toDouble() / width else width.toDouble() / height
+        return if (sideways(params)) height.toDouble() / width else width.toDouble() / height
     }
+
+    /**
+     * Whether mpv has yet to turn the picture of `video-params` by a quarter (`rotate`, 90 or 270 degrees), for
+     * [VideoLayout.properties]; null before the output is configured.
+     */
+    public fun sideways(videoParams: String?): Boolean? = obj(videoParams)?.takeIf { it.string("pixelformat") != null }?.let(::sideways)
+
+    private fun sideways(videoParams: JsonObject): Boolean = (videoParams.long("rotate") ?: 0) % 180 == 90L
 
     /** `osd-dimensions` (`w`, `h`, and the bands `ml`, `mr`, `mt`, `mb`, 0 when absent); null before an output. */
     public fun osdDimensions(osdDimensions: String?): OsdDimensions? {

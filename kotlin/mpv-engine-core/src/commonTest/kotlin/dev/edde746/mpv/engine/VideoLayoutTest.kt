@@ -25,6 +25,20 @@ class VideoLayoutTest {
         )
     }
 
+    /** mpv gives a picture its aspect before it turns it: a phone's upright video fills by the surface's shape on its side. */
+    @Test
+    fun aFillOfAPictureMpvTurnsByAQuarterTakesTheSurfacesShapeOnItsSide() {
+        fun override(rotate: Int, fit: VideoFit = VideoFit.FILL): String? {
+            val params = """{"pixelformat":"yuv420p","w":1920,"h":1080,"dw":1920,"dh":1080,"rotate":$rotate}"""
+            return VideoLayout(fit).properties(surfaceAspect = 1.6, sideways = MpvState.sideways(params) == true)["video-aspect-override"]
+        }
+        assertEquals("0.625", override(90))
+        assertEquals("0.625", override(270))
+        assertEquals("1.6", override(0))
+        assertEquals("1.6", override(180))
+        assertEquals("no", override(90, VideoFit.CONTAIN))
+    }
+
     @Test
     fun theZoomKeepsToWholePercentWithinItsRange() {
         assertEquals(1.0, VideoLayout.normalizeZoom(1.004))
