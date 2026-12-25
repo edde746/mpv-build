@@ -675,12 +675,22 @@ public class MpvPlayerEngine(
             if (MpvLifecycle.KeptEvent.STARTED in kept.events) hdrTransferSeen = false
             untoldKept += kept
         }
+        // The refused load may have written its own.
+        if (synchronized(stateLock) { lifecycle.isFileLoaded }) releaseDemuxer()
         loadEntries.deliverInOrder { tellKept(synchronized(stateLock) { takeKept() }) }
         refused.replaced?.let { givenBack ->
             pendingLoad = givenBack
             // After this load's own refusal has run its course; a newer load meanwhile replaces it again.
             submit("given-back load") { if (host == null || onRealSurface()) runPendingLoad() }
         }
+    }
+
+    /**
+     * The current load's file is open: a demuxer it asked for by name ([LoadRequest.demuxerFormat]) is not for what mpv
+     * opens beside it, as the hls one refuses a subtitle file. The next load, a live reload too, writes its own. Executor.
+     */
+    private fun releaseDemuxer() {
+        mpvCall("demuxer-lavf-format") { it.setAppProperty("demuxer-lavf-format", "") }
     }
 
     /** What [untoldKept] holds, now emptied; under stateLock. */
@@ -2253,7 +2263,11 @@ public class MpvPlayerEngine(
                 if (fileLoadedOf(load)) opened = load
             }
             tellKept(kept)
-            opened?.let { id -> event("file opened") { it.onFileOpened(id) } }
+            opened?.let { id ->
+                // Queued before the app hears of the file and adds its subtitles. A newer load's demuxer stays.
+                submit("file's demuxer") { if (synchronized(stateLock) { lifecycle.state.loadId } == id) releaseDemuxer() }
+                event("file opened") { it.onFileOpened(id) }
+            }
             submit("decode stall watch") { watchDecodeStall() }
         }
 
