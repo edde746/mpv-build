@@ -314,6 +314,26 @@ class MpvPlayerEngineDeviceTest {
     }
 
     /**
+     * A subtitle added in the same breath as a load whose demuxer is named waits for that load's file and opens beside
+     * it, as one added later does: mpv opens both with the named demuxer for as long as it is set.
+     */
+    @Test
+    fun aSubtitleAddedWithALoadOfANamedDemuxerOpensBesideIt() {
+        val subtitle = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "beside.srt")
+        subtitle.writeText("1\n00:00:00,000 --> 00:00:02,000\nHello\n")
+        try {
+            val id = engine.load(LoadRequest(url = url.substringBeforeLast('/') + "/matrix/h264-sdr.m3u8", options = OPTIONS, demuxerFormat = "hls"))
+            engine.addSubtitle(subtitle.path, "with the load", "en")
+            fun EngineState.has(title: String) = loadId == id && tracks.any { it.kind == TrackKind.SUBTITLE && it.title == title }
+            await("the subtitle added with the load") { it.has("with the load") }
+            engine.addSubtitle(subtitle.path, "later", "en")
+            await("the subtitle added later") { it.has("later") }
+        } finally {
+            subtitle.delete()
+        }
+    }
+
+    /**
      * A load's values hold on the files mpv opens from its playlist, as an HLS open that fails falls back to the
      * playlist's entries: here a playlist naming the sample, which starts where the load asked. mpv drops a file's
      * per-file options on those files, which would start at the beginning.
