@@ -372,6 +372,8 @@ public class MpvPlayerEngine(
         codecs = { passthroughCodecs.joinToString(",") },
         warn = { message, e -> log.w(TAG, e) { "mpv $message" } },
     ) { name, value ->
+        // The speed is the player's own; the filter, the channels and passthrough yield to mpv.conf's.
+        if (name != "speed" && !userConfig.appWrites(name)) return@AudioStateReconciler
         checkNotNull(player).setProperty(name, value)
         if (name != "speed") log.i(TAG) { "$name=${value.ifEmpty { "(none)" }}" }
     }

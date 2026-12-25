@@ -769,6 +769,31 @@ class MpvPlayerEngineTest {
         }
     }
 
+    /** The filter and the channels the user's mpv.conf sets stay through the audio settings; the speed is the player's. */
+    @Test
+    fun theUsersAudioLinesStayThroughTheAudioSettings() {
+        val conf = "af=format=s16\naudio-channels=mono"
+        val names = listOf("af", "audio-channels")
+        val configured = MpvPlayerEngine(WINDOWLESS.toBuilder().apply { userConfig = MpvUserConfig.of(conf) }.build(), WindowlessHost())
+        try {
+            configured.startWithoutWindow()
+            val own = configured.properties(names)
+            assertEquals("mono", own["audio-channels"])
+            assertTrue(own["af"].orEmpty().startsWith("format"), "$own")
+            configured.setAudioNormalization(true)
+            configured.setAudioChannels(AudioChannels.STEREO, Downmix())
+            configured.setSpeed(1.5)
+            assertEquals(own, configured.properties(names), "set")
+            assertEquals(1.5, configured.properties(listOf("speed"))["speed"]?.toDouble())
+            configured.setAudioNormalization(false)
+            configured.setAudioChannels(AudioChannels.ORIGINAL, Downmix())
+            assertEquals(own, configured.properties(names), "reset")
+        } finally {
+            configured.release()
+            configured.awaitReleased(10.seconds)
+        }
+    }
+
     /** mpv's `glsl-shaders` as its paths: the list's separator is `;` on Windows, `:` elsewhere. */
     private fun shaders(list: String?): List<String> =
         list.orEmpty().split(if (System.getProperty("os.name").startsWith("Windows")) ';' else ':').filter { it.isNotEmpty() }

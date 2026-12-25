@@ -170,6 +170,8 @@ public class MpvPlayerEngine internal constructor(
         codecs = { options.passthroughCodecs(audioDevice ?: core?.getString("audio-device") ?: "auto").joinToString(",") },
         warn = { message, e -> log.w(TAG, e) { "mpv $message" } },
     ) { name, value ->
+        // The speed is the player's own; the filter, the channels and passthrough yield to mpv.conf's.
+        if (name != "speed" && !userConfig.appWrites(name)) return@AudioStateReconciler
         val rc = checkNotNull(core).setString(name, value)
         if (rc < 0) throw IllegalStateException("mpv $name=$value: ${MpvCore.errorString(rc)}")
         if (name != "speed") log.i(TAG) { "$name=${value.ifEmpty { "(none)" }}" }
