@@ -35,7 +35,8 @@ public val COMMON_MPV_OPTIONS: Map<String, String> = linkedMapOf(
     // The app keeps the display awake by its own rule, not mpv's.
     "stop-screensaver" to "no",
     // Text subtitles (SRT and the like) take a left-to-right base direction, as VSFilter and ExoPlayer draw them:
-    // right-to-left subtitles are written for that, their punctuation at the line's logical start (Hebrew, Arabic).
+    // right-to-left subtitles are written for that, their punctuation at the line's logical start (Hebrew, Arabic). A
+    // track whose lines mostly have it at their end gets the detected direction all the same (mpv patch 0264).
     // Only a startup option: mpv doesn't restyle a loaded track when it changes.
     "sub-vsfilter-bidi-compat" to "yes",
     "ytdl" to "no",
