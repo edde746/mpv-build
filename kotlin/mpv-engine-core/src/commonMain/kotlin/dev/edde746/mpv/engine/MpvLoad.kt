@@ -179,10 +179,12 @@ public object MpvLoad {
     /**
      * lavf's hls and dash demuxers skip a segment they can't load and ask for the next at once, so a server that refuses
      * for three seconds would cost minutes of the film. A segment is asked for again on a network error, a 429 and a 5xx,
-     * after 0, 1 and then every 2 seconds, for 30 seconds in all; then it is skipped, and if the server refuses the two
-     * after it as well, without another wait, the file ends there with all its streams (mpv-build's FFmpeg patch 0089).
-     * An open that waited so once fails. Any other 4xx is final. A live playlist moves on meanwhile, so a live file has
-     * none of it. The value is quoted for mpv's list, whose separator it holds.
+     * after 0, 1 and then every 2 seconds, for 30 seconds; one cut off in the middle has such a wait of its own before
+     * the next one's. Then it is skipped, and the ones after it are asked for without another wait. If the server refuses
+     * two of those as well, and then one it served before, it stays away: the file ends there with all its streams, and an
+     * open fails. If it serves that one, only the refused segments are lost (mpv-build's FFmpeg patch 0089). Any other 4xx
+     * is final. A live playlist moves on meanwhile, so a live file has none of it. The value is quoted for mpv's list,
+     * whose separator it holds.
      */
     private const val SEGMENT_RECONNECT =
         "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=\"429,5xx\"," +

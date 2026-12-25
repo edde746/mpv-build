@@ -13,10 +13,13 @@ segment that is gone (404) takes the retries from no other. Once such a wait ran
 out, nothing is retried until a segment opens (in HLS, for each playlist) or a
 seek starts over; that goes for the playlists of a master as well, so the open
 of a stream waits once. If the server refuses two more segments after that, it
-is taken to stay away: the stream ends there, all playlists or representations
-of it, and its reader can open it again at that place. Skipping on would go on
-minutes later once the server is back, and the playlist that waited first would
-end alone: the rest of the film had no sound, or no picture.
+is asked once for the segment that opened last (or, if none has, for one halfway
+through the rest). If it refuses that as well, it stays away: the stream ends
+there, all playlists or representations of it, and its reader can open it again
+at that place. Skipping on would go on minutes later once the server is back,
+and the playlist that waited first would end alone: the rest of the film had no
+sound, or no picture. If it opens, only those segments are gone, an insert on a
+host that is down for example: they are skipped, without another wait.
 
 Without the reconnect options nothing changes, and a live playlist never ends
 this way.
@@ -27,10 +30,10 @@ that follows its failure retries it, and both together took twice the limit.
 test_hls_persistent.sh covers it. Not upstream (master of 2026-12-23).
 
 diff --git a/libavformat/dashdec.c b/libavformat/dashdec.c
-index c1e219e..6d87a23 100644
+index c1e219e..b04b9c9 100644
 --- a/libavformat/dashdec.c
 +++ b/libavformat/dashdec.c
-@@ -30,11 +30,16 @@
+@@ -30,11 +30,17 @@
  #include "avio_internal.h"
  #include "dash.h"
  #include "demux.h"
@@ -40,23 +43,34 @@ index c1e219e..6d87a23 100644
  #define INITIAL_BUFFER_SIZE 32768
  #define MAX_TIMELINE_SEGMENTS (1 << 24)
  
-+/* How many fragments in a row a server may refuse before it is taken to stay
-+ * away. The first of them was waited for. */
++/* How many fragments in a row a server may refuse before it is asked for one that
++ * should be there, to tell an outage from a hole in the representation. The first
++ * of them was waited for. */
 +#define MAX_REFUSED_FRAGMENTS 3
 +
  struct fragment {
      int64_t url_offset;
      int64_t size;
-@@ -155,6 +160,8 @@ typedef struct DASHContext {
+@@ -112,6 +118,9 @@ struct representation {
+     int64_t cur_seg_size;
+     struct fragment *cur_seg;
+     int n_open_failures;            /* consecutive open_input failures since last good read */
++    int no_retries;                 /* a wait for the server ran out since the last fragment */
++    int nb_refused;                 /* fragments in a row that the server refused since then */
++    int64_t opened_seq_no;          /* the fragment that opened last, -1 for none */
+ 
+     /* Currently active Media Initialization Section */
+     struct fragment *init_section;
+@@ -155,6 +164,8 @@ typedef struct DASHContext {
      AVIOInterruptCB *interrupt_callback;
      char *allowed_extensions;
      AVDictionary *avio_opts;
 +    int server_failed; /* the last open failed as the reconnect options retry */
-+    int nb_refused;    /* fragments in a row that failed so, of any representation */
++    int server_away;   /* all representations end here, until a seek */
      int max_url_size;
      int max_reload;
      char *cenc_decryption_key;
-@@ -467,6 +474,7 @@ static int open_url(AVFormatContext *s, AVIOContext **pb, const char *url,
+@@ -467,6 +478,7 @@ static int open_url(AVFormatContext *s, AVIOContext **pb, const char *url,
          }
  
      }
@@ -64,79 +78,144 @@ index c1e219e..6d87a23 100644
  
      av_dict_free(&tmp);
  
-@@ -1826,6 +1834,11 @@ static int open_input(DASHContext *c, struct representation *pls, struct fragmen
+@@ -1826,6 +1838,11 @@ static int open_input(DASHContext *c, struct representation *pls, struct fragmen
          goto cleanup;
      }
  
 +    c->server_failed = 0;
-+    /* The first fragment refused waited for the server already. */
-+    if (c->nb_refused)
++    /* A wait for the server ran out, whichever representation's it was. */
++    if (pls->no_retries)
 +        av_dict_set(&opts, FF_HTTP_SKIP_OPEN_RETRIES, "1", 0);
 +
      if (seg->size >= 0) {
          /* try to restrict the HTTP request to the part we want
           * (if this is in fact a HTTP request) */
-@@ -1910,6 +1923,11 @@ static int read_data(void *opaque, uint8_t *buf, int buf_size)
+@@ -1902,6 +1919,41 @@ static int64_t seek_data(void *opaque, int64_t offset, int whence)
+     return AVERROR(ENOSYS);
+ }
+ 
++/* Whether the next fragments are asked for without a wait for the server. */
++static void set_no_retries(DASHContext *c, int no_retries)
++{
++    struct representation **reps[] = { c->videos, c->audios, c->subtitles };
++    const int n[] = { c->n_videos, c->n_audios, c->n_subtitles };
++
++    for (int i = 0; i < FF_ARRAY_ELEMS(reps); i++) {
++        for (int j = 0; j < n[i]; j++) {
++            reps[i][j]->no_retries = no_retries;
++            reps[i][j]->nb_refused = 0;
++        }
++    }
++}
++
++/* Whether the server still answers for a representation it refused fragments of:
++ * the one that opened last opens again, or, if none has, the one halfway through
++ * the rest. */
++static int server_answers(DASHContext *c, struct representation *pls)
++{
++    const int64_t cur_seq_no = pls->cur_seq_no;
++    struct fragment *seg;
++    int ret;
++
++    pls->cur_seq_no = pls->opened_seq_no >= 0 ? pls->opened_seq_no
++                    : (cur_seq_no + FFMAX(cur_seq_no, pls->last_seq_no)) / 2;
++    seg = get_current_fragment(pls);
++    pls->cur_seq_no = cur_seq_no;
++    if (!seg)
++        return 0;
++    ret = open_input(c, pls, seg);
++    ff_format_io_close(pls->parent, &pls->input);
++    free_fragment(&seg);
++    return ret >= 0;
++}
++
+ static int read_data(void *opaque, uint8_t *buf, int buf_size)
+ {
+     int ret = 0;
+@@ -1910,6 +1962,11 @@ static int read_data(void *opaque, uint8_t *buf, int buf_size)
  
  restart:
      if (!v->input) {
 +        /* The server stays away: all representations end here, until a seek. */
-+        if (c->nb_refused >= MAX_REFUSED_FRAGMENTS) {
++        if (c->server_away) {
 +            ret = AVERROR_EOF;
 +            goto end;
 +        }
          free_fragment(&v->cur_seg);
          v->cur_seg = get_current_fragment(v);
          if (!v->cur_seg) {
-@@ -1936,10 +1954,13 @@ restart:
-                 ret = AVERROR_EOF;
+@@ -1937,9 +1994,25 @@ restart:
                  goto end;
              }
-+            if (c->server_failed && !c->is_live)
-+                c->nb_refused++;
              v->cur_seq_no++;
++            if (c->server_failed && !c->is_live) {
++                if (!v->no_retries)
++                    set_no_retries(c, 1);
++                if (++v->nb_refused >= MAX_REFUSED_FRAGMENTS) {
++                    if (server_answers(c, v)) {
++                        v->nb_refused = 0; /* skip on, without another wait */
++                    } else if (ff_check_interrupt(c->interrupt_callback)) {
++                        ret = AVERROR_EXIT;
++                        goto end;
++                    } else {
++                        c->server_away = 1;
++                    }
++                }
++            }
              goto restart;
          }
          v->n_open_failures = 0;
-+        c->nb_refused = 0;
++        v->no_retries = v->nb_refused = 0;
++        v->opened_seq_no = v->cur_seq_no;
      }
  
      if (v->init_sec_buf_read_offset < v->init_sec_data_len) {
-@@ -2454,6 +2475,8 @@ static int dash_read_seek(AVFormatContext *s, int stream_index, int64_t timestam
+@@ -2078,6 +2151,7 @@ static int open_demux_for_component(AVFormatContext *s, struct representation *p
+ 
+     pls->parent = s;
+     pls->cur_seq_no = calc_cur_seg_no(s, pls);
++    pls->opened_seq_no = -1;
+ 
+     if (!pls->last_seq_no)
+         pls->last_seq_no = calc_max_seg_no(pls, s->priv_data);
+@@ -2454,6 +2528,9 @@ static int dash_read_seek(AVFormatContext *s, int stream_index, int64_t timestam
      if ((flags & AVSEEK_FLAG_BYTE) || c->is_live)
          return AVERROR(ENOSYS);
  
-+    c->nb_refused = 0;
++    c->server_away = 0;
++    set_no_retries(c, 0);
 +
      /* Seek in discarded streams with dry_run=1 to avoid reopening them */
      for (i = 0; i < c->n_videos; i++) {
          if (!ret)
 diff --git a/libavformat/hls.c b/libavformat/hls.c
-index a22d99e..a34b9ef 100644
+index 1cfc7d1..bff5a9f 100644
 --- a/libavformat/hls.c
 +++ b/libavformat/hls.c
-@@ -54,6 +54,10 @@
-  * while the header is read. */
+@@ -55,6 +55,11 @@
+  * same kind when it is resumed. */
  #define MAX_PROBE_SKIPS 3
  
-+/* How many segments in a row a server may refuse before it is taken to stay
-+ * away. The first of them was waited for. */
++/* How many segments in a row a server may refuse before it is asked for one that
++ * should be there, to tell an outage from a hole in the playlist. The first of
++ * them was waited for. */
 +#define MAX_REFUSED_SEGMENTS 3
 +
  #define MAX_FIELD_LEN 64
  #define MAX_CHARACTERISTICS_LEN 512
  
-@@ -137,6 +141,9 @@ struct playlist {
-     int opened;      /* read by hls_read_header() */
-     int may_put_off; /* give up after MAX_PROBE_SKIPS segments */
-     int put_off;     /* given up so, not yet searched to its end */
+@@ -139,6 +144,10 @@ struct playlist {
+     int max_skips;   /* segments in a row that may fail before it is put off, 0 for all */
+     int put_off;     /* the search for a segment was given up so */
+     int nb_skipped;  /* the most segments skipped before one that opened */
 +    int no_retries;  /* a wait for the server ran out since the last segment */
 +    int nb_refused;  /* segments in a row that the server refused since then */
 +    int gave_up;     /* the server stays away, no further segment is asked for */
++    int64_t opened_seq_no; /* the segment that opened last, -1 for none */
      int64_t cur_seq_no;
      int64_t last_seq_no;
      int m3u8_hold_counters;
-@@ -241,6 +248,8 @@ typedef struct HLSContext {
+@@ -243,6 +252,8 @@ typedef struct HLSContext {
      int http_multiple;
      int http_seekable;
      int seg_max_retry;
@@ -145,7 +224,15 @@ index a22d99e..a34b9ef 100644
      AVIOContext *playlist_pb;
      HLSCryptoContext  crypto_ctx;
  } HLSContext;
-@@ -691,7 +700,7 @@ static int open_url(AVFormatContext *s, AVIOContext **pb, const char *url,
+@@ -347,6 +358,7 @@ static struct playlist *new_playlist(HLSContext *c, const char *url,
+ 
+     pls->is_id3_timestamped = -1;
+     pls->id3_mpegts_timestamp = AV_NOPTS_VALUE;
++    pls->opened_seq_no = -1;
+ 
+     dynarray_add(&c->playlists, &c->n_playlists, pls);
+     return pls;
+@@ -693,7 +705,7 @@ static int open_url(AVFormatContext *s, AVIOContext **pb, const char *url,
      HLSContext *c = s->priv_data;
      AVDictionary *tmp = NULL;
      const char *proto_name = NULL;
@@ -154,7 +241,7 @@ index a22d99e..a34b9ef 100644
      int is_http = 0;
  
      if (av_strstart(url, "crypto", NULL)) {
-@@ -735,8 +744,11 @@ static int open_url(AVFormatContext *s, AVIOContext **pb, const char *url,
+@@ -737,8 +749,11 @@ static int open_url(AVFormatContext *s, AVIOContext **pb, const char *url,
  
      av_dict_copy(&tmp, *opts, 0);
      av_dict_copy(&tmp, opts2, 0);
@@ -166,7 +253,7 @@ index a22d99e..a34b9ef 100644
          ret = open_url_keepalive(c->ctx, pb, url, &tmp);
          if (ret == AVERROR_EXIT) {
              av_dict_free(&tmp);
-@@ -746,6 +758,7 @@ static int open_url(AVFormatContext *s, AVIOContext **pb, const char *url,
+@@ -748,6 +763,7 @@ static int open_url(AVFormatContext *s, AVIOContext **pb, const char *url,
                  av_log(s, AV_LOG_WARNING,
                      "keepalive request failed for '%s' with error: '%s' when opening url, retrying with new connection\n",
                      url, av_err2str(ret));
@@ -174,7 +261,7 @@ index a22d99e..a34b9ef 100644
              av_dict_copy(&tmp, *opts, 0);
              av_dict_copy(&tmp, opts2, 0);
              ret = s->io_open(s, pb, url, AVIO_FLAG_READ, &tmp);
-@@ -764,6 +777,13 @@ static int open_url(AVFormatContext *s, AVIOContext **pb, const char *url,
+@@ -766,6 +782,13 @@ static int open_url(AVFormatContext *s, AVIOContext **pb, const char *url,
              av_dict_set(opts, "cookies", new_cookies, AV_DICT_DONT_STRDUP_VAL);
      }
  
@@ -188,7 +275,7 @@ index a22d99e..a34b9ef 100644
      av_dict_free(&tmp);
  
      if (is_http_out)
-@@ -846,8 +866,12 @@ static int parse_playlist(HLSContext *c, const char *url,
+@@ -848,8 +871,12 @@ static int parse_playlist(HLSContext *c, const char *url,
      int finished = 0;
  
      if (is_http && !in && c->http_persistent && c->playlist_pb) {
@@ -202,7 +289,7 @@ index a22d99e..a34b9ef 100644
          if (ret == AVERROR_EXIT) {
              return ret;
          } else if (ret < 0) {
-@@ -865,6 +889,8 @@ static int parse_playlist(HLSContext *c, const char *url,
+@@ -867,6 +894,8 @@ static int parse_playlist(HLSContext *c, const char *url,
  
          if (c->http_persistent)
              av_dict_set(&opts, "multiple_requests", "1", 0);
@@ -211,7 +298,7 @@ index a22d99e..a34b9ef 100644
  
          ret = open_url(c->ctx, &in, url, &opts, NULL, NULL);
          av_dict_free(&opts);
-@@ -1424,8 +1450,13 @@ static void intercept_id3(struct playlist *pls, uint8_t *buf,
+@@ -1426,8 +1455,13 @@ static void intercept_id3(struct playlist *pls, uint8_t *buf,
  static int read_key(HLSContext *c, struct playlist *pls, struct segment *seg)
  {
      AVIOContext *pb = NULL;
@@ -226,7 +313,7 @@ index a22d99e..a34b9ef 100644
      if (ret < 0) {
          av_log(pls->parent, AV_LOG_ERROR, "Unable to open key file %s, %s\n",
                 seg->key, av_err2str(ret));
-@@ -1462,10 +1493,12 @@ static int open_input(HLSContext *c, struct playlist *pls, struct segment *seg,
+@@ -1464,10 +1498,12 @@ static int open_input(HLSContext *c, struct playlist *pls, struct segment *seg,
          av_dict_set(&opts, "multiple_requests", "1", 0);
  
      /* If opening a segment ahead of time fails, it is opened again when it is
@@ -241,7 +328,7 @@ index a22d99e..a34b9ef 100644
      if (seg->size >= 0) {
          /* try to restrict the HTTP request to the part we want
           * (if this is in fact a HTTP request) */
-@@ -1653,6 +1686,9 @@ static int reload_playlist(struct playlist *v, HLSContext *c)
+@@ -1655,6 +1691,9 @@ static int reload_playlist(struct playlist *v, HLSContext *c)
      if (!v->input || (c->http_persistent && v->input_read_done)) {
          int64_t reload_interval;
  
@@ -251,25 +338,55 @@ index a22d99e..a34b9ef 100644
          /* Check that the playlist is still needed before opening a new
           * segment. */
          v->needed = playlist_needed(v);
-@@ -1774,12 +1810,17 @@ restart:
+@@ -1719,6 +1758,21 @@ reload:
+     return ret;
+ }
+ 
++/* Whether the server still answers for a playlist it refused segments of: the one
++ * that opened last opens again, or, if none has, the one halfway through the
++ * rest. */
++static int server_answers(HLSContext *c, struct playlist *pls)
++{
++    int64_t n = pls->cur_seq_no - pls->start_seq_no;
++    AVIOContext *in = NULL;
++
++    n = pls->opened_seq_no >= 0 ? pls->opened_seq_no - pls->start_seq_no : (n + pls->n_segments) / 2;
++    if (n < 0 || n >= pls->n_segments || open_input(c, pls, pls->segments[n], &in) < 0)
++        return 0;
++    ff_format_io_close(pls->parent, &in);
++    return 1;
++}
++
+ static int read_data_continuous(void *opaque, uint8_t *buf, int buf_size)
+ {
+     struct playlist *v = opaque;
+@@ -1777,6 +1831,16 @@ restart:
                      v->put_off = 1;
                      return ret;
                  }
 +                /* The wait is over and the server still refuses. */
 +                if (v->no_retries && c->server_failed && v->finished &&
-+                    (++v->nb_refused >= MAX_REFUSED_SEGMENTS || !current_segment(v)))
-+                    v->gave_up = 1;
++                    (++v->nb_refused >= MAX_REFUSED_SEGMENTS || !current_segment(v))) {
++                    if (server_answers(c, v))
++                        v->nb_refused = 0; /* skip on, without another wait */
++                    else if (ff_check_interrupt(c->interrupt_callback))
++                        return AVERROR_EXIT;
++                    else
++                        v->gave_up = 1;
++                }
              } else {
                  segment_retries++;
              }
-             goto restart;
+@@ -1784,6 +1848,8 @@ restart:
          }
          segment_retries = 0;
+         v->nb_skipped = FFMAX(v->nb_skipped, skipped);
 +        v->no_retries = v->nb_refused = 0;
++        v->opened_seq_no = v->cur_seq_no;
          just_opened = 1;
          v->cur_seg_offset = 0;
      }
-@@ -2765,6 +2806,8 @@ static int hls_read_packet(AVFormatContext *s, AVPacket *pkt)
+@@ -2778,6 +2844,8 @@ static int hls_read_packet(AVFormatContext *s, AVPacket *pkt)
                  if (ret < 0) {
                      if (!avio_feof(&pls->pb.pub) && ret != AVERROR_EOF)
                          return ret;
@@ -278,7 +395,7 @@ index a22d99e..a34b9ef 100644
                      break;
                  } else {
                      /* stream_index check prevents matching picture attachments etc. */
-@@ -2952,6 +2995,7 @@ static int hls_read_seek(AVFormatContext *s, int stream_index,
+@@ -2965,6 +3033,7 @@ static int hls_read_seek(AVFormatContext *s, int stream_index,
          pls->input_next_requested = 0;
          av_packet_unref(pls->pkt);
          pb->eof_reached = 0;
@@ -286,7 +403,7 @@ index a22d99e..a34b9ef 100644
          /* Clear any buffered data */
          pb->buf_end = pb->buf_ptr = pb->buffer;
          /* Reset the pos, to let the mpegts/mov demuxer know we've seeked. */
-@@ -2980,6 +3024,7 @@ static int hls_read_seek(AVFormatContext *s, int stream_index,
+@@ -2993,6 +3062,7 @@ static int hls_read_seek(AVFormatContext *s, int stream_index,
      }
  
      c->cur_timestamp = seek_timestamp;
@@ -295,10 +412,10 @@ index a22d99e..a34b9ef 100644
      return 0;
  }
 diff --git a/libavformat/http.c b/libavformat/http.c
-index f1962cd..a57989c 100644
+index efa741e..4a6aba1 100644
 --- a/libavformat/http.c
 +++ b/libavformat/http.c
-@@ -946,6 +946,8 @@ static int http_open(URLContext *h, const char *uri, int flags,
+@@ -944,6 +944,8 @@ static int http_open(URLContext *h, const char *uri, int flags,
          return http_listen(h, uri, flags, options);
      }
      ret = http_open_cnx(h, options, 0, 0, skip_retries);

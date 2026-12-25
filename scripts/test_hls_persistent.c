@@ -22,11 +22,14 @@
 //   - a server that refuses every request for some seconds loses no packet with
 //     the reconnect options, and one that stays away is waited for once, not
 //     once per segment, playlist or representation: the open fails, or all of
-//     them end at the same place, until a seek (patch 0089);
+//     them end at the same place, until a seek; one that refuses some segments
+//     and serves the others is waited for once, and loses only those (patch
+//     0089);
 //   - a master is read without its audio or its quality level whose segments do
 //     not load, and fails when no quality level is left; one whose first
-//     segments are gone is left out only if another of its kind plays, and a
-//     quality level that lost its own audio if another has sound (patch 0088);
+//     segments are gone is left out only if another of its kind has its first
+//     ones, and a quality level that lost its own audio if another has sound
+//     (patch 0088);
 //   - a read or a request ahead that waits for a silent server ends when the
 //     caller interrupts it, and a seek or the end of the stream follows at once.
 #include <arpa/inet.h>
@@ -64,13 +67,16 @@ static enum {
     CUT_ONCE,      // half of the body to the first request, then closes
     STALL_BODY,    // half of the body, then silence
     STALL_REPLY,   // silence
-    OUTAGE,        // 503 to outage_from and what follows it, from the first request on
+    OUTAGE,        // 503 to outage_from and what follows it, from the first request on,
+                   // and to those before it that all readers had
+    HOLE,          // 503 to outage_from and the three after it, for good
 } fault;
 static int outage_from = FAULTY;
 static bool ranges;
 static int64_t hang_up_until;
 static int64_t outage_end; // of OUTAGE, once it began
 static int outage_ms;
+static int readers = 1; // playlists or representations with the same segments
 static int nb_gone_reqs;
 static uint8_t *pictures[SEGMENTS]; // the segments with video, MPEG-TS
 static int picture_sizes[SEGMENTS];
@@ -285,7 +291,11 @@ static void *serve_one(void *arg)
             if (fault == OUTAGE) {
                 if (seg >= outage_from && !outage_end)
                     outage_end = now_ms() + outage_ms;
-                out = seg >= outage_from && now_ms() < outage_end;
+                out = (seg >= outage_from || reqs[seg] > readers) && now_ms() < outage_end;
+                faulty = false;
+            }
+            if (fault == HOLE) {
+                out = seg >= outage_from && seg < outage_from + 4;
                 faulty = false;
             }
             pthread_mutex_unlock(&lock);
@@ -477,7 +487,7 @@ static int (*default_open)(AVFormatContext *, AVIOContext **, const char *, int,
 static int open_with_options(AVFormatContext *s, AVIOContext **pb, const char *url, int flags, AVDictionary **opts)
 {
     av_dict_parse_string(opts, reconnects, "=", ",", AV_DICT_DONT_OVERWRITE);
-    if (fault == OUTAGE)
+    if (fault == OUTAGE || fault == HOLE)
         av_dict_set(opts, "reconnect_on_http_error", "429,5xx", 0);
     return default_open(s, pb, url, flags, opts);
 }
@@ -662,6 +672,7 @@ static void outages(void)
     AVFormatContext *s;
     int frames[2];
     fault = OUTAGE;
+    readers = 2;
     for (int i = 0; i < 3; i++) {
         const char *name = (const char *[]){"separate audio refused for 4.5 s", "separate audio refused as the header is read",
                                             "DASH refused for 4.5 s"}[i];
@@ -701,6 +712,26 @@ static void outages(void)
         CHECK(took > 2000 && took < 5000, "%s: failed after %d ms", name, took);
         if (ret >= 0)
             avformat_close_input(&s);
+    }
+
+    // The server is there, only four segments in a row are not.
+    fault = HOLE;
+    master = &separate;
+    for (int i = 0; i < 4; i++) {
+        const char *name = (const char *[]){"HLS with a hole", "HLS with a hole at the start",
+                                            "DASH with a hole", "DASH with a hole at the start"}[i];
+        outage_from = i & 1 ? 0 : FAULTY;
+        int64_t start = now_ms();
+        int ret = open_url(&s, i & 2 ? "list.mpd" : "master.m3u8", i & 2 ? "dash" : "hls", 100000);
+        CHECK(ret >= 0, "%s: open: %s", name, av_err2str(ret));
+        if (ret < 0)
+            continue;
+        count_frames(s, frames);
+        int took = now_ms() - start;
+        CHECK(frames[0] == (SEGMENTS - 4) * FRAMES && frames[1] == (SEGMENTS - 4) * FRAMES,
+              "%s: %d and %d frames", name, frames[0], frames[1]);
+        CHECK(took > 2000 && took < 5000, "%s: read after %d ms", name, took);
+        avformat_close_input(&s);
     }
     outage_from = FAULTY;
     fault = NOTHING;
@@ -754,8 +785,11 @@ static void masters(void)
         // Nothing replaces the only one of its kind: it is searched on.
         {"the only quality's first segments are gone", 1, 1, .video = {LATE}, .streams = 2, .program = {2}, .gone = 6},
         {"the only audio's first segments are gone", 1, 1, .audio = {LATE}, .streams = 2, .program = {2}, .gone = 6},
+        // Where the late one began tells how far to search the other.
         {"one quality starts late, the other is gone", 1, 2, .video = {LATE, GONE}, .streams = 2, .program = {2, 0},
-         .gone = 9},
+         .gone = 15},
+        {"both qualities start late", 1, 2, .video = {LATE, LATE}, .streams = 3, .program = {2, 2}, .gone = 12},
+        {"both audios start late", 2, 2, .audio = {LATE, LATE}, .streams = 4, .program = {3, 3}, .gone = 12},
         {"a picture starts late beside a variant without one", 0, 2, .video = {LATE, GOOD}, .sound_only = {false, true},
          .streams = 2, .program = {1, 1}, .gone = 6},
 

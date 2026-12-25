@@ -80,7 +80,7 @@
 0088-hls-leave-out-a-rendition-whose-segments-do-not-load.patch
 # With the reconnect options, a server that stays away is waited for once, not
 # once per segment and playlist, in HLS and in DASH; the stream then ends there
-# as a whole. Not upstream.
+# as a whole. If only some segments are refused, they are skipped. Not upstream.
 0089-hls-dash-wait-for-a-server-once-per-outage.patch
 # A read ended by the interrupt callback can be continued: mpv patch 0259 ends
 # one for a seek and goes on with the same context. Not upstream.
