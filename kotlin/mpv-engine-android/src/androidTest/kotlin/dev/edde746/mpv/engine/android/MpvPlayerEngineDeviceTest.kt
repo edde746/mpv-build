@@ -26,7 +26,6 @@ import dev.edde746.mpv.engine.EngineErrorKind
 import dev.edde746.mpv.engine.EngineState
 import dev.edde746.mpv.engine.HardwareDecoder
 import dev.edde746.mpv.engine.LoadRequest
-import dev.edde746.mpv.engine.MPV_VOLUME_MAX
 import dev.edde746.mpv.engine.MpvLoad
 import dev.edde746.mpv.engine.MpvUserConfig
 import dev.edde746.mpv.engine.PlaybackOptions
@@ -737,7 +736,7 @@ class MpvPlayerEngineDeviceTest {
     /**
      * Malformed lines of the user's mpv.conf are mpv's to refuse and log as it reads the file, and the file plays. The
      * decoder options, which the engine writes with the config's own, are then the engine's alone; a well-formed line
-     * still goes with them. The volume stays within the top mpv kept.
+     * still goes with them. The volume stays within the app's top, which mpv kept.
      */
     @Test
     fun malformedLinesOfTheUsersMpvConfLeaveTheFilePlaying() {
@@ -752,14 +751,14 @@ class MpvPlayerEngineDeviceTest {
         val played = playWithConf(malformed)
         val refused = assertNotNull(played["vd-lavc-o"])
         assertTrue("ndk_codec=0" in refused && "nonsense" !in refused, "the decoder options: $refused")
-        assertEquals(MPV_VOLUME_MAX, played["volume"]?.toDouble(), "the volume asked above the top: $played")
+        assertEquals(150.0, played["volume"]?.toDouble(), "the volume asked above the top: $played")
         val merged = assertNotNull(playWithConf("vd-lavc-o=threads=2")["vd-lavc-o"])
         assertTrue("ndk_codec=0" in merged && "threads=2" in merged, "the decoder options: $merged")
     }
 
     /**
-     * Plays the sample on an engine with [conf] as the user's mpv.conf, then asks for a volume of 200; mpv's
-     * `vd-lavc-o` and `volume` after that.
+     * Plays the sample on an engine with [conf] as the user's mpv.conf and a top of 150, then asks for a volume of 200;
+     * mpv's `vd-lavc-o` and `volume` after that.
      */
     private fun playWithConf(conf: String): Map<String, String?> {
         val states = AtomicReference(EngineState())
@@ -768,6 +767,7 @@ class MpvPlayerEngineDeviceTest {
             AndroidEngineOptions {
                 extraOptions = mapOf("ao" to "null")
                 userConfig = MpvUserConfig.of(conf)
+                volumeMax = 150.0
             },
         )
         configured.setListener(object : PlayerEngineListener {
