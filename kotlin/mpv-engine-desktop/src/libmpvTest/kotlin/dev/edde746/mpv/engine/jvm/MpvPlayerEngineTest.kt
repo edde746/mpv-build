@@ -770,6 +770,41 @@ class MpvPlayerEngineTest {
     }
 
     /**
+     * Malformed lines of the user's mpv.conf are mpv's to refuse as it reads the file, in the engine's log, and the
+     * file plays.
+     */
+    @Test
+    fun malformedLinesOfTheUsersMpvConfLeaveTheFilePlaying() {
+        val file = silentAc3()
+        val conf = listOf(
+            "vd-lavc-o=nonsense",
+            "volume-max=nonsense",
+            "cache=nonsense",
+            "hwdec=nonsense",
+            "audio-device=nonsense",
+            "include=/nonexistent/mpv.conf",
+        ).joinToString("\n")
+        val lines = CopyOnWriteArrayList<String>()
+        val options = WINDOWLESS.toBuilder().apply {
+            userConfig = MpvUserConfig.of(conf)
+            log = EngineLog({ _, _, message, _ -> lines += message })
+        }.build()
+        val configured = MpvPlayerEngine(options, WindowlessHost())
+        try {
+            val reports = Reports()
+            configured.setListener(reports)
+            configured.startWithoutWindow()
+            val id = configured.load(LoadRequest(url = file.toString(), options = OPTIONS))
+            reports.await("the file to play") { it.loadId == id && it.loaded && it.positionSeconds > 0.5 }
+            assertTrue(lines.any { "vd-lavc-o" in it }, "the log: $lines")
+        } finally {
+            configured.release()
+            configured.awaitReleased(10.seconds)
+            Files.deleteIfExists(file)
+        }
+    }
+
+    /**
      * The filter, the channels and the passthrough the user's mpv.conf sets stay through the audio settings, the filter
      * also where a line adds it to the list; the speed is the player's.
      */
