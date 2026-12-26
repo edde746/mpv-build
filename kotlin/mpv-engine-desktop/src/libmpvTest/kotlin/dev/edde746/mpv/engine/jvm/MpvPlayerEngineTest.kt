@@ -11,6 +11,7 @@ import dev.edde746.mpv.engine.EngineState
 import dev.edde746.mpv.engine.HardwareDecoder
 import dev.edde746.mpv.engine.LOUDNESS_NORMALIZATION_FILTER
 import dev.edde746.mpv.engine.LoadRequest
+import dev.edde746.mpv.engine.MPV_VOLUME_MAX
 import dev.edde746.mpv.engine.MpvUserConfig
 import dev.edde746.mpv.engine.PlaybackOptions
 import dev.edde746.mpv.engine.PlayerEngineListener
@@ -762,6 +763,37 @@ class MpvPlayerEngineTest {
             assertEquals(listOf(spaced, plain, app), shaders(value("glsl-shaders")))
             configured.setShaders(emptyList())
             assertEquals(listOf(spaced, plain), shaders(value("glsl-shaders")))
+        } finally {
+            configured.release()
+            configured.awaitReleased(10.seconds)
+            Files.deleteIfExists(file)
+        }
+    }
+
+    /**
+     * Malformed lines of the user's mpv.conf are mpv's to refuse as it reads the file, and the file plays. The volume
+     * stays within the top mpv kept.
+     */
+    @Test
+    fun malformedLinesOfTheUsersMpvConfLeaveTheFilePlaying() {
+        val file = silentAc3()
+        val conf = listOf(
+            "vd-lavc-o=nonsense",
+            "volume-max=-1",
+            "cache=nonsense",
+            "hwdec=nonsense",
+            "audio-device=nonsense",
+            "include=/nonexistent/mpv.conf",
+        ).joinToString("\n")
+        val configured = MpvPlayerEngine(WINDOWLESS.toBuilder().apply { userConfig = MpvUserConfig.of(conf) }.build(), WindowlessHost())
+        try {
+            val reports = Reports()
+            configured.setListener(reports)
+            configured.startWithoutWindow()
+            val id = configured.load(LoadRequest(url = file.toString(), options = OPTIONS))
+            reports.await("the file to play") { it.loadId == id && it.loaded && it.positionSeconds > 0.5 }
+            configured.setVolume(200.0)
+            assertEquals(MPV_VOLUME_MAX, configured.properties(listOf("volume"))["volume"]?.toDouble())
         } finally {
             configured.release()
             configured.awaitReleased(10.seconds)

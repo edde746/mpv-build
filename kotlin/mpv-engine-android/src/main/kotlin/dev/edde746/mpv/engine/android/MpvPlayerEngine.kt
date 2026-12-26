@@ -250,8 +250,11 @@ public class MpvPlayerEngine(
      */
     @Volatile private var mergesDecoderConfig = true
 
-    /** mpv's `volume-max`: the most [setVolume] asks for; a mpv.conf line's where it sets one. */
-    private val volumeMax = userConfig["volume-max"]?.toDoubleOrNull() ?: options.volumeMax
+    /**
+     * mpv's `volume-max`, which [setVolume] stays within: [AndroidEngineOptions.volumeMax], or a mpv.conf line's that mpv
+     * took, read from mpv once it started; executor.
+     */
+    private var volumeMax = options.volumeMax
 
     /** The OSD plane's share of its view's size ([MpvVideoView]). */
     internal val osdRenderScale: Double = options.osdRenderScale
@@ -1128,7 +1131,7 @@ public class MpvPlayerEngine(
         }
     }
 
-    /** Within 0 and the session's `volume-max` ([AndroidEngineOptions.volumeMax], or a mpv.conf line's). */
+    /** Within 0 and the session's `volume-max` ([volumeMax]); mpv refuses a volume above it instead of clamping it. */
     override fun setVolume(volume: Double) {
         if (!volume.isFinite()) return
         submit("volume") { player?.setProperty("volume", volume.coerceIn(0.0, volumeMax)) }
@@ -1517,6 +1520,7 @@ public class MpvPlayerEngine(
                 for ((name, value) in extraOptions) setOption(name, value)
             }
             player = p
+            volumeMax = p.getDouble("volume-max") ?: options.volumeMax
             event("started") { it.onStarted() }
             appliedDisplayFps = displayFps
             for (name in MpvLifecycle.DOUBLES) p.observeProperty(name, PropertyFormat.Double)

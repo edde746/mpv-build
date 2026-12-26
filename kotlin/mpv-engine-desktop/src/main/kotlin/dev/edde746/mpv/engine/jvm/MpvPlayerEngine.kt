@@ -139,8 +139,11 @@ public class MpvPlayerEngine internal constructor(
     /** The user's mpv.conf without the host's own options: mpv reads it after the engine's; it wins over the engine's later writes. */
     private val userConfig = options.userConfig.reserving(host.reservedOptions, log)
 
-    /** The top of the volume ([MpvEngineOptions.volumeMax], or a mpv.conf line's): mpv's `volume-max`, which [setVolume] stays within. */
-    private val volumeMax = userConfig["volume-max"]?.toDoubleOrNull() ?: options.volumeMax
+    /**
+     * The top of the volume, mpv's `volume-max`, which [setVolume] stays within: [MpvEngineOptions.volumeMax], or a
+     * mpv.conf line's that mpv took, read from mpv once it read the config ([setUp]); mpv thread.
+     */
+    private var volumeMax = options.volumeMax
 
     /**
      * The latest subtitle style, the controls' lift and the shown subtitle's codec, which `sub-pos` combines in the
@@ -443,7 +446,16 @@ public class MpvPlayerEngine internal constructor(
         }
     }
 
-    override fun setVolume(volume: Double): Unit = setting("volume", volume.coerceIn(0.0, volumeMax))
+    /** mpv refuses a volume above its top instead of clamping it: one set before mpv runs is clamped in [setUp]. */
+    override fun setVolume(volume: Double): Unit = post {
+        val c = core
+        if (c != null) {
+            logIfFailed("volume", c.setDouble("volume", volume.coerceIn(0.0, volumeMax)))
+        } else {
+            startupSettings["volume"] = num(volume.coerceAtLeast(0.0))
+            update { double("volume", volume.coerceAtLeast(0.0)) }
+        }
+    }
 
     override fun setMuted(muted: Boolean) {
         post {
@@ -706,7 +718,9 @@ public class MpvPlayerEngine internal constructor(
         // yields to it (setAppProperty). Here, not before mpv_initialize, so its messages reach the log.
         for ((name, value) in userConfig.options) logIfFailed("mpv.conf $name", c.setOption(name, value))
         // The volume's top before the volume, which mpv keeps within it.
-        if (userConfig.appWrites("volume-max")) logIfFailed("volume-max", c.setDouble("volume-max", volumeMax))
+        if (userConfig.appWrites("volume-max")) logIfFailed("volume-max", c.setDouble("volume-max", options.volumeMax))
+        volumeMax = c.getDouble("volume-max") ?: options.volumeMax
+        startupSettings["volume"]?.let { startupSettings["volume"] = num(it.toDouble().coerceAtMost(volumeMax)) }
         // As properties, so a value mpv rejects is logged like a live call instead of failing the core. Test and
         // diagnostic extraOptions win over them (a test's mute=yes stays muted).
         val pending = startupSettings.filterKeys { it !in options.extraOptions && userConfig.appWrites(it) }

@@ -26,6 +26,7 @@ import dev.edde746.mpv.engine.EngineErrorKind
 import dev.edde746.mpv.engine.EngineState
 import dev.edde746.mpv.engine.HardwareDecoder
 import dev.edde746.mpv.engine.LoadRequest
+import dev.edde746.mpv.engine.MPV_VOLUME_MAX
 import dev.edde746.mpv.engine.MpvLoad
 import dev.edde746.mpv.engine.MpvUserConfig
 import dev.edde746.mpv.engine.PlaybackOptions
@@ -736,25 +737,30 @@ class MpvPlayerEngineDeviceTest {
     /**
      * Malformed lines of the user's mpv.conf are mpv's to refuse and log as it reads the file, and the file plays. The
      * decoder options, which the engine writes with the config's own, are then the engine's alone; a well-formed line
-     * still goes with them.
+     * still goes with them. The volume stays within the top mpv kept.
      */
     @Test
     fun malformedLinesOfTheUsersMpvConfLeaveTheFilePlaying() {
         val malformed = listOf(
             "vd-lavc-o=nonsense",
-            "volume-max=nonsense",
+            "volume-max=5000",
             "cache=nonsense",
             "hwdec=nonsense",
             "audio-device=nonsense",
             "include=/nonexistent/mpv.conf",
         ).joinToString("\n")
-        val refused = assertNotNull(playWithConf(malformed)["vd-lavc-o"])
+        val played = playWithConf(malformed)
+        val refused = assertNotNull(played["vd-lavc-o"])
         assertTrue("ndk_codec=0" in refused && "nonsense" !in refused, "the decoder options: $refused")
+        assertEquals(MPV_VOLUME_MAX, played["volume"]?.toDouble(), "the volume asked above the top: $played")
         val merged = assertNotNull(playWithConf("vd-lavc-o=threads=2")["vd-lavc-o"])
         assertTrue("ndk_codec=0" in merged && "threads=2" in merged, "the decoder options: $merged")
     }
 
-    /** Plays the sample on an engine with [conf] as the user's mpv.conf; mpv's `vd-lavc-o` once it plays. */
+    /**
+     * Plays the sample on an engine with [conf] as the user's mpv.conf, then asks for a volume of 200; mpv's
+     * `vd-lavc-o` and `volume` after that.
+     */
     private fun playWithConf(conf: String): Map<String, String?> {
         val states = AtomicReference(EngineState())
         val configured = MpvPlayerEngine(
@@ -773,7 +779,9 @@ class MpvPlayerEngineDeviceTest {
         try {
             configured.load(LoadRequest(url = url, options = OPTIONS))
             await("the file to play with the mpv.conf $conf", states) { it.loaded && it.positionSeconds > 0.5 }
-            return configured.properties(listOf("vd-lavc-o"), timeoutMs = 10_000)
+            configured.setVolume(200.0)
+            // The executor is serial: this read comes after the volume.
+            return configured.properties(listOf("vd-lavc-o", "volume"), timeoutMs = 10_000)
         } finally {
             configured.release()
         }
