@@ -695,14 +695,12 @@ public class MpvPlayerEngine internal constructor(
     }
 
     /**
-     * Readies a new core (mpv thread): its log file and the log lines this engine follows, the preferred audio output,
-     * the user's mpv.conf, the volume's top, the settings made before it, and the properties ([OBSERVED]) this engine
-     * follows. An observation or a log level mpv refuses throws, which fails the core.
+     * Readies a new core (mpv thread): its log file, the preferred audio output, the user's mpv.conf, the volume's top,
+     * the settings made before it, and the properties ([OBSERVED]) and log lines this engine follows. An observation or
+     * a log level mpv refuses throws, which fails the core.
      */
     private fun setUp(c: MpvCore) {
         options.logFile?.let { MpvLogFile.start(c, it, log) }
-        // Before the user's mpv.conf: mpv refuses a malformed line of it with a log line only.
-        c.requestLogMessages(options.logLevel)
         defaultColorspaceHint = c.getString("target-colorspace-hint")
         // The preferred output where mpv lists it, unless the player already chose one.
         if (audioDevice == null) options.preferredAudioDevice?.takeIf { listed(it, c.getString("audio-device-list")) }?.let { audioDevice = it }
@@ -717,6 +715,7 @@ public class MpvPlayerEngine internal constructor(
         startupSettings.clear()
         for ((name, value) in pending) logIfFailed(name, c.setString(name, value))
         for ((i, p) in OBSERVED.withIndex()) c.observe(i.toLong(), p.first, p.second)
+        c.requestLogMessages(options.logLevel)
     }
 
     /** The host's answer to [VideoHost.bind]: null once a file may load, else why video can't work, even after that. */
