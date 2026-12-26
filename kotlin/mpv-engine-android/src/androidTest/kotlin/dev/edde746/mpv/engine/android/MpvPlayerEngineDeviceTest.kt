@@ -73,7 +73,8 @@ import kotlin.test.fail
  * in hardware and stay in hardware across Surface hand-offs, and a live stream with late segments must play without
  * stalling, one whose server closes the connection must play on, and a video its container turns must play on the GL
  * output. TLS verifies against the app's roots, the subtitles get the bundled fonts, a `content://` document plays,
- * the demuxer cache follows the device's memory, and the options and the user's mpv.conf reach mpv.
+ * the demuxer cache follows the device's memory, and the options and the user's mpv.conf reach mpv, whose malformed
+ * lines leave the file playing.
  * Plays the sample without a host view (on the placeholder surface, or on a test Surface) and without audio
  * output. The `mediaUrl` instrumentation argument overrides the sample URL; the server also serves the `/matrix/`
  * files and the live stream below. The default URL is the device's own port 8765: forward it to the server on the
@@ -729,6 +730,52 @@ class MpvPlayerEngineDeviceTest {
             configured.release()
             reader.close()
             consumer.quitSafely()
+        }
+    }
+
+    /**
+     * Malformed lines of the user's mpv.conf are mpv's to refuse and log as it reads the file, and the file plays. The
+     * decoder options, which the engine writes with the config's own, are then the engine's alone; a well-formed line
+     * still goes with them.
+     */
+    @Test
+    fun malformedLinesOfTheUsersMpvConfLeaveTheFilePlaying() {
+        val malformed = listOf(
+            "vd-lavc-o=nonsense",
+            "volume-max=nonsense",
+            "cache=nonsense",
+            "hwdec=nonsense",
+            "audio-device=nonsense",
+            "include=/nonexistent/mpv.conf",
+        ).joinToString("\n")
+        val refused = assertNotNull(playWithConf(malformed)["vd-lavc-o"])
+        assertTrue("ndk_codec=0" in refused && "nonsense" !in refused, "the decoder options: $refused")
+        val merged = assertNotNull(playWithConf("vd-lavc-o=threads=2")["vd-lavc-o"])
+        assertTrue("ndk_codec=0" in merged && "threads=2" in merged, "the decoder options: $merged")
+    }
+
+    /** Plays the sample on an engine with [conf] as the user's mpv.conf; mpv's `vd-lavc-o` once it plays. */
+    private fun playWithConf(conf: String): Map<String, String?> {
+        val states = AtomicReference(EngineState())
+        val configured = MpvPlayerEngine(
+            InstrumentationRegistry.getInstrumentation().targetContext,
+            AndroidEngineOptions {
+                extraOptions = mapOf("ao" to "null")
+                userConfig = MpvUserConfig.of(conf)
+            },
+        )
+        configured.setListener(object : PlayerEngineListener {
+            override fun onState(state: EngineState) {
+                states.set(state)
+                synchronized(lock) { lock.notifyAll() }
+            }
+        })
+        try {
+            configured.load(LoadRequest(url = url, options = OPTIONS))
+            await("the file to play with the mpv.conf $conf", states) { it.loaded && it.positionSeconds > 0.5 }
+            return configured.properties(listOf("vd-lavc-o"), timeoutMs = 10_000)
+        } finally {
+            configured.release()
         }
     }
 

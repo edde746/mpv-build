@@ -46,7 +46,8 @@ public class MpvUserConfig private constructor(
     /**
      * mpv's `vd-lavc-o` ([DECODER_OPTIONS]) from the engine's own decoder options [app] and the config's: the config's
      * text after the app's, so FFmpeg, which keeps a key's last value, takes the config's for a key it names and keeps
-     * every app key it doesn't. An engine that writes its own decoder options writes this instead, after [options].
+     * every app key it doesn't. An engine that writes its own decoder options writes this instead, after [options], and
+     * its own alone where mpv refuses this: a malformed line of the config, which mpv refused and logged as it read it.
      */
     public fun decoderOptions(app: String): String =
         listOf(app, this[DECODER_OPTIONS].orEmpty().trim()).filter { it.isNotEmpty() }.joinToString(",")

@@ -244,6 +244,12 @@ public class MpvPlayerEngine(
         Thread(task, "mpv-engine-$engineId").also { executorThread = it }
     }
 
+    /**
+     * Whether the user's mpv.conf `vd-lavc-o` text goes with the engine's own decoder options
+     * ([MpvUserConfig.decoderOptions]): off once mpv refused the two together at start ([initialize]).
+     */
+    @Volatile private var mergesDecoderConfig = true
+
     /** mpv's `volume-max`: the most [setVolume] asks for; a mpv.conf line's where it sets one. */
     private val volumeMax = userConfig["volume-max"]?.toDoubleOrNull() ?: options.volumeMax
 
@@ -1497,9 +1503,17 @@ public class MpvPlayerEngine(
                 setOption("sub-use-margins", yesNo(subtitleStyle.useMargins))
                 options.logLevel?.let(::setLogLevel)
                 // The user's mpv.conf after the engine's own options; every later engine write yields to it
-                // (setAppProperty). The decoder options after it: the engine's with the user's own.
+                // (setAppProperty). The decoder options after it: the engine's with the user's own, or the engine's
+                // alone where mpv refuses the user's text, as it refused (and logged) the line itself.
                 for ((name, value) in userConfig.options) setOption(name, value)
-                setOption(MpvUserConfig.DECODER_OPTIONS, userConfig.decoderOptions(decoderOptions(Build.VERSION.SDK_INT)))
+                val ownDecoderOptions = decoderOptions(Build.VERSION.SDK_INT)
+                try {
+                    setOption(MpvUserConfig.DECODER_OPTIONS, userConfig.decoderOptions(ownDecoderOptions))
+                } catch (e: MpvException) {
+                    log.w(TAG, e) { "mpv.conf's ${MpvUserConfig.DECODER_OPTIONS} refused; the engine's own decoder options apply" }
+                    mergesDecoderConfig = false
+                    setOption(MpvUserConfig.DECODER_OPTIONS, ownDecoderOptions)
+                }
                 for ((name, value) in extraOptions) setOption(name, value)
             }
             player = p
@@ -1888,7 +1902,8 @@ public class MpvPlayerEngine(
         val routing = dvRouting()
         val displayDv = routing.displaySupportsDv
         val options = GpuVoPolicy.dvDecoderOptions(routing.conversionMode, displayDv, doviProfile, nativeP5Decoder = p5Decoder != null)
-        p.setProperty(MpvUserConfig.DECODER_OPTIONS, userConfig.decoderOptions(decoderOptions(Build.VERSION.SDK_INT, options)))
+        val own = decoderOptions(Build.VERSION.SDK_INT, options)
+        p.setProperty(MpvUserConfig.DECODER_OPTIONS, if (mergesDecoderConfig) userConfig.decoderOptions(own) else own)
         val reshape = GpuVoPolicy.needsDvReshaping(
             doviProfile,
             routing.conversionMode,
