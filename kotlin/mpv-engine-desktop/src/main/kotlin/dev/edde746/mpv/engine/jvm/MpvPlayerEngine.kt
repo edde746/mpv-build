@@ -716,11 +716,11 @@ public class MpvPlayerEngine internal constructor(
         defaultColorspaceHint = c.getString("target-colorspace-hint")
         // The preferred output where mpv lists it, unless the player already chose one.
         if (audioDevice == null) options.preferredAudioDevice?.takeIf { listed(it, c.getString("audio-device-list")) }?.let { audioDevice = it }
+        // The volume's top before the user's mpv.conf, whose line mpv takes over it, and before the volume.
+        logIfFailed("volume-max", c.setDouble("volume-max", options.volumeMax))
         // The user's mpv.conf after the engine's own options, read by mpv's own config parser; every later app write
         // yields to it (setAppProperty). Here, not before mpv_initialize, so its messages reach the log.
         for ((name, value) in userConfig.options) logIfFailed("mpv.conf $name", c.setOption(name, value))
-        // The volume's top before the volume, which mpv keeps within it.
-        if (userConfig.appWrites("volume-max")) logIfFailed("volume-max", c.setDouble("volume-max", options.volumeMax))
         volumeMax = c.getDouble("volume-max") ?: options.volumeMax
         startupSettings["volume"]?.let { startupSettings["volume"] = num(it.toDouble().coerceAtMost(volumeMax)) }
         // As properties, so a value mpv rejects is logged like a live call instead of failing the core. Test and

@@ -11,7 +11,6 @@ import dev.edde746.mpv.engine.EngineState
 import dev.edde746.mpv.engine.HardwareDecoder
 import dev.edde746.mpv.engine.LOUDNESS_NORMALIZATION_FILTER
 import dev.edde746.mpv.engine.LoadRequest
-import dev.edde746.mpv.engine.MPV_VOLUME_MAX
 import dev.edde746.mpv.engine.MpvUserConfig
 import dev.edde746.mpv.engine.PlaybackOptions
 import dev.edde746.mpv.engine.PlayerEngineListener
@@ -839,7 +838,7 @@ class MpvPlayerEngineTest {
 
     /**
      * Malformed lines of the user's mpv.conf are mpv's to refuse as it reads the file, and the file plays. The volume
-     * stays within the top mpv kept.
+     * stays within the app's top, which mpv kept.
      */
     @Test
     fun malformedLinesOfTheUsersMpvConfLeaveTheFilePlaying() {
@@ -852,7 +851,11 @@ class MpvPlayerEngineTest {
             "audio-device=nonsense",
             "include=/nonexistent/mpv.conf",
         ).joinToString("\n")
-        val configured = MpvPlayerEngine(WINDOWLESS.toBuilder().apply { userConfig = MpvUserConfig.of(conf) }.build(), WindowlessHost())
+        val options = WINDOWLESS.toBuilder().apply {
+            userConfig = MpvUserConfig.of(conf)
+            volumeMax = 150.0
+        }.build()
+        val configured = MpvPlayerEngine(options, WindowlessHost())
         try {
             val reports = Reports()
             configured.setListener(reports)
@@ -860,7 +863,7 @@ class MpvPlayerEngineTest {
             val id = configured.load(LoadRequest(url = file.toString(), options = OPTIONS))
             reports.await("the file to play") { it.loadId == id && it.loaded && it.positionSeconds > 0.5 }
             configured.setVolume(200.0)
-            assertEquals(MPV_VOLUME_MAX, configured.properties(listOf("volume"))["volume"]?.toDouble())
+            assertEquals(150.0, configured.properties(listOf("volume"))["volume"]?.toDouble())
         } finally {
             configured.release()
             configured.awaitReleased(10.seconds)
