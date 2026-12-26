@@ -562,6 +562,24 @@ class GpuVoPolicyTest {
         assertFalse(GpuVoPolicy.isDefaultRenderOption("tone-mapping", "bt.2390"))
     }
 
+    @Test
+    fun theCheapTierLeavesMpvNothingThatNeedsAnOffscreenPass() {
+        // mpv's renderer draws straight into the window only while none of these asks for more (video.c,
+        // check_dumb_mode): mpv's own `fast` profile. A Mali-T860 TV showed no frame drawn through an offscreen
+        // texture first.
+        val onePass = mapOf(
+            "scale" to "bilinear",
+            "cscale" to "bilinear",
+            "dscale" to "bilinear",
+            "correct-downscaling" to "no",
+            "linear-downscaling" to "no",
+            "sigmoid-upscaling" to "no",
+        )
+        for ((option, value) in onePass) assertEquals(option, value, GpuVoPolicy.CHEAP_RENDER_OPTIONS[option])
+        // Each is replaced only while still at mpv's default.
+        for (option in onePass.keys) assertTrue(option, option in GpuVoPolicy.MPV_DEFAULT_RENDER_OPTIONS)
+    }
+
     // The decode stall watch.
 
     /** Playing, 42 s in, the decoder's last packet at 43.5 s, more waiting: what a look sees while the file plays on. */

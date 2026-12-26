@@ -55,8 +55,9 @@ object GpuVoPolicy {
      * in mpv, `device` keeps the plane and trusts the platform, `auto` keeps the plane from
      * [PLATFORM_HDR_TO_SDR_MIN_SDK] and tone-maps in mpv below it. Which is cheaper depends on the device:
      * - The platform converts in the hardware composer where it can, and costs no GPU time; the plane is what Media3,
-     *   Kodi and VLC use for hardware-decoded HDR on SDR displays. A Box R (Mali-G31) shows 4K HDR10 at about 25 fps on
-     *   the plane, where its Amlogic video layer converts, and 11 fps through the GL vo.
+     *   Kodi and VLC use for hardware-decoded HDR on SDR displays. A Box R (Mali-G31) shows 4K HDR10 at the film's
+     *   24 fps on the plane, where its Amlogic video layer converts, and also through the GL vo now that the cheap tier
+     *   draws in one pass ([needsCheapRenderTier]); in two passes it showed 21 fps there.
      * - Where the composer can't, SurfaceFlinger composites the HDR layer on the GPU at the display's resolution in
      *   every frame. On the Google TV Streamer (PowerVR GE9215, API 34, a 4K60 display without HDR) the layer goes to
      *   client composition, the app's own frames wait seconds for the GPU, and within a minute SurfaceFlinger reports
@@ -393,6 +394,13 @@ object GpuVoPolicy {
      * Google TV Streamer's PowerVR GE9215 dropped 118 of 288 frames of a 4K HDR10 remux under bt.2390 (mpv's `auto`)
      * with the tier's scalers, and 11 under mobius, which keeps in-range colours as they are. The video plane never
      * scales or tone-maps in GL, so sessions on it are untouched.
+     *
+     * With linear and sigmoid scaling and correct downscaling off as well, the tier is mpv's `fast` profile, and the
+     * renderer draws each frame straight into the window in one pass (dumb mode) instead of through an offscreen
+     * rgba16f texture first. On a Sony TV's Mali-T860 (r28p0, Android 9) no frame drawn through that texture reached
+     * the screen, which showed only the colour mpv clears the window to, while one pass (`gpu-dumb-mode=yes`) showed
+     * the picture. What the three cost: scaling in gamma light, without the sigmoid curve, a small change after
+     * bilinear scalers. A user's shader, deband or scaler still needs the offscreen pass and gets it.
      */
     fun needsCheapRenderTier(glVoActive: Boolean, textureNorm16: Boolean): Boolean = glVoActive && !textureNorm16
 
@@ -403,6 +411,9 @@ object GpuVoPolicy {
         "dscale" to "bilinear",
         "dither" to "no",
         "tone-mapping" to "mobius",
+        "correct-downscaling" to "no",
+        "linear-downscaling" to "no",
+        "sigmoid-upscaling" to "no",
     )
 
     /**
@@ -416,6 +427,9 @@ object GpuVoPolicy {
         "dscale" to setOf("hermite"),
         "dither" to setOf("fruit"),
         "tone-mapping" to setOf("auto"),
+        "correct-downscaling" to setOf("yes"),
+        "linear-downscaling" to setOf("yes"),
+        "sigmoid-upscaling" to setOf("yes"),
     )
 
     /** Whether [value] is what mpv reports for [option] by default. */
