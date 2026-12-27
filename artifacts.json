@@ -4,55 +4,55 @@
       "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-android",
       "libraries": {
         "libmpv-android": {
-          "key": "889060e4484b",
+          "key": "30960ee5796e",
           "prebuilt": {
             "arm64-v8a": {
-              "asset": "libmpv-android-889060e4484b-arm64-v8a.tar.gz",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-82d012298b0d",
-              "checksum": "5ce4526eb4431cb74a450b537ee5e2a6b8a3bbc55117a8502736186797c7466d"
+              "asset": "libmpv-android-30960ee5796e-arm64-v8a.tar.gz",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
+              "checksum": "c4a2a86aaf1fb4f472c6435c2d6c7619020dcc677f340e65ebba66c9faebf837"
             },
             "armeabi-v7a": {
-              "asset": "libmpv-android-889060e4484b-armeabi-v7a.tar.gz",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-82d012298b0d",
-              "checksum": "04f8053d4dac3dd98d25367319229a14c0b75d09761d32b923883eb24cb49b99"
+              "asset": "libmpv-android-30960ee5796e-armeabi-v7a.tar.gz",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
+              "checksum": "e10f090ab85f0006ac68c21114ed657f94ed531eb5b2f436c91d2b51f59bdb50"
             },
             "x86": {
-              "asset": "libmpv-android-889060e4484b-x86.tar.gz",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-82d012298b0d",
-              "checksum": "c1fd3fa35090fc56e24a3fea64c694f7456f7e6b8b6c1b29061af108b4e40716"
+              "asset": "libmpv-android-30960ee5796e-x86.tar.gz",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
+              "checksum": "92c4b4228d5460efe02533ec57ca7576232724721d590bdc7c3c9c9d0902dfcb"
             },
             "x86_64": {
-              "asset": "libmpv-android-889060e4484b-x86_64.tar.gz",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-82d012298b0d",
-              "checksum": "d1203f01eca9af453b1f7417e09a44fc2b40bdd6acb8608bef4aab792cdf9adb"
+              "asset": "libmpv-android-30960ee5796e-x86_64.tar.gz",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
+              "checksum": "744e620f73da4ff35ac2f403953ab0bcf434a7830abef2f347edf031445f655c"
             }
           }
         },
         "mpv-android": {
-          "asset": "mpv-android-0575ae542b23.aar",
-          "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-82d012298b0d",
-          "checksum": "b582eec9798bbac92a00aefd3a877a25e0d63053eda67be023037fc02cee5d7c",
-          "key": "0575ae542b23",
+          "asset": "mpv-android-8ed1b1b5dc70.aar",
+          "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
+          "checksum": "9ac13c89b437d871b27e48044530f4ca68970525868155cbca4f0d292d661136",
+          "key": "8ed1b1b5dc70",
           "symbols": {
             "arm64-v8a": {
-              "asset": "mpv-android-0575ae542b23-arm64-v8a-symbols.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-82d012298b0d",
-              "checksum": "fb6e6f49d53e34c7f87c0e0a615228d095a0057c5002f5cfe9f99c922edd5733"
+              "asset": "mpv-android-8ed1b1b5dc70-arm64-v8a-symbols.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
+              "checksum": "4c600bf477fe0b12424b606d1992b29143e25d747212dd7c832b37844037f337"
             },
             "armeabi-v7a": {
-              "asset": "mpv-android-0575ae542b23-armeabi-v7a-symbols.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-82d012298b0d",
-              "checksum": "5fb51424e248974444b463a1440d5bc34303a34dc1faa54fc7a49f5cfa9739ec"
+              "asset": "mpv-android-8ed1b1b5dc70-armeabi-v7a-symbols.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
+              "checksum": "87f0d4bf8008aa58a0fa4c1ac864f2f54123fdb53327a8565307ea1d754f8bc8"
             },
             "x86": {
-              "asset": "mpv-android-0575ae542b23-x86-symbols.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-82d012298b0d",
-              "checksum": "da27792b353c239ddc90042978970dab1ad8bddb43f53e7346131c74e1729f63"
+              "asset": "mpv-android-8ed1b1b5dc70-x86-symbols.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
+              "checksum": "777c5e17eb959c88c6eb88c684e45a8dad8c0d9247d42b3514190a3355a043ff"
             },
             "x86_64": {
-              "asset": "mpv-android-0575ae542b23-x86_64-symbols.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-82d012298b0d",
-              "checksum": "7a1ddf9964b54d794487de64b52e436767f322fb4e6d24c628217fde7c637b24"
+              "asset": "mpv-android-8ed1b1b5dc70-x86_64-symbols.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
+              "checksum": "63cbc85b14ec87586f72b5ccf1010cb55e8546e4895199c531682e3fa54afedc"
             }
           }
         }
@@ -64,215 +64,215 @@
         "FFmpeg": {
           "frameworks": {
             "Libavcodec": {
-              "asset": "Libavcodec-396bbaa7b3ac.xcframework.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f",
+              "asset": "Libavcodec-245f7719bb5e.xcframework.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
               "checksum": "e27d4319157b51dee822af0497fed131a8a1804467ccf968ef24a8fc467c88fc"
             },
             "Libavdevice": {
-              "asset": "Libavdevice-396bbaa7b3ac.xcframework.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f",
+              "asset": "Libavdevice-245f7719bb5e.xcframework.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
               "checksum": "6135d6cf1b43a670c2f9c06c79fc521eaeabaef39c45f46c4dd4fa6f60d7c850"
             },
             "Libavfilter": {
-              "asset": "Libavfilter-396bbaa7b3ac.xcframework.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f",
+              "asset": "Libavfilter-245f7719bb5e.xcframework.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
               "checksum": "ec33c25d7781e400652b84a1b63a11d075cc38f8098df4fa1ff0148e55ca115a"
             },
             "Libavformat": {
-              "asset": "Libavformat-396bbaa7b3ac.xcframework.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f",
-              "checksum": "4fabcabf53b1e7048a466e8105ec11d79c35805ef529b3fbe83a5746dbc22bdc"
+              "asset": "Libavformat-245f7719bb5e.xcframework.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
+              "checksum": "0c39cd0493c5ae0af199eb47e49dffaa2652f094c59efd8587d306f1637ce6a0"
             },
             "Libavutil": {
-              "asset": "Libavutil-396bbaa7b3ac.xcframework.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f",
+              "asset": "Libavutil-245f7719bb5e.xcframework.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
               "checksum": "8431a1ee9074ba53d634ef1cd840df0f9847422e02b85a0185ae938b0c09992e"
             },
             "Libswresample": {
-              "asset": "Libswresample-396bbaa7b3ac.xcframework.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f",
+              "asset": "Libswresample-245f7719bb5e.xcframework.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
               "checksum": "a7a0e28e2931b865559e7a229bbdb363c2d9040e22c85700cd9546ab7243b746"
             },
             "Libswscale": {
-              "asset": "Libswscale-396bbaa7b3ac.xcframework.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f",
+              "asset": "Libswscale-245f7719bb5e.xcframework.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
               "checksum": "cfe1406b13f9d30603c351502ff13def7cb428cbeeb9997981ed162a105c05e3"
             }
           },
-          "key": "396bbaa7b3ac",
+          "key": "245f7719bb5e",
           "prebuilt": {
             "ios": {
-              "asset": "FFmpeg-all-396bbaa7b3ac-ios.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "FFmpeg-all-245f7719bb5e-ios.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             },
             "isimulator": {
-              "asset": "FFmpeg-all-396bbaa7b3ac-isimulator.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "FFmpeg-all-245f7719bb5e-isimulator.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             },
             "maccatalyst": {
-              "asset": "FFmpeg-all-396bbaa7b3ac-maccatalyst.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "FFmpeg-all-245f7719bb5e-maccatalyst.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             },
             "macos": {
-              "asset": "FFmpeg-all-396bbaa7b3ac-macos.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "FFmpeg-all-245f7719bb5e-macos.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             },
             "tvos": {
-              "asset": "FFmpeg-all-396bbaa7b3ac-tvos.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "FFmpeg-all-245f7719bb5e-tvos.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             },
             "tvsimulator": {
-              "asset": "FFmpeg-all-396bbaa7b3ac-tvsimulator.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "FFmpeg-all-245f7719bb5e-tvsimulator.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             }
           }
         },
         "libass": {
           "frameworks": {
             "Libass": {
-              "asset": "Libass-423e4cfdc15e.xcframework.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f",
+              "asset": "Libass-55f4e72a70d6.xcframework.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
               "checksum": "fed91fa8c6698da406d833afcd8a4dea20cc7e4a41030a26b2da4d5f002819f5"
             }
           },
-          "key": "423e4cfdc15e",
+          "key": "55f4e72a70d6",
           "prebuilt": {
             "ios": {
-              "asset": "libass-all-423e4cfdc15e-ios.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "libass-all-55f4e72a70d6-ios.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             },
             "isimulator": {
-              "asset": "libass-all-423e4cfdc15e-isimulator.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "libass-all-55f4e72a70d6-isimulator.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             },
             "maccatalyst": {
-              "asset": "libass-all-423e4cfdc15e-maccatalyst.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "libass-all-55f4e72a70d6-maccatalyst.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             },
             "macos": {
-              "asset": "libass-all-423e4cfdc15e-macos.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "libass-all-55f4e72a70d6-macos.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             },
             "tvos": {
-              "asset": "libass-all-423e4cfdc15e-tvos.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "libass-all-55f4e72a70d6-tvos.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             },
             "tvsimulator": {
-              "asset": "libass-all-423e4cfdc15e-tvsimulator.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "libass-all-55f4e72a70d6-tvsimulator.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             }
           }
         },
         "libfreetype": {
           "frameworks": {
             "Libfreetype": {
-              "asset": "Libfreetype-0f80f166ee9e.xcframework.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f",
+              "asset": "Libfreetype-729fc4e42ffd.xcframework.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
               "checksum": "17548d0f2a1b921b649c931ecfb779a500af3a7834874ec857242685179d8a56"
             }
           },
-          "key": "0f80f166ee9e",
+          "key": "729fc4e42ffd",
           "prebuilt": {
             "ios": {
-              "asset": "libfreetype-all-0f80f166ee9e-ios.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "libfreetype-all-729fc4e42ffd-ios.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             },
             "isimulator": {
-              "asset": "libfreetype-all-0f80f166ee9e-isimulator.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "libfreetype-all-729fc4e42ffd-isimulator.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             },
             "maccatalyst": {
-              "asset": "libfreetype-all-0f80f166ee9e-maccatalyst.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "libfreetype-all-729fc4e42ffd-maccatalyst.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             },
             "macos": {
-              "asset": "libfreetype-all-0f80f166ee9e-macos.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "libfreetype-all-729fc4e42ffd-macos.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             },
             "tvos": {
-              "asset": "libfreetype-all-0f80f166ee9e-tvos.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "libfreetype-all-729fc4e42ffd-tvos.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             },
             "tvsimulator": {
-              "asset": "libfreetype-all-0f80f166ee9e-tvsimulator.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "libfreetype-all-729fc4e42ffd-tvsimulator.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             }
           }
         },
         "libmpv": {
           "frameworks": {
             "Libmpv": {
-              "asset": "Libmpv-f9aac14e07e5.xcframework.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f",
-              "checksum": "6ef498bc7eeb08d6bdb70c5bfe5be353d79bb411bcd55c3b574bbc37302ad948"
+              "asset": "Libmpv-5cfbf6c5b722.xcframework.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
+              "checksum": "866a76bf4ed21e2d11a506a66c876ab347e15b243df05cdf59687904a26ca969"
             }
           },
-          "key": "f9aac14e07e5",
+          "key": "5cfbf6c5b722",
           "prebuilt": {
             "ios": {
-              "asset": "libmpv-all-f9aac14e07e5-ios.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "libmpv-all-5cfbf6c5b722-ios.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             },
             "isimulator": {
-              "asset": "libmpv-all-f9aac14e07e5-isimulator.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "libmpv-all-5cfbf6c5b722-isimulator.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             },
             "maccatalyst": {
-              "asset": "libmpv-all-f9aac14e07e5-maccatalyst.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "libmpv-all-5cfbf6c5b722-maccatalyst.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             },
             "macos": {
-              "asset": "libmpv-all-f9aac14e07e5-macos.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "libmpv-all-5cfbf6c5b722-macos.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             },
             "tvos": {
-              "asset": "libmpv-all-f9aac14e07e5-tvos.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "libmpv-all-5cfbf6c5b722-tvos.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             },
             "tvsimulator": {
-              "asset": "libmpv-all-f9aac14e07e5-tvsimulator.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "libmpv-all-5cfbf6c5b722-tvsimulator.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             }
           }
         },
         "openssl": {
           "frameworks": {
             "Libcrypto": {
-              "asset": "Libcrypto-a1fc13877ea3.xcframework.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f",
+              "asset": "Libcrypto-8cdc532f9c80.xcframework.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
               "checksum": "b1147e8ef1ce59b1cc2ff1096cec9228d74f26dc7b32d99f09e0444fd801211c"
             },
             "Libssl": {
-              "asset": "Libssl-a1fc13877ea3.xcframework.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f",
+              "asset": "Libssl-8cdc532f9c80.xcframework.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
               "checksum": "a99b6c21e941b960e3de4008ed105319257634060996f362779ad7ecec5b0a72"
             }
           },
-          "key": "a1fc13877ea3",
+          "key": "8cdc532f9c80",
           "prebuilt": {
             "ios": {
-              "asset": "openssl-all-a1fc13877ea3-ios.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "openssl-all-8cdc532f9c80-ios.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             },
             "isimulator": {
-              "asset": "openssl-all-a1fc13877ea3-isimulator.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "openssl-all-8cdc532f9c80-isimulator.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             },
             "maccatalyst": {
-              "asset": "openssl-all-a1fc13877ea3-maccatalyst.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "openssl-all-8cdc532f9c80-maccatalyst.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             },
             "macos": {
-              "asset": "openssl-all-a1fc13877ea3-macos.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "openssl-all-8cdc532f9c80-macos.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             },
             "tvos": {
-              "asset": "openssl-all-a1fc13877ea3-tvos.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "openssl-all-8cdc532f9c80-tvos.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             },
             "tvsimulator": {
-              "asset": "openssl-all-a1fc13877ea3-tvsimulator.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f"
+              "asset": "openssl-all-8cdc532f9c80-tvsimulator.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2"
             }
           }
         }
@@ -282,29 +282,29 @@
       "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-linux",
       "libraries": {
         "libmpv-linux": {
-          "key": "b54f0ab3944e",
+          "key": "84f347bcd1fa",
           "prebuilt": {
             "aarch64": {
-              "asset": "libmpv-linux-b54f0ab3944e-aarch64.tar.zst",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f",
-              "checksum": "249bfcc7ce0329baf3b0f786dc1575363d8bcc670e2cb92cce2f5345dfcb9d6c"
+              "asset": "libmpv-linux-84f347bcd1fa-aarch64.tar.zst",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
+              "checksum": "3ccff91d6fc7d5cb767a15f4821bfa36fcc044385d3e247def85a022791ee851"
             },
             "x86_64": {
-              "asset": "libmpv-linux-b54f0ab3944e-x86_64.tar.zst",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f",
-              "checksum": "8bd83b03f2aa811c0448bca1263afd66e2de2b8b7186d0d84258b8cb49dbfcfa"
+              "asset": "libmpv-linux-84f347bcd1fa-x86_64.tar.zst",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
+              "checksum": "617ac120760ed3c31b364bfd9b7602aa12a8e5538f8c2c6a5d70b910c53ab44b"
             }
           },
           "symbols": {
             "aarch64": {
-              "asset": "libmpv-linux-b54f0ab3944e-aarch64-symbols.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f",
-              "checksum": "237e6f2b00a3c819805da401cde8d9c9c8c97789457dfb4480053c913a21da89"
+              "asset": "libmpv-linux-84f347bcd1fa-aarch64-symbols.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
+              "checksum": "6442e61b50f426644c45358bda51c76b5d56e26b3ae5d7faa2e02893e5266cc1"
             },
             "x86_64": {
-              "asset": "libmpv-linux-b54f0ab3944e-x86_64-symbols.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f",
-              "checksum": "edbd700e03c1cc088664f78bf071146a5286627f09cfad23ccdb378fe17c1441"
+              "asset": "libmpv-linux-84f347bcd1fa-x86_64-symbols.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
+              "checksum": "a9766e85effbe8da1de60931828e13b020ac19f76daa8837ee80866ec3831a8c"
             }
           }
         }
@@ -314,29 +314,29 @@
       "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-windows",
       "libraries": {
         "libmpv-windows": {
-          "key": "b19d26fc813c",
+          "key": "cfe57f490ce4",
           "prebuilt": {
             "aarch64": {
-              "asset": "libmpv-windows-b19d26fc813c-aarch64.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f",
-              "checksum": "4d8c683ce033b69f69950df7359832957cfd5780b53cb626b04a111ceae13ff5"
+              "asset": "libmpv-windows-cfe57f490ce4-aarch64.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
+              "checksum": "35bd1f9a28ea3b50b00545fa8342f603748db00037b7ba4e462563d210dc18d5"
             },
             "x86_64": {
-              "asset": "libmpv-windows-b19d26fc813c-x86_64.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f",
-              "checksum": "3e793381622d0bd69d0c2a16a8cb0fbe2709457f89a636ce5590f0b2a9d0fae5"
+              "asset": "libmpv-windows-cfe57f490ce4-x86_64.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
+              "checksum": "d15be0f28692b1c86c8b3cb90f8e0009fcea561f445a16f926d762357902cc1e"
             }
           },
           "symbols": {
             "aarch64": {
-              "asset": "libmpv-windows-b19d26fc813c-aarch64-symbols.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f",
-              "checksum": "b3c6c115ae6d6a66d36f3622ca249a5fd4ad8be556fdaae69bad5872983a2dbf"
+              "asset": "libmpv-windows-cfe57f490ce4-aarch64-symbols.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
+              "checksum": "11b7bb0e94bd13e9a8e0d0b22ba36115cf1f210f19a34141bd4a5fa172343996"
             },
             "x86_64": {
-              "asset": "libmpv-windows-b19d26fc813c-x86_64-symbols.zip",
-              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-2dc9bcb5918f",
-              "checksum": "c19d8d06bf99af243703f813dbe874628ca985157829dc7ea3851d840043e828"
+              "asset": "libmpv-windows-cfe57f490ce4-x86_64-symbols.zip",
+              "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2",
+              "checksum": "fc136f296dcefe33b0a309dd5266cc02e537d1213a8b91d62739c5783f8a66d7"
             }
           }
         }
