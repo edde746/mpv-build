@@ -51,3 +51,6 @@
 # The PQ window surface user shaders draw to carried no HDR10 metadata, so the
 # system tone mapped it as 1000 nit content.
 0161-egl-android-send-hdr10-metadata-with-the-pq-surface.patch
+# A decoder buffer larger than its picture: dumb mode and turned video drew the
+# padding too.
+0162-vo-gpu-draw-only-the-picture-of-a-padded-buffer.patch

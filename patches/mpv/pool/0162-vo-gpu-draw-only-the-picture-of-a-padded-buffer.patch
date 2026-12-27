@@ -1,0 +1,135 @@
+Subject: [PATCH] vo_gpu: draw only the picture of a padded decoder buffer
+
+A MediaCodec decoder may hand out buffers larger than its picture: the Fire TV
+gives 1920x1088 for any smaller film, others round the height up to 16 lines.
+hwdec_aimagereader keeps the buffer's size in the texture, and the hardware
+decoding path took that size for the plane's too, where software decoding
+gives a plane the picture's. The picture is at the buffer's top left, so what
+went by the plane's size was wrong:
+
+- dumb mode drew the whole buffer: a 640x360 film in the top left third of the
+  screen on green, 1440x1080 squeezed beside a green strip;
+- a turned picture was turned around the buffer's middle: a turned 1440x1080
+  film had a green strip and lost as much of its picture, in both modes;
+- scaling blended a line of the padding into the right and bottom edge;
+- the offscreen textures, and the size user shaders see at MAIN, were the
+  buffer's.
+
+Give the plane the picture's size and leave the buffer's to the texture
+coordinates. Where the picture ends inside the buffer, stop sampling a pixel
+short of its edge: the driver converts from subsampled YUV, so that is where
+the last chroma sample is free of the padding (SurfaceTexture's transform does
+the same). User shaders and debanding on the RGB plane read a padded plane
+through a copy, as they do an emulated 16-bit one.
+
+A buffer without padding gets the shaders and textures it had.
+
+---
+diff --git a/video/out/gpu/video.c b/video/out/gpu/video.c
+index 018f81b..1a5637a 100644
+--- a/video/out/gpu/video.c
++++ b/video/out/gpu/video.c
+@@ -93,6 +93,7 @@ struct image {
+     float multiplier; // multiplier to be used when sampling
+     struct ra_tex *tex;
+     int w, h; // logical size (after transformation)
++    int tex_w, tex_h; // part of tex the picture covers (0 = all of it)
+     struct gl_transform transform; // rendering transformation
+     int padding; // number of leading padding components (e.g. 2 = rg is padding)
+ };
+@@ -903,6 +904,8 @@ static void pass_get_images(struct gl_video *p, struct video_image *vimg,
+             .multiplier = tex_mul,
+             .w = t->w,
+             .h = t->h,
++            .tex_w = t->w,
++            .tex_h = t->h,
+             .padding = padding,
+         };
+ 
+@@ -1432,6 +1435,13 @@ static bool image_is_emulated16(struct image img)
+     "vec4(dot((" t ").rg, vec2(255.0/65535.0, 65280.0/65535.0)), " \
+          "dot((" t ").ba, vec2(255.0/65535.0, 65280.0/65535.0)), 0.0, 1.0)"
+ 
++// Whether the picture covers only the top left part of its texture.
++static bool image_is_padded(struct image img)
++{
++    return img.tex && ((img.tex_w && img.tex_w < img.tex->params.w) ||
++                       (img.tex_h && img.tex_h < img.tex->params.h));
++}
++
+ // Copy a texture to the vec4 color, while increasing offset. Also applies
+ // the texture multiplier to the sampled color
+ static void copy_image(struct gl_video *p, unsigned int *offset, struct image img)
+@@ -1457,13 +1467,34 @@ static void copy_image(struct gl_video *p, unsigned int *offset, struct image im
+         img.multiplier *= 1.0 / (tex_max - 1);
+     }
+ 
++    char pos[48];
++    snprintf(pos, sizeof(pos), "texcoord%d", id);
++    if (image_is_padded(img)) {
++        // Keep the linear filter from blending the padding into the picture's
++        // last row and column. The driver converts an external texture from
++        // subsampled YUV: only a whole pixel from the edge does its chroma
++        // come from the picture alone.
++        const struct ra_tex_params *tex = &img.tex->params;
++        float inset = tex->external_oes ? 1.0 : 0.5;
++        float edge[2] = {
++            img.tex_w < tex->w ? img.tex_w - inset : tex->w,
++            img.tex_h < tex->h ? img.tex_h - inset : tex->h,
++        };
++        if (!tex->non_normalized) {
++            edge[0] /= tex->w;
++            edge[1] /= tex->h;
++        }
++        gl_sc_uniform_vec2(p->sc, mp_tprintf(32, "texture_edge%d", id), edge);
++        snprintf(pos, sizeof(pos), "min(texcoord%d, texture_edge%d)", id, id);
++    }
++
+     if (image_is_emulated16(img)) {
+-        GLSLF("{ vec4 raw16 = texture(texture%d, texcoord%d);\n", id, id);
++        GLSLF("{ vec4 raw16 = texture(texture%d, %s);\n", id, pos);
+         GLSLF("  color.%s = %f * " EMULATED16_UNPACK("raw16") ".%s; }\n",
+               dst, img.multiplier, src);
+     } else {
+-        GLSLF("color.%s = %f * vec4(texture(texture%d, texcoord%d)).%s;\n",
+-              dst, img.multiplier, id, id, src);
++        GLSLF("color.%s = %f * vec4(texture(texture%d, %s)).%s;\n",
++              dst, img.multiplier, id, pos, src);
+     }
+ 
+     *offset += count;
+@@ -2401,12 +2432,15 @@ static void pass_read_video(struct gl_video *p)
+     // will read them: those sample the raw texture themselves and cannot
+     // reconstruct the byte pairs. The scalers and copy_image() can, so
+     // without hooks the plane stays inline and this pass is skipped.
++    // The same goes for a plane that covers only a part of its texture: hooks
++    // take a texture's size for the picture's and would read the padding.
+     for (int n = 0; n < 4; n++) {
+         if (!img[n].tex)
+             continue;
+         bool integer = img[n].tex->params.format->ctype == RA_CTYPE_UINT;
+         bool emulated = image_is_emulated16(img[n]) && p->num_tex_hooks > 0;
+-        if (integer || emulated) {
++        bool padded = image_is_padded(img[n]) && p->num_tex_hooks > 0;
++        if (integer || emulated || padded) {
+             GLSLF("// use_integer fix for plane %d\n", n);
+             copy_image(p, &(int){0}, img[n]);
+             pass_describe(p, "use_integer fix");
+@@ -3920,10 +3954,15 @@ static bool pass_upload_image(struct gl_video *p, struct mp_image *mpi, uint64_t
+ 
+         if (ok) {
+             struct ra_tex **tex = p->hwdec_mapper->tex;
++            // The decoder's buffer can be larger than the picture, which then
++            // is at its top left. The plane is the picture, as in software
++            // decoding; the texture keeps the buffer's size.
++            struct mp_image layout = {0};
++            mp_image_set_params(&layout, &p->image_params);
+             for (int n = 0; n < p->plane_count; n++) {
+                 vimg->planes[n] = (struct texplane){
+-                    .w = tex[n]->params.w,
+-                    .h = tex[n]->params.h,
++                    .w = MPMIN(tex[n]->params.w, mp_image_plane_w(&layout, n)),
++                    .h = MPMIN(tex[n]->params.h, mp_image_plane_h(&layout, n)),
+                     .tex = tex[n],
+                     .flipped = p->image_params.vflip,
+                 };

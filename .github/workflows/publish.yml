@@ -194,6 +194,9 @@ jobs:
       - name: Test the HDR10 metadata sent with the Android PQ surface
         run: bash ./scripts/test_android_hdr_surface_metadata.sh
 
+      - name: Test where a decoder buffer larger than its picture is drawn from
+        run: bash ./scripts/test_gpu_padded_buffer.sh
+
       - name: Test the video chain releasing the frame that holds its decoder
         run: bash ./scripts/test_player_release_held_frame.sh
 
