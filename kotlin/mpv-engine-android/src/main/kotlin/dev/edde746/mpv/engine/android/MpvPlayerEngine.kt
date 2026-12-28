@@ -1957,19 +1957,23 @@ public class MpvPlayerEngine(
 
     /**
      * Moves the render options between mpv's defaults and the cheap tier as the session enters or leaves a GL vo
-     * ([GpuVoPolicy.needsCheapRenderTier]). Only options still at their mpv default are replaced, so a deliberate
-     * setting wins, and only those are restored.
+     * ([GpuVoPolicy.needsCheapRenderTier]). Only options still at their mpv default and not set by a line of the user's
+     * mpv.conf are replaced ([cheapRenderReplacements]), so a deliberate setting wins, and only those are restored.
      */
     private fun applyRenderTier(p: MpvPlayer, glVoActive: Boolean) {
         val wanted = GpuVoPolicy.needsCheapRenderTier(glVoActive, GlCapabilities.textureNorm16)
         if (wanted == cheapRenderTierActive) return
         cheapRenderTierActive = wanted
         if (wanted) {
-            for ((option, cheap) in GpuVoPolicy.CHEAP_RENDER_OPTIONS) {
-                val current = p.getString(option)
-                if (!GpuVoPolicy.isDefaultRenderOption(option, current)) continue
-                cheapRenderRestore[option] = current!!
-                p.setProperty(option, cheap)
+            val replaced = cheapRenderReplacements(
+                GpuVoPolicy.CHEAP_RENDER_OPTIONS,
+                userConfig::appWrites,
+                p::getString,
+                GpuVoPolicy::isDefaultRenderOption,
+            )
+            for ((option, current) in replaced) {
+                cheapRenderRestore[option] = current
+                p.setProperty(option, GpuVoPolicy.CHEAP_RENDER_OPTIONS.getValue(option))
             }
             log.i(TAG) { "Cheap render tier (no GL_EXT_texture_norm16): ${cheapRenderRestore.keys.joinToString(",")}" }
         } else {

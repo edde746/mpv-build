@@ -240,6 +240,18 @@ same reason a `profile` line naming one of mpv's built-in profiles that sets a
 kept name is skipped (`profile=encoding` sets `vo`); the config's own profiles
 are checked line by line and still apply.
 
+On Android a GL vo session on a GPU without 16-bit textures
+(`GL_EXT_texture_norm16`) moves eight render options to a cheap tier
+(`bilinear` for `scale`, `cscale` and `dscale`, `dither=no`,
+`tone-mapping=mobius`, and `correct-downscaling`, `linear-downscaling` and
+`sigmoid-upscaling` off) and puts them back when it ends. An option a config
+line sets stays as the line has it, also where it names mpv's default
+(`scale=lanczos`). Keeping a scaler other than `bilinear` (`scale=lanczos`),
+or one of the three scaling options at `yes`, costs the one-pass drawing: mpv
+draws through its offscreen texture again, which on a Sony TV's Mali-T860
+showed no picture at all. `dither` and `tone-mapping` don't. Options a profile sets are replaced where they still hold mpv's
+default.
+
 An app that must set one of the output's names anyway passes it in
 `MpvEngineOptions.extraOptions`, applied after the host's options. The Wayland
 plane's colour names can't be overridden: it rewrites them as the output
