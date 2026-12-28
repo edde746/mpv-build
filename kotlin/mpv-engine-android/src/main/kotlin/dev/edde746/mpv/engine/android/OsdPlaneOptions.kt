@@ -33,9 +33,12 @@ internal fun osdPlaneOptions(socManufacturer: String?, hardware: String, manufac
         if (tv && vendor == "mediatek") put("vo-mediacodec-osd-repeat", "no")
         if (vendor == "amlogic" && !manufacturer.equals("Amazon", ignoreCase = true) ||
             tv && manufacturer.equals("Sony", ignoreCase = true)
-        ) put("vo-mediacodec-letterbox-fill", "no")
+        ) put(LETTERBOX_FILL, "no")
     }
 }
+
+/** Whether the subtitle plane paints the bars around the picture opaque black (mpv-build's option). */
+internal const val LETTERBOX_FILL = "vo-mediacodec-letterbox-fill"
 
 /** A MediaTek part number as Android's hardware name: `mt` and four digits, a letter after some (`mt8695d`). */
 private val MEDIATEK_HARDWARE = Regex("mt\\d{4}[a-z]?")

@@ -49,6 +49,7 @@ import dev.edde746.mpv.engine.MpvUserConfig
 import dev.edde746.mpv.engine.PlaybackOptions
 import dev.edde746.mpv.engine.PlayerEngine
 import dev.edde746.mpv.engine.PlayerEngineListener
+import dev.edde746.mpv.engine.ShownPicture
 import dev.edde746.mpv.engine.SubtitleFrame
 import dev.edde746.mpv.engine.SubtitleStyle
 import dev.edde746.mpv.engine.TrackKind
@@ -203,9 +204,8 @@ public class MpvPlayerEngine(
          */
         private val OBSERVED = listOf(
             "current-vo" to PropertyFormat.String,
-            "dwidth" to PropertyFormat.Int64,
-            "dheight" to PropertyFormat.Int64,
-            "video-out-params/rotate" to PropertyFormat.Int64,
+            // The picture's display size, its turn and its crop, as the output has them (MpvState.shownPicture).
+            "video-out-params" to PropertyFormat.String,
             // A GL vo's render target: what the display gets from it (EngineState.outputDynamicRange).
             "video-target-params" to PropertyFormat.String,
             "osd-dimensions" to PropertyFormat.String,
@@ -341,11 +341,11 @@ public class MpvPlayerEngine(
     @Volatile private var videoLayout = VideoLayout.DEFAULT
 
     // Published by the delivery lane / executor for a (re)binding host.
-    @Volatile private var videoWidth = 0
-    @Volatile private var videoHeight = 0
+    @Volatile private var shownPicture: ShownPicture? = null
 
-    /** The output still has to turn the picture by a quarter ([videoWidth] and [videoHeight] are as it is coded). */
-    @Volatile private var videoSideways = false
+    /** The device's subtitle plane leaves the bars transparent ([osdPlaneOptions]), but for a crop's: [letterboxFilled]. */
+    @Volatile private var transparentLetterbox = false
+    private var letterboxFilled = false
     @Volatile private var gpuVoActive = false
     @Volatile private var surfaceHints = SurfaceHints(sdr = !options.hdrOutput)
 
@@ -1517,7 +1517,7 @@ public class MpvPlayerEngine(
     /** Binds the view that hosts this engine's Surfaces (main thread). Unbinding opens a load still waiting for it. */
     internal fun bindHost(host: MpvVideoView?) {
         this.host = host.takeUnless { released.get() }
-        host?.onVideoSize(videoWidth, videoHeight, videoSideways)
+        shownPicture?.let { host?.onPicture(it) }
         host?.onGpuVo(gpuVoActive)
         host?.onSurfaceHints(surfaceHints)
         host?.onVideoLayout(videoLayout)
@@ -1612,7 +1612,9 @@ public class MpvPlayerEngine(
                 setOption("opengl-es", "yes")
                 setOption("hwdec-codecs", HWDEC_CODECS)
                 val soc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MANUFACTURER.takeUnless { it == Build.UNKNOWN } else null
-                for ((name, value) in osdPlaneOptions(soc, Build.HARDWARE, Build.MANUFACTURER, options.tv)) setOption(name, value)
+                val planeOptions = osdPlaneOptions(soc, Build.HARDWARE, Build.MANUFACTURER, options.tv)
+                for ((name, value) in planeOptions) setOption(name, value)
+                transparentLetterbox = planeOptions[LETTERBOX_FILL] == "no" && LETTERBOX_FILL !in extraOptions
                 for ((name, value) in DECODER_QUEUE_OPTIONS) setOption(name, value)
                 // AV1 film grain stays in the decoder: gpu-next's GLES raster grain renders luma upside-down.
                 setOption("vd-lavc-film-grain", "cpu")
@@ -1829,7 +1831,7 @@ public class MpvPlayerEngine(
             pausedForSurfaceLoss = false
             // Held for a display switch meanwhile: the hold's release plays on.
             if (!synchronized(stateLock) { lifecycle.held }) p.setProperty("pause", false)
-        } else if (videoChanged && appliedGpuVo == null && videoWidth > 0 && p.getFlag("pause") == true) {
+        } else if (videoChanged && appliedGpuVo == null && p.getString("dwidth") != null && p.getFlag("pause") == true) {
             // The video plane shows only what the decoder renders into it: a Surface that arrives while paused (back
             // from Home or a stopped picture-in-picture) stays black until playback goes on. An exact seek to the
             // current position decodes the shown frame into it again.
@@ -1862,6 +1864,14 @@ public class MpvPlayerEngine(
         if (rect == appliedVideoRect) return
         p.setProperty("vo-mediacodec-video-rect", rect)
         appliedVideoRect = rect
+    }
+
+    /** Paints the bars where a crop's cut-off part lies in them, on a device that leaves them transparent ([cropLetterboxFill]). */
+    private fun applyLetterboxFill() {
+        if (!transparentLetterbox) return
+        val fill = cropLetterboxFill(shownPicture?.crop != null, synchronized(stateLock) { lifecycle.state.outputDynamicRange })
+        if (fill == letterboxFilled) return
+        if (mpvCall(LETTERBOX_FILL) { it.setAppProperty(LETTERBOX_FILL, yesNo(fill)) }) letterboxFilled = fill
     }
 
     private fun setGpuVoRequirement(reason: String, active: Boolean) {
@@ -2260,11 +2270,13 @@ public class MpvPlayerEngine(
     private inline fun publish(change: MpvLifecycle.() -> Unit) {
         synchronized(stateLock) {
             val wasTall = lifecycle.state.video?.tall == true
+            val wasOutput = lifecycle.state.outputDynamicRange
             lifecycle.change()
             lifecycle.takeLiveEnd()?.let(::onLiveEnd)
             val state = lifecycle.state
             val tall = state.video?.tall == true
             if (tall != wasTall) host?.onVideoTall(tall)
+            if (transparentLetterbox && state.outputDynamicRange != wasOutput) submit("letterbox fill") { applyLetterboxFill() }
             frameRateVote.onState(state)
             lifecycle.publishable()?.let(::tell)
         }
@@ -2323,14 +2335,14 @@ public class MpvPlayerEngine(
                 "vo-format-rejected" -> if (change.flag() == true) {
                     submit("rejected format route") { setGpuVoRequirement(GpuVoPolicy.REASON_FORMAT_REJECTED, true) }
                 }
-                "dwidth", "dheight", "video-out-params/rotate" -> {
-                    val value = (change as? PropertyChange.Int64)?.value?.toInt() ?: 0
-                    when (change.name) {
-                        "dwidth" -> videoWidth = value
-                        "dheight" -> videoHeight = value
-                        else -> videoSideways = value % 180 == 90
+                "video-out-params" -> {
+                    // Between files, with no output, the last picture keeps its shape.
+                    val picture = MpvState.shownPicture(change.string())
+                    if (picture != null && picture != shownPicture) {
+                        shownPicture = picture
+                        host?.onPicture(picture)
+                        submit("letterbox fill") { applyLetterboxFill() }
                     }
-                    if (videoWidth > 0 && videoHeight > 0) host?.onVideoSize(videoWidth, videoHeight, videoSideways)
                 }
                 "osd-dimensions" -> {
                     // The picture moves within the subtitle plane (a rotation, a new file): lifted subtitles follow.

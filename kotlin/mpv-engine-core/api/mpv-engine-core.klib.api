@@ -1335,6 +1335,34 @@ final class dev.edde746.mpv.engine/NotAFontException : kotlin/Exception { // dev
     constructor <init>() // dev.edde746.mpv.engine/NotAFontException.<init>|<init>(){}[0]
 }
 
+final class dev.edde746.mpv.engine/PictureCrop { // dev.edde746.mpv.engine/PictureCrop|null[0]
+    constructor <init>(kotlin/Int, kotlin/Int, kotlin/Int, kotlin/Int, kotlin/Int, kotlin/Int) // dev.edde746.mpv.engine/PictureCrop.<init>|<init>(kotlin.Int;kotlin.Int;kotlin.Int;kotlin.Int;kotlin.Int;kotlin.Int){}[0]
+
+    final val frameHeight // dev.edde746.mpv.engine/PictureCrop.frameHeight|{}frameHeight[0]
+        final fun <get-frameHeight>(): kotlin/Int // dev.edde746.mpv.engine/PictureCrop.frameHeight.<get-frameHeight>|<get-frameHeight>(){}[0]
+    final val frameWidth // dev.edde746.mpv.engine/PictureCrop.frameWidth|{}frameWidth[0]
+        final fun <get-frameWidth>(): kotlin/Int // dev.edde746.mpv.engine/PictureCrop.frameWidth.<get-frameWidth>|<get-frameWidth>(){}[0]
+    final val height // dev.edde746.mpv.engine/PictureCrop.height|{}height[0]
+        final fun <get-height>(): kotlin/Int // dev.edde746.mpv.engine/PictureCrop.height.<get-height>|<get-height>(){}[0]
+    final val left // dev.edde746.mpv.engine/PictureCrop.left|{}left[0]
+        final fun <get-left>(): kotlin/Int // dev.edde746.mpv.engine/PictureCrop.left.<get-left>|<get-left>(){}[0]
+    final val top // dev.edde746.mpv.engine/PictureCrop.top|{}top[0]
+        final fun <get-top>(): kotlin/Int // dev.edde746.mpv.engine/PictureCrop.top.<get-top>|<get-top>(){}[0]
+    final val width // dev.edde746.mpv.engine/PictureCrop.width|{}width[0]
+        final fun <get-width>(): kotlin/Int // dev.edde746.mpv.engine/PictureCrop.width.<get-width>|<get-width>(){}[0]
+
+    final fun component1(): kotlin/Int // dev.edde746.mpv.engine/PictureCrop.component1|component1(){}[0]
+    final fun component2(): kotlin/Int // dev.edde746.mpv.engine/PictureCrop.component2|component2(){}[0]
+    final fun component3(): kotlin/Int // dev.edde746.mpv.engine/PictureCrop.component3|component3(){}[0]
+    final fun component4(): kotlin/Int // dev.edde746.mpv.engine/PictureCrop.component4|component4(){}[0]
+    final fun component5(): kotlin/Int // dev.edde746.mpv.engine/PictureCrop.component5|component5(){}[0]
+    final fun component6(): kotlin/Int // dev.edde746.mpv.engine/PictureCrop.component6|component6(){}[0]
+    final fun copy(kotlin/Int = ..., kotlin/Int = ..., kotlin/Int = ..., kotlin/Int = ..., kotlin/Int = ..., kotlin/Int = ...): dev.edde746.mpv.engine/PictureCrop // dev.edde746.mpv.engine/PictureCrop.copy|copy(kotlin.Int;kotlin.Int;kotlin.Int;kotlin.Int;kotlin.Int;kotlin.Int){}[0]
+    final fun equals(kotlin/Any?): kotlin/Boolean // dev.edde746.mpv.engine/PictureCrop.equals|equals(kotlin.Any?){}[0]
+    final fun hashCode(): kotlin/Int // dev.edde746.mpv.engine/PictureCrop.hashCode|hashCode(){}[0]
+    final fun toString(): kotlin/String // dev.edde746.mpv.engine/PictureCrop.toString|toString(){}[0]
+}
+
 final class dev.edde746.mpv.engine/PlaybackOptions { // dev.edde746.mpv.engine/PlaybackOptions|null[0]
     constructor <init>(kotlin/String, kotlin/Long, kotlin/Long, kotlin/Boolean, dev.edde746.mpv.engine/DeinterlaceMode = ...) // dev.edde746.mpv.engine/PlaybackOptions.<init>|<init>(kotlin.String;kotlin.Long;kotlin.Long;kotlin.Boolean;dev.edde746.mpv.engine.DeinterlaceMode){}[0]
 
@@ -1526,6 +1554,28 @@ final class dev.edde746.mpv.engine/ShaderDirectories : dev.edde746.mpv.engine/Sh
     final suspend fun delete(kotlin/String) // dev.edde746.mpv.engine/ShaderDirectories.delete|delete(kotlin.String){}[0]
     final suspend fun import(kotlin/String): kotlin/String // dev.edde746.mpv.engine/ShaderDirectories.import|import(kotlin.String){}[0]
     final suspend fun paths(kotlin.collections/List<dev.edde746.mpv.engine/ShaderFile>): kotlin.collections/List<kotlin/String> // dev.edde746.mpv.engine/ShaderDirectories.paths|paths(kotlin.collections.List<dev.edde746.mpv.engine.ShaderFile>){}[0]
+}
+
+final class dev.edde746.mpv.engine/ShownPicture { // dev.edde746.mpv.engine/ShownPicture|null[0]
+    constructor <init>(kotlin/Int, kotlin/Int, kotlin/Boolean = ..., dev.edde746.mpv.engine/PictureCrop? = ...) // dev.edde746.mpv.engine/ShownPicture.<init>|<init>(kotlin.Int;kotlin.Int;kotlin.Boolean;dev.edde746.mpv.engine.PictureCrop?){}[0]
+
+    final val crop // dev.edde746.mpv.engine/ShownPicture.crop|{}crop[0]
+        final fun <get-crop>(): dev.edde746.mpv.engine/PictureCrop? // dev.edde746.mpv.engine/ShownPicture.crop.<get-crop>|<get-crop>(){}[0]
+    final val height // dev.edde746.mpv.engine/ShownPicture.height|{}height[0]
+        final fun <get-height>(): kotlin/Int // dev.edde746.mpv.engine/ShownPicture.height.<get-height>|<get-height>(){}[0]
+    final val sideways // dev.edde746.mpv.engine/ShownPicture.sideways|{}sideways[0]
+        final fun <get-sideways>(): kotlin/Boolean // dev.edde746.mpv.engine/ShownPicture.sideways.<get-sideways>|<get-sideways>(){}[0]
+    final val width // dev.edde746.mpv.engine/ShownPicture.width|{}width[0]
+        final fun <get-width>(): kotlin/Int // dev.edde746.mpv.engine/ShownPicture.width.<get-width>|<get-width>(){}[0]
+
+    final fun component1(): kotlin/Int // dev.edde746.mpv.engine/ShownPicture.component1|component1(){}[0]
+    final fun component2(): kotlin/Int // dev.edde746.mpv.engine/ShownPicture.component2|component2(){}[0]
+    final fun component3(): kotlin/Boolean // dev.edde746.mpv.engine/ShownPicture.component3|component3(){}[0]
+    final fun component4(): dev.edde746.mpv.engine/PictureCrop? // dev.edde746.mpv.engine/ShownPicture.component4|component4(){}[0]
+    final fun copy(kotlin/Int = ..., kotlin/Int = ..., kotlin/Boolean = ..., dev.edde746.mpv.engine/PictureCrop? = ...): dev.edde746.mpv.engine/ShownPicture // dev.edde746.mpv.engine/ShownPicture.copy|copy(kotlin.Int;kotlin.Int;kotlin.Boolean;dev.edde746.mpv.engine.PictureCrop?){}[0]
+    final fun equals(kotlin/Any?): kotlin/Boolean // dev.edde746.mpv.engine/ShownPicture.equals|equals(kotlin.Any?){}[0]
+    final fun hashCode(): kotlin/Int // dev.edde746.mpv.engine/ShownPicture.hashCode|hashCode(){}[0]
+    final fun toString(): kotlin/String // dev.edde746.mpv.engine/ShownPicture.toString|toString(){}[0]
 }
 
 final class dev.edde746.mpv.engine/SkipSegment { // dev.edde746.mpv.engine/SkipSegment|null[0]
@@ -1901,6 +1951,7 @@ final object dev.edde746.mpv.engine/MpvState { // dev.edde746.mpv.engine/MpvStat
     final fun passthroughFormat(kotlin/String?): kotlin/String? // dev.edde746.mpv.engine/MpvState.passthroughFormat|passthroughFormat(kotlin.String?){}[0]
     final fun presentedRateFactor(kotlin/Double?, kotlin/Double?, kotlin/Boolean, kotlin/Boolean): kotlin/Double // dev.edde746.mpv.engine/MpvState.presentedRateFactor|presentedRateFactor(kotlin.Double?;kotlin.Double?;kotlin.Boolean;kotlin.Boolean){}[0]
     final fun presentsFields(kotlin/Double?, kotlin/Double?, kotlin/Boolean): kotlin/Boolean // dev.edde746.mpv.engine/MpvState.presentsFields|presentsFields(kotlin.Double?;kotlin.Double?;kotlin.Boolean){}[0]
+    final fun shownPicture(kotlin/String?): dev.edde746.mpv.engine/ShownPicture? // dev.edde746.mpv.engine/MpvState.shownPicture|shownPicture(kotlin.String?){}[0]
     final fun sideways(kotlin/String?): kotlin/Boolean? // dev.edde746.mpv.engine/MpvState.sideways|sideways(kotlin.String?){}[0]
     final fun standardRate(kotlin/Double?): kotlin/Double? // dev.edde746.mpv.engine/MpvState.standardRate|standardRate(kotlin.Double?){}[0]
     final fun stats(kotlin/Function1<kotlin/String, kotlin/String?>, kotlin/Function1<kotlin/String, kotlin/Double?>, dev.edde746.mpv.engine/MpvState.DisplayMode?, dev.edde746.mpv.engine/AudioRendering? = ...): dev.edde746.mpv.engine/PlaybackStats // dev.edde746.mpv.engine/MpvState.stats|stats(kotlin.Function1<kotlin.String,kotlin.String?>;kotlin.Function1<kotlin.String,kotlin.Double?>;dev.edde746.mpv.engine.MpvState.DisplayMode?;dev.edde746.mpv.engine.AudioRendering?){}[0]

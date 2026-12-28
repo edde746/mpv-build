@@ -47,6 +47,21 @@ class MpvStateTest {
     }
 
     @Test
+    fun theShownPictureIsTheOutputsSizeTurnAndCrop() {
+        val frame = """"pixelformat":"yuv420p","w":1920,"h":1080"""
+        assertEquals(
+            ShownPicture(1800, 880, crop = PictureCrop(1920, 1080, 100, 140, 1800, 880)),
+            MpvState.shownPicture("""{$frame,"dw":1800,"dh":880,"crop-x":100,"crop-y":140,"crop-w":1800,"crop-h":880}"""),
+        )
+        val whole = """"dw":1920,"dh":1080,"crop-x":0,"crop-y":0,"crop-w":1920,"crop-h":1080"""
+        assertEquals(ShownPicture(1920, 1080), MpvState.shownPicture("""{$frame,$whole,"rotate":180}"""), "the whole frame")
+        assertEquals(ShownPicture(1920, 1080, sideways = true), MpvState.shownPicture("""{$frame,$whole,"rotate":90}"""))
+        assertEquals(ShownPicture(1920, 1080), MpvState.shownPicture("""{$frame,"dw":1920,"dh":1080}"""), "no crop reported")
+        assertNull(MpvState.shownPicture(null))
+        assertNull(MpvState.shownPicture("""{"w":1920,"h":1080}"""), "no display size")
+    }
+
+    @Test
     fun blankTrackStringsAreNone() {
         val track = MpvState.tracks("""[{"id":1,"type":"audio","title":"","lang":" ","codec":"","codec-profile":""}]""").single()
         assertEquals(listOf(null, null, null, null), listOf(track.title, track.language, track.codec, track.codecProfile))

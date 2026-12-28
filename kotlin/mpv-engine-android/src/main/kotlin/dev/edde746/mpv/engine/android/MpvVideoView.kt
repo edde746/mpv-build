@@ -10,6 +10,7 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.widget.FrameLayout
 import com.edde746.mpv.VideoRectPolicy
+import dev.edde746.mpv.engine.ShownPicture
 import dev.edde746.mpv.engine.VideoFit
 import dev.edde746.mpv.engine.VideoLayout
 
@@ -21,8 +22,9 @@ import dev.edde746.mpv.engine.VideoLayout
  *
  * On the video plane the video SurfaceView is sized to the picture as the engine's [VideoLayout] lays it out
  * ([VideoRectPolicy]: fitted, cropped to fill, zoomed) and centred, the overflow clipped by the window; the OSD plane
- * stays full size and learns the picture's (signed) bounds. Under a GL vo mpv lays the picture out itself, so the video
- * SurfaceView fills the view and the OSD plane is hidden.
+ * stays full size and learns the picture's (signed) bounds. A picture that is a part of its frame (a container's crop)
+ * keeps those bounds, with the Surface sized to the whole frame ([frameRect]). Under a GL vo mpv lays the picture out
+ * itself, so the video SurfaceView fills the view and the OSD plane is hidden.
  *
  * Main thread only. Bind the engine with [setEngine] before or after the Surfaces exist, and leave it bound through
  * [MpvPlayerEngine.release]: a `surfaceDestroyed` that arrives after the release then still waits for the engine's
@@ -43,17 +45,18 @@ public class MpvVideoView(context: Context) : FrameLayout(context) {
     private var videoSurfaceHeight = 0
     private var osdSurfaceReady = false
 
-    private var videoWidth = 0
-    private var videoHeight = 0
-    private var videoSideways = false
+    private var video: ShownPicture? = null
     private var gpuVo = false
     private var hints = SurfaceHints.NONE
     private var osdFixedSize: PlaneSize? = null
     private var layout = VideoLayout.DEFAULT
 
+    /** The picture's bounds on the plane, as last measured; null under a GL vo and before its size is known. */
+    private var picture: VideoRectPolicy.Rect? = null
+
     // The picture as it shows: a GL vo turns it, the plane shows it as it is coded.
-    private val shownWidth get() = if (gpuVo && videoSideways) videoHeight else videoWidth
-    private val shownHeight get() = if (gpuVo && videoSideways) videoWidth else videoHeight
+    private val shownWidth get() = video?.run { if (gpuVo && sideways) height else width } ?: 0
+    private val shownHeight get() = video?.run { if (gpuVo && sideways) width else height } ?: 0
 
     /**
      * Called when the picture's size as it shows (mpv's display size, turned as the output turns it) changes, and once
@@ -66,13 +69,11 @@ public class MpvVideoView(context: Context) : FrameLayout(context) {
 
     // What the bound engine tells its view ([MpvPlayerEngine.bindHost]), from any thread; applied on the main thread.
 
-    /** mpv's display size of the picture (`dwidth`/`dheight`), and whether the output turns it by a quarter ([sideways]). */
-    internal fun onVideoSize(width: Int, height: Int, sideways: Boolean) {
+    /** The picture as mpv's output has it. */
+    internal fun onPicture(picture: ShownPicture) {
         post {
-            if (width == videoWidth && height == videoHeight && sideways == videoSideways) return@post
-            videoWidth = width
-            videoHeight = height
-            videoSideways = sideways
+            if (picture == video) return@post
+            video = picture
             requestLayout()
         }
     }
@@ -186,19 +187,35 @@ public class MpvVideoView(context: Context) : FrameLayout(context) {
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val params = videoView.layoutParams as LayoutParams
+        params.leftMargin = 0
+        params.topMargin = 0
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-        if (gpuVo) return
+        picture = null
+        val video = video
+        if (gpuVo || video == null) return
         val size = VideoRectPolicy.sizeFor(
             measuredWidth,
             measuredHeight,
-            videoWidth,
-            videoHeight,
+            video.width,
+            video.height,
             panscan = if (layout.fit == VideoFit.COVER) 1f else 0f,
             videoZoomLog2 = layout.videoZoom.toFloat(),
         ) ?: return
+        val left = (measuredWidth - size.width) / 2
+        val top = (measuredHeight - size.height) / 2
+        val picture = VideoRectPolicy.rectFor(measuredWidth, measuredHeight, left, top, left + size.width, top + size.height)
+            ?: return
+        this.picture = picture
+        val frame = video.crop?.let { frameRect(picture, it) } ?: picture
+        val frameWidth = frame.right - frame.left
+        val frameHeight = frame.bottom - frame.top
+        // The layout centres the Surface; the margins move an uneven crop's frame off the centre.
+        params.leftMargin = frame.left - (measuredWidth - frameWidth) / 2
+        params.topMargin = frame.top - (measuredHeight - frameHeight) / 2
         videoView.measure(
-            MeasureSpec.makeMeasureSpec(size.width, MeasureSpec.EXACTLY),
-            MeasureSpec.makeMeasureSpec(size.height, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(frameWidth, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(frameHeight, MeasureSpec.EXACTLY),
         )
     }
 
@@ -232,15 +249,8 @@ public class MpvVideoView(context: Context) : FrameLayout(context) {
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
-        if (videoWidth > 0 && videoHeight > 0) onPictureChanged?.invoke(shownWidth, shownHeight)
-        if (gpuVo) return
-        VideoRectPolicy.rectFor(
-            osdView.width,
-            osdView.height,
-            videoView.left - osdView.left,
-            videoView.top - osdView.top,
-            videoView.right - osdView.left,
-            videoView.bottom - osdView.top,
-        )?.let { engine?.setVideoRect(it) }
+        if (video != null) onPictureChanged?.invoke(shownWidth, shownHeight)
+        val picture = picture ?: return
+        engine?.setVideoRect(video?.crop?.let { uncoveredRect(picture, it) } ?: picture)
     }
 }

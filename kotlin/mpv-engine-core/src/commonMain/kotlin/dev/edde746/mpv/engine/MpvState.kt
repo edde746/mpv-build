@@ -413,6 +413,25 @@ public object MpvState {
 
     private fun sideways(videoParams: JsonObject): Boolean = (videoParams.long("rotate") ?: 0) % 180 == 90L
 
+    /**
+     * The picture of `video-out-params` (`dw`, `dh`, `rotate`, and `crop-x`, `crop-y`, `crop-w`, `crop-h` of its `w` and
+     * `h`: a Matroska `PixelCrop` or mpv's `video-crop`); null before the output is configured.
+     */
+    public fun shownPicture(videoOutParams: String?): ShownPicture? {
+        val params = obj(videoOutParams) ?: return null
+        fun int(name: String) = params.long(name)?.toInt() ?: 0
+        val width = int("dw")
+        val height = int("dh")
+        if (width <= 0 || height <= 0) return null
+        val crop = PictureCrop(int("w"), int("h"), int("crop-x"), int("crop-y"), int("crop-w"), int("crop-h"))
+        return ShownPicture(
+            width = width,
+            height = height,
+            sideways = sideways(params),
+            crop = crop.takeIf { it.width > 0 && it.height > 0 && (it.width != it.frameWidth || it.height != it.frameHeight) },
+        )
+    }
+
     /** `osd-dimensions` (`w`, `h`, and the bands `ml`, `mr`, `mt`, `mb`, 0 when absent); null before an output. */
     public fun osdDimensions(osdDimensions: String?): OsdDimensions? {
         val dimensions = obj(osdDimensions) ?: return null
