@@ -124,6 +124,13 @@ public class MpvVideoView(context: Context) : FrameLayout(context) {
                 videoSurfaceWidth = width
                 videoSurfaceHeight = height
                 engine?.setSurfaceSize(width, height)
+                // A host that lays the view out while its window draws (Compose's AndroidView does) resizes the
+                // SurfaceView after that frame took its pending transactions: on Android 12 and later the new crop and
+                // destination frame then wait for the window's next frame, while the new position goes out with this
+                // one. With nothing else to draw (the controls hidden), the compositor kept scaling the picture to the
+                // old size at the new position until something redrew. Draw once more. Before Android 12 the
+                // SurfaceView applies its geometry at once.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) postInvalidateOnAnimation()
             }
 
             override fun surfaceDestroyed(holder: SurfaceHolder) {
