@@ -32,27 +32,64 @@ one per subtitle change. The render thread already rendered every frame to
 find it unchanged; a repeat adds no upload, only a draw of the composed
 canvas.
 
+--vo-mediacodec-osd-repeat=no keeps the delay and leaves out the repeats,
+for a platform whose video holds its cadence without them. On a MediaTek
+MT9676 TV (Plezy #3431) the swap per video frame is the suspected cause of
+lost video frames while a subtitle track is on; not reproduced on MT8696
+boxes. The option defaults to yes, so a delayed plane repeats unless the
+embedder turns it off.
+
 diff --git a/DOCS/man/vo.rst b/DOCS/man/vo.rst
-index 1dca159..3d7d4c2 100644
+index df6e17f..e2910a8 100644
 --- a/DOCS/man/vo.rst
 +++ b/DOCS/man/vo.rst
-@@ -795,7 +795,10 @@ Available video output drivers are:
+@@ -759,7 +759,17 @@ Available video output drivers are:
      that many display periods after the video's timestamp. Some hardware
      codec paths put the picture on screen a vsync after a GL layer given the
      same timestamp; the embedder supplies the offset it measured. Only the
 -    presentation time is shifted, the rendered pts is not.
 +    presentation time is shifted, the rendered pts is not. A delayed plane
-+    is presented on every video frame, its unchanged content again, rather
-+    than only when the content changes; on Amlogic, updates that arrived
++    is presented on every video frame, unless ``--vo-mediacodec-osd-repeat``
++    is ``no``, rather than only on changes; on Amlogic, updates that arrived
 +    only with a subtitle change made the video judder.
++
++    ``--vo-mediacodec-osd-repeat=<yes|no>`` (default yes) presents a delayed
++    OSD plane (``--vo-mediacodec-osd-vsync-delay`` above 0) on every video
++    frame. With ``no`` the plane is presented only when its content changes,
++    still at the delayed time; for a platform whose video keeps its cadence
++    without the repeats and drops frames to the extra swaps. Without a delay
++    the plane is presented only on changes either way.
  
      ``--vo-mediacodec-letterbox-fill=<yes|no>`` (default yes) fills the OSD
      plane outside the video rectangle opaque black. The OSD Surface spans
 diff --git a/video/out/vo_mediacodec.c b/video/out/vo_mediacodec.c
-index 318e06e..d5ac76c 100644
+index e677515..9537fca 100644
 --- a/video/out/vo_mediacodec.c
 +++ b/video/out/vo_mediacodec.c
-@@ -2735,6 +2735,17 @@ static void stats_tick(struct vo *vo)
+@@ -733,6 +733,7 @@ static struct mp_osd_res mediacodec_osd_geometry(
+ struct mediacodec_opts {
+     char *video_rect;
+     int osd_vsync_delay;
++    bool osd_repeat;
+     bool letterbox_fill;
+     int64_t osd_surface;
+ };
+@@ -745,12 +746,14 @@ static const struct m_sub_options mediacodec_conf = {
+         {"vo-mediacodec-video-rect", OPT_STRING(video_rect)},
+         {"vo-mediacodec-osd-vsync-delay", OPT_INT(osd_vsync_delay),
+             M_RANGE(0, 3)},
++        {"vo-mediacodec-osd-repeat", OPT_BOOL(osd_repeat)},
+         {"vo-mediacodec-letterbox-fill", OPT_BOOL(letterbox_fill)},
+         {0},
+     },
+     .size = sizeof(struct mediacodec_opts),
+     .defaults = &(const struct mediacodec_opts){
+         .video_rect = "",
++        .osd_repeat = true,
+         .letterbox_fill = true,
+     },
+ };
+@@ -2767,6 +2770,19 @@ static void stats_tick(struct vo *vo)
      }
  }
  
@@ -60,40 +97,42 @@ index 318e06e..d5ac76c 100644
 +// video frame, not only when its content changes: on Amlogic, a plane a
 +// refresh behind its picture that updated only with its content put a judder
 +// pair into the video at most updates, and one updated on every frame put in
-+// none.
-+static void osd_set_vsync_delay(struct priv *p, int delay)
++// none. --vo-mediacodec-osd-repeat=no keeps the delay alone, for a platform
++// whose video keeps its cadence either way and loses frames to the swaps.
++static void osd_set_vsync_delay(struct priv *p,
++                                const struct mediacodec_opts *opts)
 +{
-+    p->osd_vsync_delay = delay;
-+    p->osd.repeat_unchanged = delay > 0;
++    p->osd_vsync_delay = opts->osd_vsync_delay;
++    p->osd.repeat_unchanged = opts->osd_vsync_delay > 0 && opts->osd_repeat;
 +}
 +
  static void osd_init(struct vo *vo)
  {
      struct priv *p = vo->priv;
-@@ -2822,7 +2833,7 @@ static int preinit(struct vo *vo)
+@@ -2854,7 +2870,7 @@ static int preinit(struct vo *vo)
      p->osd_surface = opts->osd_surface;
      if (!mediacodec_geometry_parse(opts->video_rect, &p->osd_geometry))
          MP_WARN(vo, "Invalid --vo-mediacodec-video-rect; ignoring geometry.\n");
 -    p->osd_vsync_delay = opts->osd_vsync_delay;
-+    osd_set_vsync_delay(p, opts->osd_vsync_delay);
++    osd_set_vsync_delay(p, opts);
      p->letterbox_fill = opts->letterbox_fill;
      m_config_cache_set_wakeup_cb(p->opts_cache, opts_wakeup, vo);
      vo->hwdec_devs = hwdec_devices_create();
-@@ -3039,7 +3050,7 @@ static void update_opts(struct vo *vo)
+@@ -3071,7 +3087,7 @@ static void update_opts(struct vo *vo)
          p->osd_surface = opts->osd_surface;
          if (geometry_ok)
              p->osd_geometry = geometry;
 -        p->osd_vsync_delay = opts->osd_vsync_delay;
-+        osd_set_vsync_delay(p, opts->osd_vsync_delay);
++        osd_set_vsync_delay(p, opts);
          p->letterbox_fill = opts->letterbox_fill;
          osd_init(vo);
          vo->want_redraw = true;
-@@ -3047,7 +3058,7 @@ static void update_opts(struct vo *vo)
+@@ -3079,7 +3095,7 @@ static void update_opts(struct vo *vo)
      if (!p->osd_threads_created)
          return;
      mp_mutex_lock(&p->osd.lock);
 -    p->osd_vsync_delay = opts->osd_vsync_delay;
-+    osd_set_vsync_delay(p, opts->osd_vsync_delay);
++    osd_set_vsync_delay(p, opts);
      bool changed = geometry_ok &&
                     !mediacodec_geometry_equal(p->osd_geometry, geometry);
      if (changed)

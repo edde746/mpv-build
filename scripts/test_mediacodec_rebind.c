@@ -32,6 +32,7 @@ struct mediacodec_geometry { int width; };
 struct mediacodec_opts {
     char *video_rect;
     int osd_vsync_delay;
+    bool osd_repeat;
     bool letterbox_fill;
     int osd_hdr_brightness;
     int64_t osd_surface;
@@ -179,7 +180,7 @@ int main(void)
 {
     ANativeWindow a = {0}, b = {0};
     struct mediacodec_opts opts = {.video_rect = "1920", .osd_vsync_delay = 2,
-                                   .letterbox_fill = true, .osd_hdr_brightness = 100};
+                                   .osd_repeat = true, .letterbox_fill = true, .osd_hdr_brightness = 100};
     struct m_config_cache cache = {.opts = &opts};
     struct priv p = {.opts_cache = &cache, .osd_surface = (intptr_t)&a,
                      .osd = {.paused = true}, .osd_geometry = {.width = 1920},
@@ -226,10 +227,28 @@ int main(void)
     cache.dirty = true;
     update_opts(&vo);
     assert(!p.osd_threads_created && !p.osd_window && a.refs == 0);
+    // A rebind takes --vo-mediacodec-osd-repeat=no along: the delay stays,
+    // the repeats go.
+    opts.osd_repeat = false;
     opts.osd_surface = (intptr_t)&b;
     cache.dirty = true;
     update_opts(&vo);
     assert(p.osd_threads_created && !p.osd.terminate && b.refs == 1);
+    assert(p.osd_vsync_delay == 2 && !p.osd.repeat_unchanged);
+
+    // On the same surface the repeats follow the option, the delay staying 2.
+    opts.osd_repeat = true;
+    cache.dirty = true;
+    update_opts(&vo);
+    assert(p.osd_vsync_delay == 2 && p.osd.repeat_unchanged && b.refs == 1);
+    opts.osd_repeat = false;
+    cache.dirty = true;
+    update_opts(&vo);
+    assert(p.osd_vsync_delay == 2 && !p.osd.repeat_unchanged && b.refs == 1);
+    opts.osd_repeat = true;
+    cache.dirty = true;
+    update_opts(&vo);
+    assert(p.osd.repeat_unchanged);
 
     // Turning the letterbox fill off at runtime repaints even when the
     // geometry and the subtitles stay put: an unchanged render would never

@@ -61,14 +61,14 @@ index f0c8b897cb..0d61c2d53c 100644
 +++ b/DOCS/man/vo.rst
 @@ -762,7 +762,8 @@ Available video output drivers are:
      presentation time is shifted, the rendered pts is not. A delayed plane
-     is presented on every video frame, its unchanged content again, rather
-     than only when the content changes; on Amlogic, updates that arrived
+     is presented on every video frame, unless ``--vo-mediacodec-osd-repeat``
+     is ``no``, rather than only on changes; on Amlogic, updates that arrived
 -    only with a subtitle change made the video judder.
 +    only with a subtitle change made the video judder. Without a
 +    subtitle track, a plane that has shown nothing yet is left alone.
  
-     ``--vo-mediacodec-letterbox-fill=<yes|no>`` (default yes) fills the OSD
-     plane outside the video rectangle opaque black. The OSD Surface spans
+     ``--vo-mediacodec-osd-repeat=<yes|no>`` (default yes) presents a delayed
+     OSD plane (``--vo-mediacodec-osd-vsync-delay`` above 0) on every video
 diff --git a/sub/osd.c b/sub/osd.c
 index b5b27ca4fa..7dd599c256 100644
 --- a/sub/osd.c

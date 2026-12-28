@@ -19,10 +19,10 @@ from PQ, as over any other HDR video (0258): it was shown unconverted, white as
 grey. The colour properties hosts read are unchanged.
 
 diff --git a/DOCS/man/vo.rst b/DOCS/man/vo.rst
-index 0d61c2d..96ea56d 100644
+index 23e3f8f..aaa7dea 100644
 --- a/DOCS/man/vo.rst
 +++ b/DOCS/man/vo.rst
-@@ -773,6 +773,13 @@ Available video output drivers are:
+@@ -780,6 +780,13 @@ Available video output drivers are:
      Dolby Vision output, so the embedder chooses per device. Takes effect at
      runtime.
  
@@ -100,34 +100,35 @@ index f5c1562..828b4a7 100644
  
  /* Memory management:
 diff --git a/video/out/vo_mediacodec.c b/video/out/vo_mediacodec.c
-index 8566784..ffe4e58 100644
+index 4769e81..f584ec5 100644
 --- a/video/out/vo_mediacodec.c
 +++ b/video/out/vo_mediacodec.c
-@@ -734,6 +734,7 @@ struct mediacodec_opts {
-     char *video_rect;
+@@ -735,6 +735,7 @@ struct mediacodec_opts {
      int osd_vsync_delay;
+     bool osd_repeat;
      bool letterbox_fill;
 +    int osd_hdr_brightness;
      int64_t osd_surface;
  };
  
-@@ -746,12 +747,15 @@ static const struct m_sub_options mediacodec_conf = {
-         {"vo-mediacodec-osd-vsync-delay", OPT_INT(osd_vsync_delay),
+@@ -748,6 +749,8 @@ static const struct m_sub_options mediacodec_conf = {
              M_RANGE(0, 3)},
+         {"vo-mediacodec-osd-repeat", OPT_BOOL(osd_repeat)},
          {"vo-mediacodec-letterbox-fill", OPT_BOOL(letterbox_fill)},
 +        {"vo-mediacodec-osd-hdr-brightness", OPT_INT(osd_hdr_brightness),
 +            M_RANGE(0, 100)},
          {0},
      },
      .size = sizeof(struct mediacodec_opts),
-     .defaults = &(const struct mediacodec_opts){
+@@ -755,6 +758,7 @@ static const struct m_sub_options mediacodec_conf = {
          .video_rect = "",
+         .osd_repeat = true,
          .letterbox_fill = true,
 +        .osd_hdr_brightness = 100,
      },
  };
  #undef OPT_BASE_STRUCT
-@@ -801,16 +805,18 @@ struct priv {
+@@ -804,16 +808,18 @@ struct priv {
      mp_thread osd_present_thread;
      bool osd_threads_created;
      struct osd_ahead osd;
@@ -148,7 +149,7 @@ index 8566784..ffe4e58 100644
      struct osd_cadence cadence;
      uint64_t frame_seq;
      // Whether the prepared and the current frame filed an OSD request, and
-@@ -1341,7 +1347,7 @@ struct osd_gl {
+@@ -1344,7 +1350,7 @@ struct osd_gl {
      // on it, so it must be a real talloc context, never an embedded field.
      struct GL *gl;
      GLuint program;
@@ -157,7 +158,7 @@ index 8566784..ffe4e58 100644
      struct osd_tex texs[OSD_TEX_CACHE];
      int max_tex;                    // GL_MAX_TEXTURE_SIZE
      uint64_t tex_stamp;
-@@ -1390,7 +1396,8 @@ static const char *const osd_vertex_shader =
+@@ -1393,7 +1399,8 @@ static const char *const osd_vertex_shader =
  // Output is premultiplied, as the compositor expects the layer. mode 0:
  // libass alpha atlas tinted by the blend color; mode 1: premultiplied BGRA
  // image subtitles, uploaded as RGBA bytes hence the swizzle; mode 2: a
@@ -167,7 +168,7 @@ index 8566784..ffe4e58 100644
  // The texture coordinates are highp where the GPU has it: a 16-bit float
  // steps by more than a texel past half of a texture over 2048 pixels.
  static const char *const osd_fragment_shader =
-@@ -1402,6 +1409,7 @@ static const char *const osd_fragment_shader =
+@@ -1405,6 +1412,7 @@ static const char *const osd_fragment_shader =
      "precision mediump float;\n"
      "uniform sampler2D u_tex;\n"
      "uniform int u_mode;\n"
@@ -175,7 +176,7 @@ index 8566784..ffe4e58 100644
      "varying UV_PRECISION vec2 v_uv;\n"
      "varying vec4 v_color;\n"
      "void main() {\n"
-@@ -1414,6 +1422,7 @@ static const char *const osd_fragment_shader =
+@@ -1417,6 +1425,7 @@ static const char *const osd_fragment_shader =
      "  } else {\n"
      "    gl_FragColor = t;\n"
      "  }\n"
@@ -183,7 +184,7 @@ index 8566784..ffe4e58 100644
      "}\n";
  
  static GLuint osd_gl_compile(struct vo *vo, struct GL *gl, GLenum type,
-@@ -1549,6 +1558,7 @@ static bool osd_gl_init(struct vo *vo, struct osd_gl *g)
+@@ -1552,6 +1561,7 @@ static bool osd_gl_init(struct vo *vo, struct osd_gl *g)
      g->a_uv = gl->GetAttribLocation(g->program, "a_uv");
      g->a_color = gl->GetAttribLocation(g->program, "a_color");
      g->u_mode = gl->GetUniformLocation(g->program, "u_mode");
@@ -191,7 +192,7 @@ index 8566784..ffe4e58 100644
      gl->Uniform1i(gl->GetUniformLocation(g->program, "u_tex"), 0);
      gl->GetIntegerv(GL_MAX_TEXTURE_SIZE, &g->max_tex);
      if (g->max_tex <= 0)
-@@ -2184,6 +2194,7 @@ static bool osd_comp_batch(struct osd_gl *g, struct osd_comp *c, bool wait)
+@@ -2187,6 +2197,7 @@ static bool osd_comp_batch(struct osd_gl *g, struct osd_comp *c, bool wait)
          }
      }
      gl->Viewport(0, 0, c->w, c->h);
@@ -199,7 +200,7 @@ index 8566784..ffe4e58 100644
      if (first)
          gl->Clear(GL_COLOR_BUFFER_BIT);
  
-@@ -2357,7 +2368,7 @@ static void osd_gl_fill_letterbox(struct osd_gl *g, const struct osd_slot *slot,
+@@ -2360,7 +2371,7 @@ static void osd_gl_fill_letterbox(struct osd_gl *g, const struct osd_slot *slot,
  }
  
  static void osd_gl_draw(struct vo *vo, struct osd_gl *g, const struct osd_slot *slot,
@@ -208,7 +209,7 @@ index 8566784..ffe4e58 100644
  {
      struct priv *p = vo->priv;
      struct GL *gl = g->gl;
-@@ -2385,6 +2396,7 @@ static void osd_gl_draw(struct vo *vo, struct osd_gl *g, const struct osd_slot *
+@@ -2388,6 +2399,7 @@ static void osd_gl_draw(struct vo *vo, struct osd_gl *g, const struct osd_slot *
      osd_comp_pin_live(p, g);
      mp_mutex_unlock(&p->osd.lock);
  
@@ -216,7 +217,7 @@ index 8566784..ffe4e58 100644
      struct osd_comp_key key = osd_comp_key_of(slot);
      struct osd_comp *c = osd_comp_find(g, &key);
      if (c && c->complete && c->w == sw && c->h == sh) {
-@@ -2485,7 +2497,7 @@ static bool osd_gl_needs_repaint(struct osd_gl *g, const struct osd_slot *slot,
+@@ -2488,7 +2500,7 @@ static bool osd_gl_needs_repaint(struct osd_gl *g, const struct osd_slot *slot,
  }
  
  static void osd_present(struct vo *vo, struct osd_gl *g, struct osd_result r,
@@ -225,7 +226,7 @@ index 8566784..ffe4e58 100644
  {
      struct priv *p = vo->priv;
      struct osd_ahead *s = &p->osd;
-@@ -2493,7 +2505,7 @@ static void osd_present(struct vo *vo, struct osd_gl *g, struct osd_result r,
+@@ -2496,7 +2508,7 @@ static void osd_present(struct vo *vo, struct osd_gl *g, struct osd_result r,
      int64_t t_taken = mp_time_ns();
      osd_gl_resolve_probes(vo, g);
      int64_t t_draw0 = mp_time_ns();
@@ -234,7 +235,7 @@ index 8566784..ffe4e58 100644
      int64_t t_draw1 = mp_time_ns();
  
      bool pinned = release.timestamp && g->presentation_time;
-@@ -2647,12 +2659,13 @@ static MP_THREAD_VOID osd_present_thread(void *arg)
+@@ -2650,12 +2662,13 @@ static MP_THREAD_VOID osd_present_thread(void *arg)
                  release.vsync += shift;
          }
          bool fill_letterbox = p->letterbox_fill;
@@ -249,8 +250,8 @@ index 8566784..ffe4e58 100644
  
          mp_mutex_lock(&p->osd.lock);
          // The slot stays held: it is what is on screen, the reference the
-@@ -2799,6 +2812,13 @@ static void osd_set_vsync_delay(struct priv *p, int delay)
-     p->osd.repeat_unchanged = delay > 0;
+@@ -2804,6 +2817,13 @@ static void osd_set_vsync_delay(struct priv *p,
+     p->osd.repeat_unchanged = opts->osd_vsync_delay > 0 && opts->osd_repeat;
  }
  
 +// What the OSD's colours are scaled by. The plane is SDR content; how bright
@@ -263,7 +264,7 @@ index 8566784..ffe4e58 100644
  static void osd_init(struct vo *vo)
  {
      struct priv *p = vo->priv;
-@@ -2817,8 +2837,8 @@ static void osd_init(struct vo *vo)
+@@ -2822,8 +2842,8 @@ static void osd_init(struct vo *vo)
      }
  
      // A rebind starts fresh workers, not a new video decoder. Preserve only
@@ -274,23 +275,23 @@ index 8566784..ffe4e58 100644
      p->osd.log = vo->log;
      p->osd.osd = vo->osd;
      p->osd.formats = osd_gl_formats;
-@@ -2888,6 +2908,7 @@ static int preinit(struct vo *vo)
+@@ -2893,6 +2913,7 @@ static int preinit(struct vo *vo)
          MP_WARN(vo, "Invalid --vo-mediacodec-video-rect; ignoring geometry.\n");
-     osd_set_vsync_delay(p, opts->osd_vsync_delay);
+     osd_set_vsync_delay(p, opts);
      p->letterbox_fill = opts->letterbox_fill;
 +    p->osd_gain = osd_gain(p, opts);
      m_config_cache_set_wakeup_cb(p->opts_cache, opts_wakeup, vo);
      vo->hwdec_devs = hwdec_devices_create();
      p->hwctx = (struct mp_hwdec_ctx){
-@@ -3105,6 +3126,7 @@ static void update_opts(struct vo *vo)
+@@ -3110,6 +3131,7 @@ static void update_opts(struct vo *vo)
              p->osd_geometry = geometry;
-         osd_set_vsync_delay(p, opts->osd_vsync_delay);
+         osd_set_vsync_delay(p, opts);
          p->letterbox_fill = opts->letterbox_fill;
 +        p->osd_gain = osd_gain(p, opts);
          osd_init(vo);
          vo->want_redraw = true;
      }
-@@ -3120,8 +3142,14 @@ static void update_opts(struct vo *vo)
+@@ -3125,8 +3147,14 @@ static void update_opts(struct vo *vo)
          p->letterbox_fill = opts->letterbox_fill;
          changed = true;
      }
@@ -306,7 +307,7 @@ index 8566784..ffe4e58 100644
      if (changed)
          osd_ahead_invalidate(&p->osd, p->osd_pts);
      mp_mutex_unlock(&p->osd.lock);
-@@ -3594,6 +3622,19 @@ static int control(struct vo *vo, uint32_t request, void *data)
+@@ -3599,6 +3627,19 @@ static int control(struct vo *vo, uint32_t request, void *data)
  
  static int reconfig(struct vo *vo, struct mp_image_params *params)
  {

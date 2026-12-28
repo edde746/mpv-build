@@ -9,8 +9,11 @@ import kotlin.math.roundToInt
  * - `vo-mediacodec-osd-vsync-delay=1` on Amlogic and MediaTek TV boxes: their hardware video plane reaches the screen a
  *   refresh after a graphics layer given the same presentation timestamp, so the subtitles led their picture by a
  *   refresh. HDMI captures showed it on an Amlogic S905X4 and a MediaTek MT8696, while a Tegra X1 shows both on the same
- *   refresh, and nothing on the device reports the lag. With the delay the plane is presented on every video frame,
- *   which also keeps Amlogic video from juddering.
+ *   refresh, and nothing on the device reports the lag. On Amlogic the delayed plane is presented on every video frame,
+ *   which keeps its video from juddering.
+ * - `vo-mediacodec-osd-repeat=no` on MediaTek TV boxes and TVs: the delayed plane is presented only when it changes. A
+ *   swap per video frame is the suspected cause of a MediaTek MT9676 TV losing video frames with subtitles on; the
+ *   Google TV Streamer (MT8696) kept its cadence with the delay before the repeats existed.
  * - `vo-mediacodec-letterbox-fill=no` on Amlogic devices but Amazon's: their display pipeline raises opaque black on a
  *   graphics layer in Dolby Vision output and scans a transparent area out black, so the plane's black letterbox fill
  *   came out gray; MediaTek boxes, and the Amlogic Fire TV Cube, need the opaque fill. Sony TVs raise the opaque black
@@ -27,6 +30,7 @@ internal fun osdPlaneOptions(socManufacturer: String?, hardware: String, manufac
     }
     return buildMap {
         if (tv && (vendor == "amlogic" || vendor == "mediatek")) put("vo-mediacodec-osd-vsync-delay", "1")
+        if (tv && vendor == "mediatek") put("vo-mediacodec-osd-repeat", "no")
         if (vendor == "amlogic" && !manufacturer.equals("Amazon", ignoreCase = true) ||
             tv && manufacturer.equals("Sony", ignoreCase = true)
         ) put("vo-mediacodec-letterbox-fill", "no")
