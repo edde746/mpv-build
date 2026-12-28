@@ -125,6 +125,7 @@ internal class VideoPlane private constructor(
     private var eglConfig = MemorySegment.NULL
     private var eglContext = MemorySegment.NULL
     private var eglSurface = MemorySegment.NULL
+    private val surfaceSize = SurfaceSize(::openSurface) { w, h -> Egl.resizeWindow(eglWindow, w, h) }
 
     /** Bits per colour channel of the plane's buffer: 10 (unorm), 16 (float) or 8. */
     var depthBits = 8
@@ -177,8 +178,6 @@ internal class VideoPlane private constructor(
     )
     /** mpv_render_context_render's latest failure, logged once until a render succeeds again. */
     private var renderError = 0
-    private var presentedWidth = 0
-    private var presentedHeight = 0
     private var outputRefresh = 0
 
     /**
@@ -270,8 +269,6 @@ internal class VideoPlane private constructor(
             // preferred_scale, in 120ths.
             Wl.listen(fractionalScale, log) { _, args -> outputScaleChanged(args.uint(0) / 120.0) }
         }
-        eglWindow = Egl.window(surface, 1, 1)
-        eglSurface = Egl.windowSurface(eglDisplay, eglConfig, eglWindow)
         supportsHdr = colorManager.address() != 0L && parametric && perceptual && bt2020 && (pq || hlg) && depthBits >= 10
         if (colorManager.address() != 0L) {
             colorSurface = Wl.request(colorManager, 2, null, surface, newInterface = Protocols["wp_color_management_surface_v1"])
@@ -351,6 +348,24 @@ internal class VideoPlane private constructor(
             return
         }
         error("no EGL config with an OpenGL ES 3 context for the video plane")
+    }
+
+    /** The plane's EGL surface at [w] × [h], current on the plane's thread, in the place of an earlier one. */
+    private fun openSurface(w: Int, h: Int) {
+        closeSurface()
+        eglWindow = Egl.window(surface, w, h)
+        eglSurface = Egl.windowSurface(eglDisplay, eglConfig, eglWindow)
+        check(Egl.makeCurrent(eglDisplay, eglSurface, eglContext)) { "eglMakeCurrent failed: 0x%x".format(Egl.error()) }
+        // Never block this thread on the compositor: the frame callbacks pace it.
+        Egl.swapInterval(eglDisplay, 0)
+    }
+
+    private fun closeSurface() {
+        Egl.releaseCurrent(eglDisplay)
+        if (eglSurface.address() != 0L) Egl.destroySurface(eglDisplay, eglSurface)
+        if (eglWindow.address() != 0L) Egl.destroyWindow(eglWindow)
+        eglSurface = MemorySegment.NULL
+        eglWindow = MemorySegment.NULL
     }
 
     // ---- the UI thread -------------------------------------------------------------------------------------------------
@@ -546,7 +561,7 @@ internal class VideoPlane private constructor(
     fun stats(): Map<String, Any?> {
         val p = preferred
         return linkedMapOf(
-            "frames" to frameCount, "firstFrame" to firstFramePresented, "depthBits" to depthBits, "buffer" to listOf(presentedWidth, presentedHeight),
+            "frames" to frameCount, "firstFrame" to firstFramePresented, "depthBits" to depthBits, "buffer" to listOf(surfaceSize.width, surfaceSize.height),
             "supportsHdr" to supportsHdr, "outputHdr" to outputIsHdr, "hdrAllowed" to hdrAllowed, "toneMapping" to toneMapping.name,
             "described" to hdrActive, "decision" to lastHdrDecision?.let { mapOf("describe" to it.describe, "toneMapInPlayer" to it.toneMapInPlayer, "targetPeak" to it.targetPeakNits) },
             "preferred" to mapOf("valid" to p.valid, "tf" to p.tf, "primaries" to p.primaries, "reference" to p.reference, "targetMax" to p.targetMax, "targetMin" to p.targetMinScaled / 10000.0),
@@ -558,9 +573,9 @@ internal class VideoPlane private constructor(
     // ---- the plane's thread ----------------------------------------------------------------------------------------------
 
     private fun attachOnLoop(core: MpvCore, onMpvThread: (block: () -> Unit) -> Unit) {
-        check(Egl.makeCurrent(eglDisplay, eglSurface, eglContext)) { "eglMakeCurrent failed: 0x%x".format(Egl.error()) }
-        // Never block this thread on the compositor: the frame callbacks pace it.
-        Egl.swapInterval(eglDisplay, 0)
+        // mpv's context is made on a current surface, of whatever size before the plane is laid out.
+        val (w, h) = surfaceLock.withLock { bufferWidth to bufferHeight }
+        surfaceSize.set(w.coerceAtLeast(1), h.coerceAtLeast(1))
         val a = Arena.ofShared().also { renderArena = it }
         val getProcAddress = mpv_opengl_init_params.get_proc_address.allocate({ _, name -> upcall(MemorySegment.NULL) { Egl.procAddress(name) } }, a)
         val init = mpv_opengl_init_params.allocate(a)
@@ -611,10 +626,8 @@ internal class VideoPlane private constructor(
     private fun destroyOnLoop() {
         // Its surfaceLock waits out a geometry call already in it; every later one sees destroyed.
         detachOnLoop()
-        Egl.releaseCurrent(eglDisplay)
-        if (eglSurface.address() != 0L) Egl.destroySurface(eglDisplay, eglSurface)
+        closeSurface()
         if (eglContext.address() != 0L) Egl.destroyContext(eglDisplay, eglContext)
-        if (eglWindow.address() != 0L) Egl.destroyWindow(eglWindow)
         frames.release()
         if (stagedDescription.address() != 0L) Wl.destroy(stagedDescription)
         if (preferredInfo.address() != 0L) Wl.forget(preferredInfo)
@@ -695,7 +708,7 @@ internal class VideoPlane private constructor(
     private fun present(w: Int, h: Int) {
         gate.presenting()
         frameReady = false
-        if (w != presentedWidth || h != presentedHeight) Egl.resizeWindow(eglWindow, w, h)
+        surfaceSize.set(w, h)
         val rc = Arena.ofConfined().use { a ->
             val fbo = mpv_opengl_fbo.allocate(a)
             mpv_opengl_fbo.fbo(fbo, 0)
@@ -744,8 +757,7 @@ internal class VideoPlane private constructor(
             return
         }
         gate.gotFrame()
-        presentedWidth = w
-        presentedHeight = h
+        surfaceSize.presented()
         frameCount++
         Wl.flush(display)
         if (synced || first) commitParent()
