@@ -6,9 +6,9 @@
 //
 // The safety property under test is "never lose a frame anything later
 // references": H.264 by nal_ref_idc, HEVC by sub-layer non-reference type
-// at the highest temporal sub-layer, VP9 and AV1 by refresh_frame_flags,
-// with a VP9 superframe always kept whole. AV1 sheds whole
-// temporal units only: a unit that also carries a hidden frame keeps its
+// at the highest temporal sub-layer, AV1 by refresh_frame_flags; VP9 is never
+// shed, since a VP9 frame leaves state behind outside its reference slots.
+// AV1 sheds whole temporal units only: a unit that also carries a hidden frame keeps its
 // shown one, since every temporal unit has to show a frame. The AV1 corpus
 // is a real SVT-AV1 stream; the coded-bitstream reader is the oracle for what
 // each temporal unit holds, and the shed decision must match it.
@@ -208,56 +208,59 @@ static void test_hevc_in_band_sps(void)
 
 // --- VP9 ---------------------------------------------------------------------
 
-// frame_marker(2)=10 profile(2)=00 show_existing(1) frame_type(1) show_frame(1)
-// error_res(1) [reset_frame_context(2)] refresh_frame_flags(8)
-static const uint8_t vp9_shown_nonref[]   = { 0x86, 0x00, 0x00, 0x00 }; // type=1 show=1 er=0 reset=00 refresh=0
-static const uint8_t vp9_shown_ref[]      = { 0x86, 0x00, 0x40, 0x00 }; // refresh bit 0 set (bits 10..17)
-static const uint8_t vp9_key[]            = { 0x82, 0x49, 0x83, 0x42 }; // frame_type=0
-static const uint8_t vp9_show_existing[]  = { 0x88, 0x00, 0x00, 0x00 };
-static const uint8_t vp9_hidden[]         = { 0x84, 0x00, 0x40, 0x00 }; // show_frame=0
-static const uint8_t vp9_er_nonref[]      = { 0x87, 0x00, 0x00, 0x00 }; // error_resilient=1: refresh at bits 8..15
-static const uint8_t vp9_er_ref[]         = { 0x87, 0x01, 0x00, 0x00 };
+// Every VP9 packet goes to the codec whole, the shown frames that refresh no
+// reference slot included: the next frame still takes the last one's motion
+// vectors, segmentation map and loop filter deltas, and the saved
+// probabilities it may refresh.
+// frame_marker(2)=10 profile(2) [reserved_zero(1) for profile 3]
+// show_existing(1) frame_type(1) show_frame(1) error_res(1)
+// [reset_frame_context(2)] refresh_frame_flags(8)
+static const uint8_t vp9_shown_nonref[] = { 0x86, 0x00, 0x00, 0x00 }; // type=1 show=1 er=0 refresh=0
+static const uint8_t vp9_er_nonref[]    = { 0x87, 0x00, 0x00, 0x00 }; // error resilient, refresh=0
+static const uint8_t vp9_p2_nonref[]    = { 0x96, 0x00, 0x00, 0x00 }; // profile 2, refresh=0
+static const uint8_t vp9_p3_nonref[]    = { 0xb3, 0x00, 0x00, 0x00 }; // profile 3, reserved_zero, refresh=0
+static const uint8_t vp9_shown_ref[]    = { 0x86, 0x00, 0x40, 0x00 }; // refresh bit 0 set
+static const uint8_t vp9_key[]          = { 0x82, 0x49, 0x83, 0x42 }; // frame_type=0
+static const uint8_t vp9_show_existing[] = { 0x88 };
+static const uint8_t vp9_hidden[]       = { 0x84, 0x00, 0x40, 0x00 }; // show_frame=0
+// A superframe of two 4-byte frames (refresh=0, then a reference) and its index.
+static const uint8_t vp9_superframe[] = {
+    0x86, 0x00, 0x00, 0x00, 0x86, 0x00, 0x40, 0x00, 0xc1, 0x04, 0x04, 0xc1,
+};
+// The start of a libvpx two-layer real-time stream's layer-1 frame: shown, no
+// reference refreshed, its probabilities saved (refresh_frame_context=1).
+static const uint8_t vp9_libvpx_layer1[] = {
+    0x86, 0x00, 0x00, 0x92, 0xf1, 0x11, 0x3f, 0x06, 0x00, 0x53, 0x7f, 0x91, 0xf8, 0xbf, 0x77, 0xd1,
+};
 
 static void test_vp9(void)
 {
+    static const struct { const uint8_t *data; int size; const char *what; } frames[] = {
+        { vp9_shown_nonref, sizeof(vp9_shown_nonref), "shown frame refreshing no reference" },
+        { vp9_er_nonref, sizeof(vp9_er_nonref), "error-resilient frame refreshing no reference" },
+        { vp9_p2_nonref, sizeof(vp9_p2_nonref), "profile 2 frame refreshing no reference" },
+        { vp9_p3_nonref, sizeof(vp9_p3_nonref), "profile 3 frame refreshing no reference" },
+        { vp9_shown_ref, sizeof(vp9_shown_ref), "reference frame" },
+        { vp9_key, sizeof(vp9_key), "key frame" },
+        { vp9_show_existing, sizeof(vp9_show_existing), "show_existing_frame" },
+        { vp9_hidden, sizeof(vp9_hidden), "hidden frame" },
+        { vp9_superframe, sizeof(vp9_superframe), "superframe" },
+        { vp9_libvpx_layer1, sizeof(vp9_libvpx_layer1), "libvpx layer-1 frame" },
+        { vp9_shown_nonref, 1, "truncated header" },
+    };
     AVCodecContext avctx = { .codec_id = AV_CODEC_ID_VP9 };
     MediaCodecShedContext sh;
     AVPacket *pkt = av_packet_alloc();
-    uint8_t sf[64];
-    int n;
 
-    CHECK(ff_mediacodec_shed_vp9_droppable(vp9_shown_nonref, 4) == 1, "vp9: shown inter frame refreshing nothing");
-    CHECK(ff_mediacodec_shed_vp9_droppable(vp9_shown_ref, 4) == 0, "vp9: refresh_frame_flags != 0 is kept");
-    CHECK(ff_mediacodec_shed_vp9_droppable(vp9_key, 4) == 0, "vp9: key frame is kept");
-    CHECK(ff_mediacodec_shed_vp9_droppable(vp9_show_existing, 4) == 0, "vp9: show_existing_frame is kept");
-    CHECK(ff_mediacodec_shed_vp9_droppable(vp9_hidden, 4) == 0, "vp9: hidden frame is kept");
-    CHECK(ff_mediacodec_shed_vp9_droppable(vp9_er_nonref, 4) == 1, "vp9: error-resilient shown non-ref");
-    CHECK(ff_mediacodec_shed_vp9_droppable(vp9_er_ref, 4) == 0, "vp9: error-resilient reference is kept");
-    CHECK(ff_mediacodec_shed_vp9_droppable(vp9_shown_nonref, 1) == 0, "vp9: truncated header is kept");
-
-    // A plain frame packet is emptied.
-    ff_mediacodec_shed_init(&sh, &avctx);
-    av_new_packet(pkt, 4);
-    memcpy(pkt->data, vp9_shown_nonref, 4);
-    CHECK(ff_mediacodec_shed_packet(&sh, &avctx, pkt) == 1 && pkt->size == 0, "vp9: single non-ref frame packet emptied (size %d)", pkt->size);
-    ff_mediacodec_shed_uninit(&sh);
-
-    // A superframe is kept whatever its frames are.
-    n = 0;
-    memcpy(sf + n, vp9_shown_nonref, 4); n += 4;
-    memcpy(sf + n, vp9_shown_ref, 4); n += 4;
-    sf[n++] = 0xc1; sf[n++] = 4; sf[n++] = 4; sf[n++] = 0xc1;
-    CHECK(ff_mediacodec_shed_vp9_droppable(sf, n) == 0, "vp9: a superframe is kept");
-
-    // So is one whose 4-byte sizes only add up to the packet modulo 2^32.
-    {
-        static const uint8_t wrapping[] = {
-            0x86, 0x00, 0x00, 0x00,
-            0xd9, 0x00, 0x00, 0x00, 0xc0, 0x04, 0x00, 0x00, 0x40, 0xd9,
-        };
-        CHECK(ff_mediacodec_shed_vp9_droppable(wrapping, sizeof(wrapping)) == 0, "vp9: wrapping superframe sizes are kept");
+    CHECK(ff_mediacodec_shed_init(&sh, &avctx) == 0, "vp9: init");
+    for (int i = 0; i < FF_ARRAY_ELEMS(frames); i++) {
+        av_new_packet(pkt, frames[i].size);
+        memcpy(pkt->data, frames[i].data, frames[i].size);
+        CHECK(ff_mediacodec_shed_packet(&sh, &avctx, pkt) == 0 && pkt->size == frames[i].size,
+              "vp9: %s passes untouched (size %d)", frames[i].what, pkt->size);
+        av_packet_unref(pkt);
     }
-
+    ff_mediacodec_shed_uninit(&sh);
     av_packet_free(&pkt);
 }
 

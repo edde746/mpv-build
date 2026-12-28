@@ -305,7 +305,7 @@ header says what it covers. "PR" is `ci.yml`, "main" is `publish.yml`.
 | `test_mediacodec_rebind.sh` | OSD surface retirement without rebuilding the decoder; a letterbox-fill change repaints (patch 0143); the HDR brightness follows the video's transfer (0160) | PR, main |
 | `test_mediacodec_rendered.sh` | the rendered-frame feedback ring | PR, main |
 | `test_mediacodec_reorder.sh` | presentation-order recovery (patch 0026) | PR, main |
-| `test_mediacodec_shed.sh` | pre-decode frame shedding for H.264, HEVC, VP9 and AV1 | PR, main |
+| `test_mediacodec_shed.sh` | pre-decode frame shedding for H.264, HEVC and AV1; VP9 packets pass untouched | PR, main |
 | `test_mediacodec_surface.sh` | the devices a decoder's output surface is not swapped on, and the stop before a decoder's release on Android 11 and 12 (FFmpeg patches 0110, 0115) | PR, main |
 | `test_mediacodec_timing.sh` | vo_mediacodec cadence, vsync snapping, release timing, present stats, and a settled OSD left without requests (0153) | PR, main |
 | `test_mediacodec_vsync.sh` | the Choreographer vsync sampler against Android 11's behaviour | PR, main |

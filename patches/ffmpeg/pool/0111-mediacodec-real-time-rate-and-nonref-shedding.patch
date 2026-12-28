@@ -3,9 +3,10 @@ Subject: [PATCH] avcodec/mediacodec: real-time rates, and shed non-reference fra
 A hardware decoder decodes everything it is handed, so a player that falls
 behind cannot catch up by discarding frames afterwards. With skip_frame at
 AVDISCARD_NONREF or above, take the shown frames nothing references out of
-the input (mediacodec_shed.c: H.264, HEVC, VP9 and AV1), and report how many
+the input (mediacodec_shed.c: H.264, HEVC and AV1), and report how many
 were shed and how many of those the codec's output has yet to pass
-(av_mediacodec_input_drop_stats), so the host does not ask twice.
+(av_mediacodec_input_drop_stats), so the host does not ask twice. VP9 is
+never shed: a VP9 frame leaves state behind outside its reference slots.
 
 frame_rate passes the stream's rate as the format's frame-rate key, and
 av_mediacodec_set_operating_rate() re-declares the operating rate of a
@@ -150,7 +151,7 @@ new file mode 100644
 index 0000000..9f0907c
 --- /dev/null
 +++ b/libavcodec/mediacodec_shed.c
-@@ -0,0 +1,462 @@
+@@ -0,0 +1,390 @@
 +/*
 + * Android MediaCodec pre-decode frame shedding
 + *
@@ -331,78 +332,6 @@ index 0000000..9f0907c
 +        }
 +    }
 +    return slices > 0;
-+}
-+
-+// --- VP9 -----------------------------------------------------------------------
-+
-+typedef struct ShedBits {
-+    const uint8_t *data;
-+    int size;
-+    int pos; // in bits
-+} ShedBits;
-+
-+static unsigned shed_bits_read(ShedBits *b, int n, int *ok)
-+{
-+    unsigned v = 0;
-+    while (n-- > 0) {
-+        if (b->pos >= b->size * 8) {
-+            *ok = 0;
-+            return 0;
-+        }
-+        v = (v << 1) | ((b->data[b->pos >> 3] >> (7 - (b->pos & 7))) & 1);
-+        b->pos++;
-+    }
-+    return v;
-+}
-+
-+// Whether a superframe index (Annex B of the VP9 spec) trails the packet: a
-+// marker byte, the sizes of the frames it lists, the same marker. The sizes
-+// are not looked at.
-+static int vp9_has_superframe_index(const uint8_t *data, int size)
-+{
-+    int marker, index_size;
-+
-+    if (size < 1)
-+        return 0;
-+    marker = data[size - 1];
-+    if ((marker & 0xe0) != 0xc0)
-+        return 0;
-+    index_size = 2 + (((marker >> 3) & 3) + 1) * ((marker & 7) + 1);
-+    return size >= index_size && data[size - index_size] == marker;
-+}
-+
-+// Whether the packet is one shown inter frame that refreshes no reference
-+// slot: uncompressed_header() up to refresh_frame_flags, which for a shown
-+// non-intra frame follows reset_frame_context directly. A superframe carries
-+// hidden reference frames beside its shown one and is kept.
-+int ff_mediacodec_shed_vp9_droppable(const uint8_t *data, int size)
-+{
-+    ShedBits b = { data, size, 0 };
-+    int ok = 1, profile, frame_type, show_frame, error_resilient;
-+    unsigned refresh;
-+
-+    if (vp9_has_superframe_index(data, size))
-+        return 0;
-+    if (shed_bits_read(&b, 2, &ok) != 2 || !ok)  // frame_marker
-+        return 0;
-+    profile  = shed_bits_read(&b, 1, &ok);
-+    profile |= shed_bits_read(&b, 1, &ok) << 1;
-+    if (profile == 3 && shed_bits_read(&b, 1, &ok)) // reserved_zero
-+        return 0;
-+    if (shed_bits_read(&b, 1, &ok))                 // show_existing_frame
-+        return 0;
-+    frame_type      = shed_bits_read(&b, 1, &ok);
-+    show_frame      = shed_bits_read(&b, 1, &ok);
-+    error_resilient = shed_bits_read(&b, 1, &ok);
-+    if (!ok || frame_type == 0 || !show_frame)      // key frame; hidden frame
-+        return 0;
-+    // intra_only is only signalled for hidden frames, so this shown inter
-+    // frame reads reset_frame_context (unless error resilient) and then
-+    // refresh_frame_flags.
-+    if (!error_resilient)
-+        shed_bits_read(&b, 2, &ok);
-+    refresh = shed_bits_read(&b, 8, &ok);
-+    return ok && refresh == 0;
 +}
 +
 +#if CONFIG_AV1_MEDIACODEC_DECODER
@@ -603,9 +532,9 @@ index 0000000..9f0907c
 +        droppable = ff_mediacodec_shed_hevc_droppable(pkt->data, pkt->size,
 +                                                      sh->hevc_max_sub_layers_minus1);
 +        break;
-+    case AV_CODEC_ID_VP9:
-+        droppable = ff_mediacodec_shed_vp9_droppable(pkt->data, pkt->size);
-+        break;
++    // VP9 is never shed: whatever its refresh flags, the next frame takes the
++    // last decoded one's motion vectors, segmentation map, loop filter deltas
++    // and saved probabilities, which an error-resilient frame resets.
 +    default:
 +        break;
 +    }
@@ -652,14 +581,15 @@ index 0000000..383fd87
 + * AVDiscard: MediaCodec decodes everything it is handed. The only way to
 + * spend less decoder time is to hand it less. These helpers pick out the
 + * access units whose only frame is a shown one that no later frame can
-+ * reference -- a frame that refreshes no reference slot (AV1, VP9), a
++ * reference -- a frame that refreshes no reference slot (AV1), a
 + * nal_ref_idc == 0 picture (H.264), or a sub-layer non-reference picture of
 + * the highest temporal sub-layer (HEVC). Not decoding such a frame cannot
 + * corrupt anything that follows; that is the whole safety argument, so
 + * every helper fails open: anything it does not fully understand is kept.
 + *
-+ * Only whole packets are shed: a VP9 superframe or an AV1 temporal unit that
-+ * also carries hidden frames goes to the codec as it is (see av1_shed).
++ * Only whole packets are shed: an AV1 temporal unit that also carries hidden
++ * frames goes to the codec as it is (see av1_shed). VP9 has no such frame (see
++ * ff_mediacodec_shed_packet).
 + */
 +
 +typedef struct MediaCodecShedContext {
@@ -703,7 +633,6 @@ index 0000000..383fd87
 +                                        int *max_sub_layers_minus1);
 +int ff_mediacodec_shed_hevc_droppable(const uint8_t *data, int size,
 +                                      int max_sub_layers_minus1);
-+int ff_mediacodec_shed_vp9_droppable(const uint8_t *data, int size);
 +
 +#endif /* AVCODEC_MEDIACODEC_SHED_H */
 diff --git a/libavcodec/mediacodec_wrapper.h b/libavcodec/mediacodec_wrapper.h
