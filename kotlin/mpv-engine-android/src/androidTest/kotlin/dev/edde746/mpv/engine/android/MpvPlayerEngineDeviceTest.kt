@@ -386,6 +386,23 @@ class MpvPlayerEngineDeviceTest {
     }
 
     /**
+     * An engine made with passthrough has the route's formats in `audio-spdif` before its first load: mpv opens the
+     * file's audio with them, instead of reopening it for a list that came after the open.
+     */
+    @Test
+    fun passthroughFromTheStartListsTheRoutesFormatsBeforeTheFirstLoad() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val fresh = MpvPlayerEngine(context, AndroidEngineOptions { extraOptions = mapOf("ao" to "null"); audioPassthrough = true })
+        try {
+            // The executor is serial: this read runs after the engine's start and before any load.
+            val read = fresh.properties(listOf("audio-spdif"), timeoutMs = 10_000)
+            assertEquals(supportedPassthroughCodecs(context).joinToString(","), read["audio-spdif"], "mpv's audio-spdif: $read")
+        } finally {
+            fresh.release()
+        }
+    }
+
+    /**
      * An mpv that doesn't start (here an option it refuses; on a device, EGL or mpv's own start failing) fails every
      * load with that reason: the player shows the error instead of buffering for good.
      */

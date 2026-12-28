@@ -57,6 +57,15 @@ public class AndroidEngineOptions private constructor(builder: Builder) {
      */
     public val dolbyVisionOutput: Boolean = builder.dolbyVisionOutput
 
+    /**
+     * Whether compressed audio goes out undecoded as playback starts: the engine reads the route's formats
+     * ([supportedPassthroughCodecs]) before the first file opens, as [MpvPlayerEngine.setAudioPassthrough] with them
+     * would set them, and the app's later calls follow the route. Without it the first call's formats came once mpv had
+     * opened the file's audio, which mpv then reopened: the picture stood still for most of a second after its first
+     * frames.
+     */
+    public val audioPassthrough: Boolean = builder.audioPassthrough
+
     /** What Dolby Vision Profile 7 becomes as playback starts ([MpvPlayerEngine.setDolbyVisionConversion]). */
     public val dolbyVisionConversion: DolbyVisionConversion = builder.dolbyVisionConversion
 
@@ -94,6 +103,7 @@ public class AndroidEngineOptions private constructor(builder: Builder) {
         public var subtitleFonts: AndroidSubtitleFonts? = null
         public var osdRenderScale: Double = 1.0
         public var hdrOutput: Boolean = true
+        public var audioPassthrough: Boolean = false
         public var dolbyVisionOutput: Boolean = true
         public var dolbyVisionConversion: DolbyVisionConversion = DolbyVisionConversion.AUTO
         public var hdrToSdr: HdrToSdr = HdrToSdr.PLAYER

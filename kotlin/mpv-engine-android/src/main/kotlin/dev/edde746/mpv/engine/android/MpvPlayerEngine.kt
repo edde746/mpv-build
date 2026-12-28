@@ -401,14 +401,17 @@ public class MpvPlayerEngine(
     /** The route's passthrough formats as last reported ([setAudioPassthrough]), for `audio-spdif`. */
     private var passthroughCodecs = emptyList<String>()
 
+    /** The engine writes `audio-spdif`: neither mpv.conf nor [extraOptions] set it. */
+    private val spdifOwned = userConfig.appWrites("audio-spdif") && "audio-spdif" !in extraOptions
+
     /**
      * The audio options and the speed, applied in an order that never hands a bitstream to the filter, a fold or
      * another speed (executor).
      */
     private val audio = AudioStateReconciler(
         normalizationFilter = ANDROID_LOUDNESS_NORMALIZATION_FILTER,
-        // None where mpv.conf lists its own, which stay: the app's passthrough is then never in effect.
-        codecs = { if (userConfig.appWrites("audio-spdif")) passthroughCodecs.joinToString(",") else "" },
+        // None where mpv.conf or extraOptions set it, which stay: the app's passthrough is then never in effect.
+        codecs = { if (spdifOwned) passthroughCodecs.joinToString(",") else "" },
         warn = { message, e -> log.w(TAG, e) { "mpv $message" } },
     ) { name, value ->
         // The speed is the player's own; the filter, the channels and passthrough yield to mpv.conf's.
@@ -1390,9 +1393,10 @@ public class MpvPlayerEngine(
      * ([supportedPassthroughCodecs] reads them from the device); empty decodes everything. mpv's `audio-spdif` lists
      * them while the audio is neither normalized, mixed down to stereo nor played at another speed than 1, which need
      * decoded PCM: while normalized, a route that changes its formats mid-playback leaves `audio-spdif` empty, so no
-     * bitstream reaches the `af` filter. A change while playing reopens the audio output. Whether the playing audio
-     * goes out undecoded is [EngineState.audioPassthrough], from the output's format: mpv decodes a codec the list
-     * doesn't name, and falls back to decoding when AudioTrack refuses the bitstream.
+     * bitstream reaches the `af` filter. A change while playing reopens the audio output, and the video waits for it;
+     * [AndroidEngineOptions.audioPassthrough] has the route's formats in place before the first file opens. Whether the
+     * playing audio goes out undecoded is [EngineState.audioPassthrough], from the output's format: mpv decodes a codec
+     * the list doesn't name, and falls back to decoding when AudioTrack refuses the bitstream.
      */
     public fun setAudioPassthrough(codecs: List<String>) {
         submit("audio passthrough") {
@@ -1654,6 +1658,11 @@ public class MpvPlayerEngine(
             }
             player = p
             volumeMax = p.getDouble("volume-max") ?: options.volumeMax
+            // Before any load reaches this executor: the first file opens its audio with the route's formats.
+            if (options.audioPassthrough && spdifOwned) {
+                passthroughCodecs = supportedPassthroughCodecs(appContext)
+                reconcileAudio(audio.requestPassthrough(passthroughCodecs.isNotEmpty()))
+            }
             // mpv.conf's effective value, before any file has a decoder to re-create.
             remapAutomaticHwdec(p)
             event("started") { it.onStarted() }
