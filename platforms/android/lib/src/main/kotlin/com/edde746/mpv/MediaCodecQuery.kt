@@ -49,12 +49,23 @@ object MediaCodecQuery {
     }
 
     /**
-     * Whether a hardware `video/avc` decoder advertises H.264 High 10 (Hi10P). Decoders that do not advertise it either
-     * refuse the stream (what mpv's and FFmpeg's MediaCodec path sees) or, on some SoCs, accept it and render garbage.
+     * Whether a hardware `video/avc` decoder decodes H.264 High 10 (Hi10P): one that advertises it, or MediaTek's
+     * ([decodesUnlistedAvcHigh10]). Any other either refuses the stream (what mpv's and FFmpeg's MediaCodec path sees)
+     * or, on some SoCs, accepts it and renders garbage.
      */
     val hardwareAvcHigh10: Boolean by lazy {
-        hasHardwareProfile("video/avc", MediaCodecInfo.CodecProfileLevel.AVCProfileHigh10)
+        hasHardwareProfile("video/avc", MediaCodecInfo.CodecProfileLevel.AVCProfileHigh10) ||
+            findHardwareDecoder("video/avc") { info, _ -> decodesUnlistedAvcHigh10(info.name, Build.VERSION.SDK_INT) } != null
     }
+
+    /**
+     * Whether the decoder [name] decodes H.264 High 10 without advertising it: MediaTek's from Android 11 on. It does on
+     * a Fire TV (MT8696) and a Philips OLED807 (MT5895, plezy#3441); older ones refuse the stream (MT5891) or show green
+     * (MT8695). Nothing the platform reports tells a right picture from a wrong one: Amlogic's decoder takes the stream
+     * without an error too, and shows wrong colours (plezy#2065). FFmpeg patch 0116 opens the decoder by the same rule.
+     */
+    internal fun decodesUnlistedAvcHigh10(name: String, sdkInt: Int): Boolean =
+        sdkInt >= Build.VERSION_CODES.R && name == "OMX.MTK.VIDEO.DECODER.AVC"
 
     /** Whether a hardware `video/hevc` decoder advertises Main 10 (plain or with HDR10/HDR10+ metadata). */
     val hardwareHevcMain10: Boolean by lazy {

@@ -297,6 +297,7 @@ header says what it covers. "PR" is `ci.yml`, "main" is `publish.yml`.
 | `test_mediacodec_flush.sh` | when a flush reaches the codec | PR, main |
 | `test_mediacodec_geometry.sh` | vo_mediacodec geometry (patch 0100) | main |
 | `test_mediacodec_hdr.sh` | static HDR metadata on decoded frames: units, ranges, malformed descriptors, the decoder's over the container's (FFmpeg patch 0040) | PR, main |
+| `test_mediacodec_high10.sh` | which decoder gets H.264 High 10 without listing it, and never to read its pictures back (FFmpeg patch 0116) | PR, main |
 | `test_mediacodec_input.sh` | an access unit too large for its input buffer is dropped whole | PR, main |
 | `test_mediacodec_letterbox.sh` | the OSD plane's letterbox fill, its repaint after a resize, and composing without memory for a canvas | PR, main |
 | `test_mediacodec_osd.sh` | the shared subtitle render-ahead pipeline (patch 0031), a delayed plane repeating an unchanged frame (0214), and when a static OSD is settled (0153) | main |

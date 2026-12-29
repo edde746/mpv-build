@@ -67,6 +67,25 @@ class MediaCodecQueryTest {
     }
 
     @Test
+    fun onlyMediatekFromAndroid11DecodesHigh10WithoutAdvertisingIt() {
+        assertTrue(MediaCodecQuery.decodesUnlistedAvcHigh10("OMX.MTK.VIDEO.DECODER.AVC", 30))
+        assertTrue(MediaCodecQuery.decodesUnlistedAvcHigh10("OMX.MTK.VIDEO.DECODER.AVC", 34))
+        // MT5891 on Android 8 refuses the stream; MT8695 on Android 7 shows green.
+        assertFalse(MediaCodecQuery.decodesUnlistedAvcHigh10("OMX.MTK.VIDEO.DECODER.AVC", 29))
+        // Wrong colours without an error on Amlogic (plezy#2065), a refusal on the others.
+        listOf(
+            "c2.amlogic.avc.decoder",
+            "OMX.amlogic.avc.decoder.awesome",
+            "OMX.Nvidia.h264.decode",
+            "c2.exynos.h264.decoder",
+            "OMX.MTK.VIDEO.DECODER.AVC.secure",
+            "OMX.MTK.VIDEO.DECODER.HEVC",
+        ).forEach { name ->
+            assertFalse("expected software decode: $name", MediaCodecQuery.decodesUnlistedAvcHigh10(name, 34))
+        }
+    }
+
+    @Test
     fun mapsGatedCodecsToTheMimeTypesDecodersAdvertise() {
         assertEquals(
             mapOf("hevc" to true, "av1" to true),

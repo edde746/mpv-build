@@ -1,0 +1,134 @@
+Subject: [PATCH] avcodec/mediacodec: H.264 High 10 on MediaTek's decoder
+
+MediaTek's H.264 decoder does not list High 10 on every TV that decodes it.
+0006 keeps an unlisted High 10 stream from any decoder, since most of them
+refuse it and Amlogic's puts out wrong colours without an error
+(plezy#2065), so those TVs decoded it in software, where 1080p is too slow
+(plezy#3441, a Philips OLED807).
+
+Take OMX.MTK.VIDEO.DECODER.AVC for it from Android 11 on. On a Fire TV
+(MT8696) it gives the right picture on a Surface at 1280x720, 1920x804 and
+1920x1080, levels 3.1 to 5.1, with and without B-frames. Read back into
+memory, the same decoder scrambles the chroma of a 1920x1080 picture, so
+without a Surface the stream stays refused. Nothing in the decoder's output
+format tells right from wrong. A decoder that refuses the stream reports an
+error on its first packets, and the player goes on in software.
+
+0006 left two ways to any decoder for a profile that has to be listed: a
+decoder that lists no profile at all, and the NDK, which opens one by type
+where no name was found. Both are closed.
+
+MediaCodecQuery routes files by the same rule.
+scripts/test_mediacodec_high10.c covers it. Drop when MediaTek's decoders
+list the profile, or none of those TVs is left.
+
+diff --git a/libavcodec/mediacodec_wrapper.c b/libavcodec/mediacodec_wrapper.c
+index 2a0eba1..6d2fc7e 100644
+--- a/libavcodec/mediacodec_wrapper.c
++++ b/libavcodec/mediacodec_wrapper.c
+@@ -511,11 +511,18 @@ int ff_AMediaCodecProfile_getProfileFromAVCodecContext(AVCodecContext *avctx)
+     return -1;
+ }
+ 
++// MediaTek's decoder decodes H.264 High 10 without listing it, from Android 11
++// on. Older ones refuse the stream or put out green.
++static int decodes_unlisted_high10(const char *name, int sdk_int)
++{
++    return sdk_int >= 30 && !strcmp(name, "OMX.MTK.VIDEO.DECODER.AVC");
++}
++
+ // Whether only a decoder that lists the profile may be given the stream. The
+ // H.264 profiles past High code samples (over 8 bits, 4:2:2 or 4:4:4) that a
+ // decoder of the usual ones cannot decode, and one fed them anyway may put
+ // out garbage without an error.
+-static int profile_needs_listing(const char *mime, int profile)
++int ff_AMediaCodecProfile_needsListing(const char *mime, int profile)
+ {
+     return !strcmp(mime, "video/avc") &&
+            (profile == 0x10 ||  // AVCProfileHigh10
+@@ -650,7 +657,8 @@ char *ff_AMediaCodecList_getCodecNameByType(const char *mime, int profile, int e
+             }
+ 
+             profile_count = profile_levels ? (*env)->GetArrayLength(env, profile_levels) : 0;
+-            if (!profile_count && !exact_profile) {
++            if (!profile_count && !exact_profile &&
++                !ff_AMediaCodecProfile_needsListing(mime, profile)) {
+                 found_codec = 1;
+             }
+             for (k = 0; k < profile_count; k++) {
+@@ -688,7 +696,8 @@ char *ff_AMediaCodecList_getCodecNameByType(const char *mime, int profile, int e
+              * alone is wrong. An exact match found later still wins, and the
+              * Dolby Vision override asked for strictness and gets it. */
+             if (!found_codec && !exact_profile && !fallback_name &&
+-                !profile_needs_listing(mime, profile)) {
++                (!ff_AMediaCodecProfile_needsListing(mime, profile) ||
++                 (profile == 0x10 && decodes_unlisted_high10(name, ff_Build_SDK_INT(log_ctx))))) {
+                 fallback_name = av_strdup(name);
+             }
+ 
+diff --git a/libavcodec/mediacodec_wrapper.h b/libavcodec/mediacodec_wrapper.h
+index c3a9295..80c9de3 100644
+--- a/libavcodec/mediacodec_wrapper.h
++++ b/libavcodec/mediacodec_wrapper.h
+@@ -56,6 +56,7 @@
+  */
+ 
+ int ff_AMediaCodecProfile_getProfileFromAVCodecContext(AVCodecContext *avctx);
++int ff_AMediaCodecProfile_needsListing(const char *mime, int profile);
+ 
+ char *ff_AMediaCodecList_getCodecNameByType(const char *mime, int profile, int encoder,
+                                           int exact_profile, void *log_ctx);
+diff --git a/libavcodec/mediacodecdec_common.c b/libavcodec/mediacodecdec_common.c
+index fffa59d..2697aa3 100644
+--- a/libavcodec/mediacodecdec_common.c
++++ b/libavcodec/mediacodecdec_common.c
+@@ -1620,9 +1620,27 @@ char *ff_mediacodec_dec_codec_name(AVCodecContext *avctx, const char *mime,
+                                                  profile_override > 0, avctx);
+ }
+ 
++// Whether the chosen decoder lists the stream's profile, where it has to. One
++// that takes H.264 High 10 without listing it is right on a Surface only: it
++// scrambles the chroma of 1920x1080 in its buffers.
++static int mediacodec_dec_profile_listed(AVCodecContext *avctx, const char *mime, int profile,
++                                         const char *codec_name)
++{
++    char *name;
++    int listed;
++
++    if (!ff_AMediaCodecProfile_needsListing(mime, profile))
++        return 1;
++    name = ff_AMediaCodecList_getCodecNameByType(mime, profile, 0, 1, avctx);
++    listed = name && !strcmp(name, codec_name);
++    av_free(name);
++    return listed;
++}
++
+ static int mediacodec_dec_get_video_codec(AVCodecContext *avctx, MediaCodecDecContext *s,
+                                           const char *mime, FFAMediaFormat *format)
+ {
++    const int profile = ff_AMediaCodecProfile_getProfileFromAVCodecContext(avctx);
+     enum AVPixelFormat pix_fmt;
+     static const enum AVPixelFormat pix_fmts[] = {
+         AV_PIX_FMT_MEDIACODEC,
+@@ -1659,13 +1677,19 @@ static int mediacodec_dec_get_video_codec(AVCodecContext *avctx, MediaCodecDecCo
+         s->codec_name = ff_mediacodec_dec_codec_name(avctx, mime, s->profile_override);
+     if (!s->codec_name) {
+         // getCodecNameByType() can fail due to missing JVM, while NDK
+-        // mediacodec can be used without JVM.
+-        if (!s->use_ndk_codec || s->profile_override > 0) {
++        // mediacodec can be used without JVM. It would open any decoder then,
++        // so not for a profile a decoder has to list.
++        if (!s->use_ndk_codec || s->profile_override > 0 ||
++            ff_AMediaCodecProfile_needsListing(mime, profile)) {
+             return AVERROR_EXTERNAL;
+         }
+         av_log(avctx, AV_LOG_INFO, "Failed to getCodecNameByType\n");
+     } else {
+         av_log(avctx, AV_LOG_DEBUG, "Found decoder %s\n", s->codec_name);
++        if (!s->surface && !mediacodec_dec_profile_listed(avctx, mime, profile, s->codec_name)) {
++            av_log(avctx, AV_LOG_WARNING, "%s decodes High 10 to a Surface only\n", s->codec_name);
++            return AVERROR(ENOSYS);
++        }
+     }
+ 
+     if (s->codec_name)

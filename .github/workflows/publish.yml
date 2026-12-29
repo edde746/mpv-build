@@ -167,6 +167,9 @@ jobs:
       - name: Test the colour a MediaCodec decoder is configured with
         run: bash ./scripts/test_mediacodec_configure.sh
 
+      - name: Test which MediaCodec decoder gets H.264 High 10
+        run: bash ./scripts/test_mediacodec_high10.sh
+
       - name: Test a MediaCodec decoder's surface swap and release
         run: bash ./scripts/test_mediacodec_surface.sh
 

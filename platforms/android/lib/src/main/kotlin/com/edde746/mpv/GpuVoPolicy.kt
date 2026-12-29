@@ -310,13 +310,13 @@ object GpuVoPolicy {
 
     /**
      * Select native software decoding before opening a decoder when hardware cannot serve the stream. H.264 High 10
-     * (plezy#2065) and HEVC Main 10 need an advertised hardware profile ([MediaCodecQuery.hardwareAvcHigh10],
-     * [MediaCodecQuery.hardwareHevcMain10]): a decoder without one refuses the stream, renders garbage, or (the
-     * Android emulator's `c2.goldfish.hevc.decoder` under Main 10) fails the first frame with MediaCodec error 14. AV1
-     * without a hardware decoder ([MediaCodecQuery.hardwareAv1]) goes to dav1d directly rather than through a software
-     * MediaCodec component (`c2.android.av1*`), which only adds a process hop and a copy. Tensor's
-     * `c2.google.av1.decoder` is hardware and stays on this path; its rebuild hazard is [needsParkedRebuild]'s
-     * (plezy#2272).
+     * (plezy#2065) and HEVC Main 10 need an advertised hardware profile, or for High 10 MediaTek's decoder
+     * ([MediaCodecQuery.hardwareAvcHigh10], [MediaCodecQuery.hardwareHevcMain10]): any other decoder refuses the
+     * stream, renders garbage, or (the Android emulator's `c2.goldfish.hevc.decoder` under Main 10) fails the first
+     * frame with MediaCodec error 14. AV1 without a hardware decoder ([MediaCodecQuery.hardwareAv1]) goes to dav1d
+     * directly rather than through a software MediaCodec component (`c2.android.av1*`), which only adds a process hop
+     * and a copy. Tensor's `c2.google.av1.decoder` is hardware and stays on this path; its rebuild hazard is
+     * [needsParkedRebuild]'s (plezy#2272).
      *
      * [codec] and [codecProfile] come from mpv's pending video track ([pendingVideoTrackId]). This repository's mpv
      * publishes the H.264 and HEVC profile at load, from a Matroska or MP4 track's avcC or hvcC record or from FFmpeg's
