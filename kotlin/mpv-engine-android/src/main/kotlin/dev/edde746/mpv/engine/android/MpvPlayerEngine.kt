@@ -1666,7 +1666,7 @@ public class MpvPlayerEngine(
             // Before any load reaches this executor: the first file opens its audio with the route's formats.
             if (options.audioPassthrough && spdifOwned) {
                 passthroughCodecs = supportedPassthroughCodecs(appContext)
-                reconcileAudio(audio.requestPassthrough(passthroughCodecs.isNotEmpty()))
+                mpvCall("audio-spdif at the start") { reconcileAudio(audio.requestPassthrough(passthroughCodecs.isNotEmpty())) }
             }
             // mpv.conf's effective value, before any file has a decoder to re-create.
             remapAutomaticHwdec(p)
