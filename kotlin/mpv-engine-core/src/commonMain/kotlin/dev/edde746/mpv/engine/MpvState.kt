@@ -406,8 +406,8 @@ public object MpvState {
     }
 
     /**
-     * Whether mpv has yet to turn the picture of `video-params` by a quarter (`rotate`, 90 or 270 degrees), for
-     * [VideoLayout.properties]; null before the output is configured.
+     * Whether mpv has yet to turn the picture of `video-params` by a quarter (`rotate`, 90 or 270 degrees); null before
+     * the output is configured.
      */
     public fun sideways(videoParams: String?): Boolean? = obj(videoParams)?.takeIf { it.string("pixelformat") != null }?.let(::sideways)
 
@@ -415,7 +415,8 @@ public object MpvState {
 
     /**
      * The picture of `video-out-params` (`dw`, `dh`, `rotate`, and `crop-x`, `crop-y`, `crop-w`, `crop-h` of its `w` and
-     * `h`: a Matroska `PixelCrop` or mpv's `video-crop`); null before the output is configured.
+     * `h`: a Matroska `PixelCrop` or mpv's `video-crop`), or of `video-params`, the same as the decoder has it, without
+     * `video-crop`; null before the output is configured.
      */
     public fun shownPicture(videoOutParams: String?): ShownPicture? {
         val params = obj(videoOutParams) ?: return null

@@ -1867,6 +1867,7 @@ final class dev.edde746.mpv.engine/VideoLayout { // dev.edde746.mpv.engine/Video
     final fun hashCode(): kotlin/Int // dev.edde746.mpv.engine/VideoLayout.hashCode|hashCode(){}[0]
     final fun properties(kotlin/Double?): kotlin.collections/Map<kotlin/String, kotlin/String> // dev.edde746.mpv.engine/VideoLayout.properties|properties(kotlin.Double?){}[0]
     final fun properties(kotlin/Double?, kotlin/Boolean): kotlin.collections/Map<kotlin/String, kotlin/String> // dev.edde746.mpv.engine/VideoLayout.properties|properties(kotlin.Double?;kotlin.Boolean){}[0]
+    final fun properties(kotlin/Double?, kotlin/Boolean, dev.edde746.mpv.engine/PictureCrop?): kotlin.collections/Map<kotlin/String, kotlin/String> // dev.edde746.mpv.engine/VideoLayout.properties|properties(kotlin.Double?;kotlin.Boolean;dev.edde746.mpv.engine.PictureCrop?){}[0]
     final fun toString(): kotlin/String // dev.edde746.mpv.engine/VideoLayout.toString|toString(){}[0]
 
     final object Companion { // dev.edde746.mpv.engine/VideoLayout.Companion|null[0]

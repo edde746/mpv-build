@@ -21,6 +21,7 @@ import dev.edde746.mpv.engine.MpvLoadEntries
 import dev.edde746.mpv.engine.MpvShaderList
 import dev.edde746.mpv.engine.MpvState
 import dev.edde746.mpv.engine.MpvUserConfig
+import dev.edde746.mpv.engine.PictureCrop
 import dev.edde746.mpv.engine.PlayerEngine
 import dev.edde746.mpv.engine.PlayerEngineListener
 import dev.edde746.mpv.engine.SubtitleFrame
@@ -159,8 +160,12 @@ public class MpvPlayerEngine internal constructor(
     private var videoLayout = VideoLayout.DEFAULT
     private var surfaceAspect: Double? = null
     private val appliedLayout = HashMap<String, String>()
-    /** mpv turns the current picture by a quarter, which a stretch counts ([VideoLayout.properties]). */
+    /**
+     * mpv turns the current picture by a quarter, or shows a part of its coded frame: a stretch counts both
+     * ([VideoLayout.properties]).
+     */
     private var pictureSideways = false
+    private var pictureCrop: PictureCrop? = null
 
     /** The audio output, applied as soon as the core exists; null for mpv's own choice. */
     private var audioDevice: String? = null
@@ -376,7 +381,7 @@ public class MpvPlayerEngine internal constructor(
 
     /** The layout's properties for the output's shape, each written when it changes (mpv thread). */
     private fun applyVideoLayout() {
-        for ((name, value) in videoLayout.properties(surfaceAspect, pictureSideways)) {
+        for ((name, value) in videoLayout.properties(surfaceAspect, pictureSideways, pictureCrop)) {
             if (appliedLayout[name] == value) continue
             if (setAppProperty(name, value)) appliedLayout[name] = value
         }
@@ -956,8 +961,9 @@ public class MpvPlayerEngine internal constructor(
             "video-params" -> {
                 host.videoParams(string)
                 ambientLighting.onVideoParams(MpvState.displayAspect(string))
-                MpvState.sideways(string)?.takeIf { it != pictureSideways }?.let {
-                    pictureSideways = it
+                MpvState.shownPicture(string)?.takeIf { it.sideways != pictureSideways || it.crop != pictureCrop }?.let {
+                    pictureSideways = it.sideways
+                    pictureCrop = it.crop
                     if (core != null) applyVideoLayout()
                 }
                 update { if (string != null) text(name, string) else unavailable(name) }

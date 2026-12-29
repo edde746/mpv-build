@@ -46,6 +46,7 @@ import dev.edde746.mpv.engine.MpvLoad
 import dev.edde746.mpv.engine.MpvShaderList
 import dev.edde746.mpv.engine.MpvState
 import dev.edde746.mpv.engine.MpvUserConfig
+import dev.edde746.mpv.engine.PictureCrop
 import dev.edde746.mpv.engine.PlaybackOptions
 import dev.edde746.mpv.engine.PlayerEngine
 import dev.edde746.mpv.engine.PlayerEngineListener
@@ -395,8 +396,12 @@ public class MpvPlayerEngine(
     private val appliedLayout = HashMap<String, String>()
     private var layoutOverflows = false
 
-    /** mpv turns the current picture by a quarter, which a stretch counts ([VideoLayout.properties]). */
+    /**
+     * mpv turns the current picture by a quarter, or shows a part of its coded frame: a stretch counts both
+     * ([VideoLayout.properties]).
+     */
     private var pictureSideways = false
+    private var pictureCrop: PictureCrop? = null
 
     /** The route's passthrough formats as last reported ([setAudioPassthrough]), for `audio-spdif`. */
     private var passthroughCodecs = emptyList<String>()
@@ -1121,7 +1126,7 @@ public class MpvPlayerEngine(
     private fun applyVideoLayout() {
         val p = player ?: return
         val layout = videoLayout
-        val properties = layout.properties(viewportAspect ?: surfaceAspect, pictureSideways) +
+        val properties = layout.properties(viewportAspect ?: surfaceAspect, pictureSideways, pictureCrop) +
             ("sub-use-margins" to yesNo(subtitleStyle.useMargins || layout.overflows))
         for ((name, value) in properties) {
             if (appliedLayout[name] == value) continue
@@ -2403,10 +2408,11 @@ public class MpvPlayerEngine(
                     if (droppedHdr) submit("HDR aspects route") { onHardwareDroppedHdr() }
                     val aspect = MpvState.displayAspect(change.string())
                     submit("ambient lighting aspect") { ambientLighting.onVideoParams(aspect) }
-                    MpvState.sideways(change.string())?.let { sideways ->
-                        submit("picture turn") {
-                            if (sideways != pictureSideways) {
-                                pictureSideways = sideways
+                    MpvState.shownPicture(change.string())?.let { picture ->
+                        submit("picture turn and crop") {
+                            if (picture.sideways != pictureSideways || picture.crop != pictureCrop) {
+                                pictureSideways = picture.sideways
+                                pictureCrop = picture.crop
                                 applyVideoLayout()
                             }
                         }

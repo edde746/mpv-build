@@ -1692,6 +1692,7 @@ public final class dev/edde746/mpv/engine/VideoLayout {
 	public fun hashCode ()I
 	public final fun properties (Ljava/lang/Double;)Ljava/util/Map;
 	public final fun properties (Ljava/lang/Double;Z)Ljava/util/Map;
+	public final fun properties (Ljava/lang/Double;ZLdev/edde746/mpv/engine/PictureCrop;)Ljava/util/Map;
 	public fun toString ()Ljava/lang/String;
 }
 
