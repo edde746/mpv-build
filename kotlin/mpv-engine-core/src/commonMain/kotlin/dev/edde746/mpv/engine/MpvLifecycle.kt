@@ -29,9 +29,29 @@ import kotlinx.serialization.json.JsonObject
  */
 @OptIn(ExperimentalAtomicApi::class)
 public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
-    /** The engine's state as mpv's events and properties and the platform made it. */
-    public var state: EngineState = EngineState()
-        private set
+    /**
+     * The engine's state as mpv's events and properties and the platform made it, up to the last. While a file plays,
+     * its position and its cache come many times a second and mostly for nobody ([publishable]), so they are kept as
+     * mpv sent them ([position], [unreadCache]) and only become a state here.
+     */
+    public val state: EngineState
+        get() {
+            readCache()
+            return placed()
+        }
+
+    /** [state] but for [position] and [unreadCache]. */
+    private var settled: EngineState = EngineState()
+
+    /** `time-pos` as last reported. */
+    private var position = 0.0
+
+    /** The last `demuxer-cache-state`, while it waits to be read ([cacheWaits]). */
+    private var unreadCache: String? = null
+
+    /** The [position] at which `demuxer-cache-state` was last read, and how many came since. */
+    private var cacheReadAt = 0.0
+    private var cachesSince = 0
 
     /** mpv loaded the current file (`file-loaded`): commands on the file's tracks, `sub-add` among them, take. */
     public var isFileLoaded: Boolean = false
@@ -136,7 +156,7 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
     public fun load(id: Long, live: Boolean) {
         outgoing = Outgoing(
             state, open, startFilePending, frameShown, isFileLoaded, httpStatus, earlierHttpStatus, errorLine, videoTracks, cacheState,
-            this.live, outgoing,
+            estimatedFps, this.live, outgoing,
         )
         open = true
         startFilePending = true
@@ -184,7 +204,7 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
      * as the load found it: its load id, position and length, read-ahead, tracks and chapters, its first frame and
      * end, and its track lists count again. What mpv reported of that load's files while the load was out then
      * applies, in the order it came: the last value of each of its file properties ([FILE_PROPERTIES]: position,
-     * length, end, read-ahead, chapters, tracks, format, size), so a seek or an end meanwhile shows, and its own
+     * length, end, read-ahead, chapters, tracks, format, size, measured rate), so a seek or an end meanwhile shows, and its own
      * start-file, file-loaded, playback-restart and end-file ([startFileOf] and the others), so a file that started,
      * opened, showed its first frame or ended meanwhile has, with its end's error. Everything else of the file is as
      * the load found it: its seekability, the HTTP status and error lines its log gave, its stats. The player's
@@ -207,6 +227,7 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
         readAtStatus = emptyMap()
         videoTracks = before.videoTracks
         cacheState = before.cacheState
+        estimatedFps = before.estimatedFps
         live = before.live
         liveEnd = live?.due
         val file = before.state
@@ -228,7 +249,7 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
                 transportFault = file.transportFault,
                 fileSizeBytes = file.fileSizeBytes,
                 fileFormat = file.fileFormat,
-            ),
+            ).withMedia(),
         )
         // What mpv said of the load's files while it wasn't current, in order.
         val kept = ArrayList<KeptEvent>()
@@ -404,6 +425,7 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
      */
     public fun logLine(text: String, error: Boolean, prefix: String = "", warning: Boolean = true) {
         MpvState.httpStatus(text)?.let { status ->
+            readCache() // What was read before the failure is none of what [readOn] counts from it.
             earlierHttpStatus = httpStatus
             httpStatus = status
             statusOfOpen = !isFileLoaded
@@ -540,7 +562,9 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
      */
     public fun publishable(): EngineState? {
         val last = published
-        val next = state
+        if (last == null || !cacheWaits()) readCache()
+        if (last != null && settled === last && abs(position - last.positionSeconds) < POSITION_STEP) return null
+        val next = placed()
         if (next == last) return null
         if (last != null && abs(next.positionSeconds - last.positionSeconds) < POSITION_STEP &&
             next.copy(positionSeconds = last.positionSeconds) == last
@@ -554,6 +578,45 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
     /** The engine's listener changed: [publishable] gives it the state as it is. */
     public fun republish() {
         published = null
+    }
+
+    /** [settled] at [position]. */
+    private fun placed(): EngineState {
+        if (settled.positionSeconds != position) settled = settled.copy(positionSeconds = position)
+        return settled
+    }
+
+    /**
+     * Whether `demuxer-cache-state` may wait: its node is some sixty values, mpv sends it four times a second, and while
+     * the file plays nobody needs what it says at once. It is read each [CACHE_STEP] seconds of video then, or every
+     * [CACHES_READ_FROM]th where the video stands still, and at once while the file opens, waits, seeks or is paused, once
+     * it ended or failed or waits for its reload, or once a request failed ([readOn]).
+     */
+    private fun cacheWaits(): Boolean = cacheState != null && frameShown && !mpvPaused && heldPaused == null && !pausedForCache && !seeking &&
+        open && !settled.eof && settled.error == null && live?.reloading != true && httpStatus == null && cachesSince < CACHES_READ_FROM && abs(position - cacheReadAt) < CACHE_STEP
+
+    private fun readCache() {
+        val cache = unreadCache ?: return
+        unreadCache = null
+        setCache(cache)
+    }
+
+    private fun setCache(value: String?) {
+        cacheReadAt = position
+        cachesSince = 0
+        val s = placed()
+        set(
+            node<JsonObject>("demuxer-cache-state", value) { cache ->
+                cacheState = cache
+                cache?.let(::readOn)
+                s.copy(
+                    httpErrorStatus = httpStatus,
+                    cacheStartSeconds = cache?.let { MpvState.cacheStart(it, s.positionSeconds) },
+                    cacheEndSeconds = cache?.let { MpvState.cacheEnd(it, s.durationSeconds) },
+                    inputBytes = cache?.let { MpvState.inputBytes(it) },
+                )
+            },
+        )
     }
 
     private fun change(name: String, format: Format, value: Any?) {
@@ -573,12 +636,26 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
             reports += Held.Property(name, format, value)
             return
         }
+        when (name) {
+            "time-pos" -> {
+                position = value as Double? ?: 0.0
+                if (value != null && frameShown) live?.played(position)
+                return
+            }
+            "demuxer-cache-state" -> {
+                unreadCache = null
+                if (value != null && cacheWaits()) {
+                    unreadCache = value as String
+                    cachesSince++
+                } else {
+                    setCache(value as String?)
+                }
+                return
+            }
+        }
         val s = state
         set(
             when (name) {
-                "time-pos" -> s.copy(positionSeconds = value as Double? ?: 0.0).also {
-                    if (value != null && frameShown) live?.played(it.positionSeconds)
-                }
                 "duration" -> (value as Double? ?: 0.0).let { duration ->
                     s.copy(durationSeconds = duration, cacheEndSeconds = cacheState?.let { MpvState.cacheEnd(it, duration) })
                 }
@@ -620,16 +697,6 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
                     s.withMedia()
                 }
                 "chapter-list" -> node<JsonArray>(name, value) { list -> s.copy(chapters = list?.let { MpvState.chapters(it) }.orEmpty()) }
-                "demuxer-cache-state" -> node<JsonObject>(name, value) { cache ->
-                    cacheState = cache
-                    cache?.let(::readOn)
-                    s.copy(
-                        httpErrorStatus = httpStatus,
-                        cacheStartSeconds = cache?.let { MpvState.cacheStart(it, s.positionSeconds) },
-                        cacheEndSeconds = cache?.let { MpvState.cacheEnd(it, s.durationSeconds) },
-                        inputBytes = cache?.let { MpvState.inputBytes(it) },
-                    )
-                }
                 "audio-device-list" -> node<JsonArray>(name, value) { list ->
                     s.copy(audioDevices = list?.let { MpvState.audioDevices(it) }.orEmpty())
                 }
@@ -699,6 +766,7 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
         readAtStatus = emptyMap()
         videoTracks = emptyList()
         cacheState = null
+        unreadCache = null
         // The last file's cadence says nothing of this one's, and the next frames report it anew.
         estimatedFps = null
         seekingInPlace = false
@@ -726,19 +794,20 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
     /** [next] with what the lifecycle and the platform's hold decide: the pause reported, [EngineState.loaded], [EngineState.buffering]. */
     private fun set(next: EngineState) {
         val reloading = live?.reloading == true
-        state = next.copy(
-            paused = heldPaused ?: mpvPaused,
-            loaded = frameShown || reloading,
-            buffering = MpvState.buffering(
-                open = open,
-                failed = next.error != null,
-                eof = next.eof,
-                firstFrameShown = frameShown && !reloading,
-                held = heldPaused != null,
-                pausedForCache = pausedForCache,
-                seeking = seeking && !seekingInPlace,
-            ),
+        val paused = heldPaused ?: mpvPaused
+        val loaded = frameShown || reloading
+        val buffering = MpvState.buffering(
+            open = open,
+            failed = next.error != null,
+            eof = next.eof,
+            firstFrameShown = frameShown && !reloading,
+            held = heldPaused != null,
+            pausedForCache = pausedForCache,
+            seeking = seeking && !seekingInPlace,
         )
+        val same = next.paused == paused && next.loaded == loaded && next.buffering == buffering
+        settled = if (same) next else next.copy(paused = paused, loaded = loaded, buffering = buffering)
+        position = settled.positionSeconds
     }
 
     private enum class Format { DOUBLE, FLAG, TEXT }
@@ -755,6 +824,7 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
         val errorLine: String?,
         val videoTracks: List<MpvState.VideoTrack>,
         val cacheState: JsonObject?,
+        val estimatedFps: Double?,
         val live: LiveReload?,
         /** What this file's load replaced, while that load's file hasn't started ([outgoing]). */
         val previous: Outgoing?,
@@ -808,6 +878,12 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
         /** How far the position moves, in seconds of video, before a change of it alone goes out ([publishable]). */
         public const val POSITION_STEP: Double = 0.25
 
+        /** How far the position moves, in seconds of video, between two reads of the cache while the file plays ([cacheWaits]). */
+        private const val CACHE_STEP = 1.0
+
+        /** How many reports of the cache one is read of while the position stands: a second's. */
+        private const val CACHES_READ_FROM = 4
+
         private const val TAG = "MpvLifecycle"
 
         // client.h's mpv_end_file_reason values.
@@ -842,6 +918,7 @@ public class MpvLifecycle(private val log: EngineLog = EngineLog()) {
          */
         private val FILE_PROPERTIES: Set<String> = setOf(
             "time-pos", "duration", "eof-reached", "demuxer-cache-state", "chapter-list", "track-list", "file-format", "file-size",
+            "estimated-vf-fps",
         )
 
         /** lavf's demuxers of streams in segments, by `file-format`. */

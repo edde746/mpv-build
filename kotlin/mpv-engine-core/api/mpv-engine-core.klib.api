@@ -1200,11 +1200,11 @@ final class dev.edde746.mpv.engine/MpvLifecycle { // dev.edde746.mpv.engine/MpvL
         final fun <get-fileProperties>(): kotlin.collections/Map<kotlin/String, kotlin/String> // dev.edde746.mpv.engine/MpvLifecycle.fileProperties.<get-fileProperties>|<get-fileProperties>(){}[0]
     final val held // dev.edde746.mpv.engine/MpvLifecycle.held|{}held[0]
         final fun <get-held>(): kotlin/Boolean // dev.edde746.mpv.engine/MpvLifecycle.held.<get-held>|<get-held>(){}[0]
+    final val state // dev.edde746.mpv.engine/MpvLifecycle.state|{}state[0]
+        final fun <get-state>(): dev.edde746.mpv.engine/EngineState // dev.edde746.mpv.engine/MpvLifecycle.state.<get-state>|<get-state>(){}[0]
 
     final var isFileLoaded // dev.edde746.mpv.engine/MpvLifecycle.isFileLoaded|{}isFileLoaded[0]
         final fun <get-isFileLoaded>(): kotlin/Boolean // dev.edde746.mpv.engine/MpvLifecycle.isFileLoaded.<get-isFileLoaded>|<get-isFileLoaded>(){}[0]
-    final var state // dev.edde746.mpv.engine/MpvLifecycle.state|{}state[0]
-        final fun <get-state>(): dev.edde746.mpv.engine/EngineState // dev.edde746.mpv.engine/MpvLifecycle.state.<get-state>|<get-state>(){}[0]
     final var transfer // dev.edde746.mpv.engine/MpvLifecycle.transfer|{}transfer[0]
         final fun <get-transfer>(): kotlin/String? // dev.edde746.mpv.engine/MpvLifecycle.transfer.<get-transfer>|<get-transfer>(){}[0]
     final var videoTracks // dev.edde746.mpv.engine/MpvLifecycle.videoTracks|{}videoTracks[0]

@@ -752,6 +752,55 @@ class MpvLifecycleTest {
         assertNotNull(mpv.publishable(), "a new listener gets the state")
     }
 
+    /** mpv sends its cache's state four times a second; while the file plays the listener hears of it once a second. */
+    @Test
+    fun whatIsReadAheadGoesOutEverySecondOfVideoWhileTheFilePlays() {
+        playing()
+        mpv.flag("pause", false)
+        readTo(10.0)
+        assertEquals(10.0, mpv.publishable()?.cacheEndSeconds, "a file's first at once")
+        readTo(11.0)
+        assertNull(mpv.publishable())
+        assertEquals(11.0, mpv.state.cacheEndSeconds, "the state asked for is mpv's last")
+        readTo(12.0)
+        mpv.double("time-pos", 0.5)
+        assertEquals(0.5 to 11.0, mpv.publishable()?.let { it.positionSeconds to it.cacheEndSeconds })
+        mpv.double("time-pos", 1.0)
+        assertEquals(1.0 to 12.0, mpv.publishable()?.let { it.positionSeconds to it.cacheEndSeconds })
+
+        // The picture stands and mpv says nothing of it: the reports still come through.
+        repeat(3) {
+            readTo(12.0 + (it + 1) / 10.0)
+            assertNull(mpv.publishable())
+        }
+        readTo(12.4)
+        assertEquals(12.4, mpv.publishable()?.cacheEndSeconds)
+
+        readTo(13.0)
+        mpv.flag("pause", true)
+        assertEquals(13.0, mpv.publishable()?.cacheEndSeconds, "with the pause")
+        readTo(14.0)
+        assertEquals(14.0, mpv.publishable()?.cacheEndSeconds, "at once while paused")
+        mpv.flag("pause", false)
+        mpv.publishable()
+        readTo(15.0)
+        mpv.flag("paused-for-cache", true)
+        assertEquals(15.0, mpv.publishable()?.cacheEndSeconds)
+        readTo(16.0)
+        assertEquals(16.0, mpv.publishable()?.cacheEndSeconds, "at once while it waits")
+    }
+
+    /** The last file's cache, not read yet when the next one starts, is none of the next one's. */
+    @Test
+    fun aCacheNotReadYetGoesWithItsFile() {
+        playing()
+        mpv.flag("pause", false)
+        readTo(10.0)
+        readTo(11.0)
+        mpv.load(2)
+        assertNull(mpv.state.cacheEndSeconds)
+    }
+
     @Test
     fun aVolumeOrSpeedMpvRepeatsGoesOutOnce() {
         playing()
@@ -877,6 +926,7 @@ class MpvLifecycleTest {
     fun anErrorAnHlsStreamReadsPastIsOver() {
         playing()
         mpv.text("file-format", "hls")
+        read(video = 48.0, audio = 48.1)
         read(video = 54.0, audio = 54.1)
         mpv.logLine("http: HTTP error 503 Service Unavailable", error = false)
         read(video = 60.0, audio = 60.1)
@@ -922,6 +972,73 @@ class MpvLifecycleTest {
         mpv.text("demuxer-cache-state", """{"cache-end":${streams.minOf { it.second }},"eof":$eof,"ts-per-stream":[$perStream]}""")
     }
 
+    /** mpv measured the playing file's rate before the load and may not say it again. */
+    @Test
+    fun aRefusedLoadKeepsThePlayingFilesMeasuredRate() {
+        measured(25.0)
+        mpv.load(2)
+        // Makes the video anew, without the rate: the load has none yet.
+        mpv.text("video-params", VIDEO_PARAMS)
+        mpv.keepOutgoing()
+        assertEquals(25.0, mpv.state.video?.fps)
+        mpv.text("track-list", RATELESS_TRACKS)
+        assertEquals(25.0, mpv.state.video?.fps)
+    }
+
+    @Test
+    fun aRateMeasuredOrGoneWhileARefusedLoadWasOutIsThePlayingFiles() {
+        measured(25.0)
+        mpv.load(2)
+        mpv.double("estimated-vf-fps", 50.0)
+        mpv.keepOutgoing()
+        assertEquals(50.0, mpv.state.video?.fps)
+        mpv.load(3)
+        mpv.unavailable("estimated-vf-fps")
+        mpv.keepOutgoing()
+        assertNull(mpv.state.video?.fps)
+    }
+
+    @Test
+    fun aFileThatStartedWhileARefusedLoadWasOutHasItsMeasuredRate() {
+        mpv.load(1)
+        mpv.load(2)
+        assertFalse(mpv.startFileOf(1))
+        mpv.text("track-list", RATELESS_TRACKS)
+        mpv.text("video-params", VIDEO_PARAMS)
+        mpv.double("estimated-vf-fps", 25.0)
+        mpv.keepOutgoing()
+        assertEquals(25.0, mpv.state.video?.fps)
+    }
+
+    /** A playing file whose rate only mpv's measuring tells. */
+    private fun measured(rate: Double) {
+        mpv.load(1)
+        mpv.startFile()
+        mpv.text("track-list", RATELESS_TRACKS)
+        mpv.text("video-params", VIDEO_PARAMS)
+        mpv.fileLoaded()
+        mpv.playbackRestart()
+        mpv.double("estimated-vf-fps", rate)
+        assertEquals(rate, mpv.state.video?.fps)
+    }
+
+    @Test
+    fun aNewListenerAndTheEndGetTheCacheAsItIs() {
+        playing()
+        mpv.flag("pause", false)
+        readTo(10.0)
+        mpv.publishable()
+        readTo(11.0)
+        mpv.republish()
+        assertEquals(11.0, mpv.publishable()?.cacheEndSeconds)
+        mpv.flag("eof-reached", true)
+        mpv.publishable()
+        readTo(12.0)
+        assertEquals(12.0, mpv.publishable()?.cacheEndSeconds, "no more frames come to read it at")
+    }
+
+    private fun readTo(end: Double) = mpv.text("demuxer-cache-state", """{"cache-end":$end,"eof":false}""")
+
     /** A file loaded and playing: its first frame is up. */
     private fun playing() {
         mpv.load(1)
@@ -942,6 +1059,7 @@ class MpvLifecycleTest {
 
         const val TRACKS =
             """[{"id":1,"type":"video","selected":true,"codec":"hevc"},{"id":1,"type":"audio","selected":true,"codec":"aac"}]"""
+        const val RATELESS_TRACKS = """[{"id":1,"type":"video","selected":true,"codec":"h264"}]"""
         const val VIDEO_PARAMS = """{"pixelformat":"yuv420p10","w":3840,"h":2160,"gamma":"pq"}"""
         const val AUDIO_PARAMS = """{"format":"floatp","samplerate":48000,"channel-count":2}"""
     }
