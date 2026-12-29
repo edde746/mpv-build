@@ -126,6 +126,12 @@ public class MpvPlayerEngine(
         /** Plane first; gpu stays in the chain for preinit failure. */
         private const val VIDEO_OUTPUT = "mediacodec,gpu"
 
+        /**
+         * Whether [vo] (mpv's `current-vo`, or its `vo` list, of which mpv takes the first that works) draws with GL: it
+         * lays the picture out in the whole Surface itself.
+         */
+        internal fun drawsWithGl(vo: String): Boolean = vo.startsWith("gpu")
+
         /** The GL vo's reason while ambient lighting is on: the plane runs no user shaders. */
         internal const val REASON_AMBIENT_LIGHTING = "ambient-lighting"
 
@@ -347,7 +353,9 @@ public class MpvPlayerEngine(
     /** The device's subtitle plane leaves the bars transparent ([osdPlaneOptions]), but for a crop's: [letterboxFilled]. */
     @Volatile private var transparentLetterbox = false
     private var letterboxFilled = false
-    @Volatile private var gpuVoActive = false
+
+    /** mpv draws with GL, for a route ([appliedGpuVo]) or by its own `vo` ([ownGlVo]), as the host was told; executor. */
+    private var gpuVoActive = false
     @Volatile private var surfaceHints = SurfaceHints(sdr = !options.hdrOutput)
 
     /** The frame-rate vote on the real video Surface; guarded by stateLock, like the state it follows. */
@@ -391,6 +399,14 @@ public class MpvPlayerEngine(
     private var videoOutputFailed = false
     private val gpuVoReasons = LinkedHashSet<String>()
     private var appliedGpuVo: String? = null
+
+    /**
+     * mpv draws with GL though no route asked for it: mpv.conf or an option names that vo, or the plane's failed and mpv
+     * went on to the next of [VIDEO_OUTPUT] ([followVideoOutput]).
+     */
+    private var ownGlVo = false
+
+    private val onVideoPlane get() = appliedGpuVo == null && !ownGlVo
 
     /** The layout's mpv properties as last written, and whether that layout runs past the surface. */
     private val appliedLayout = HashMap<String, String>()
@@ -1527,7 +1543,8 @@ public class MpvPlayerEngine(
     internal fun bindHost(host: MpvVideoView?) {
         this.host = host.takeUnless { released.get() }
         shownPicture?.let { host?.onPicture(it) }
-        host?.onGpuVo(gpuVoActive)
+        // In the order of the outputs' own changes: read here, a change meanwhile would reach the host before the old value.
+        if (host != null) submit("host output") { if (this.host === host) host.onGpuVo(gpuVoActive) }
         host?.onSurfaceHints(surfaceHints)
         host?.onVideoLayout(videoLayout)
         host?.onVideoTall(synchronized(stateLock) { lifecycle.state.video?.tall == true })
@@ -1680,6 +1697,8 @@ public class MpvPlayerEngine(
                 "mpv started: ${totalMemBytes / MIB} MiB of memory, demuxer budget " +
                     "${deviceBudget?.let { "${it.aheadBytes / MIB}/${it.backBytes / MIB} MiB" } ?: "the files' own"}, volume-max $volumeMax"
             }
+            // Before the host shows the OSD plane; what mpv then opens is reported (`current-vo`).
+            followVideoOutput(p.getString("vo"))
             // mpv always holds a valid Surface: the placeholder until the host's first surfaceCreated.
             syncSurfaces()
             // Shaders mpv.conf lists run on the GL vo alone, as the app's own do (setShaders): moved there once mpv
@@ -1809,7 +1828,7 @@ public class MpvPlayerEngine(
         val real = videoSurface?.takeIf { it.isValid }
         val video = real ?: placeholderSurface
         val videoGen = if (real != null) videoGeneration else 0L
-        val osd = if (real != null && appliedGpuVo == null) osdSurface?.takeIf { it.isValid } else null
+        val osd = if (real != null && onVideoPlane) osdSurface?.takeIf { it.isValid } else null
         val osdGen = osdGeneration
         val wasReal = attachedVideo != null && attachedVideo !== placeholderSurface
         val videoChanged = video !== attachedVideo || videoGen != attachedVideoGeneration
@@ -1848,7 +1867,8 @@ public class MpvPlayerEngine(
         } else if (videoChanged && appliedGpuVo == null && p.getString("dwidth") != null && p.getFlag("pause") == true) {
             // The video plane shows only what the decoder renders into it: a Surface that arrives while paused (back
             // from Home or a stopped picture-in-picture) stays black until playback goes on. An exact seek to the
-            // current position decodes the shown frame into it again.
+            // current position decodes the shown frame into it again. On a GL vo of mpv's own choice too: what the
+            // hand-over makes of its `vo` list shows only later.
             p.command("seek", "0", "relative+exact")
             log.i(TAG) { "Paused on a new video Surface: the frame redrawn" }
         }
@@ -1873,7 +1893,7 @@ public class MpvPlayerEngine(
     /** The picture's bounds in the OSD plane, so the plane's subtitles and margins line up with the video. */
     private fun applyVideoRect() {
         val p = player ?: return
-        if (appliedGpuVo != null || attachedOsd == null) return
+        if (!onVideoPlane || attachedOsd == null) return
         val rect = videoRect ?: return
         if (rect == appliedVideoRect) return
         p.setProperty("vo-mediacodec-video-rect", rect)
@@ -1943,6 +1963,7 @@ public class MpvPlayerEngine(
         attachedOsd = osd
         attachedOsdGeneration = osdGeneration
         appliedGpuVo = target
+        ownGlVo = false
         refreshPictureOutput()
         appliedSurfaceSize = null
         appliedVideoRect = null
@@ -1957,6 +1978,24 @@ public class MpvPlayerEngine(
         applyVideoRect()
         host?.onGpuVo(target != null)
         runPlaneHook()
+    }
+
+    /**
+     * Follows the output mpv has when no route chose it ([ownGlVo]): the host lays the Surface out for the plane or for a
+     * GL vo, and laid out for the wrong one a cropped picture is fitted twice. [vo] null: none is open, the last stays.
+     */
+    private fun followVideoOutput(vo: String?) {
+        // A route's own switch, done or under way, tells the host itself ([applyGpuVoTarget]).
+        if (vo == null || appliedGpuVo != null || gpuVoTarget() != null) return
+        val gl = drawsWithGl(vo)
+        if (gl == ownGlVo) return
+        ownGlVo = gl
+        log.i(TAG) { "Video output by mpv's own vo: $vo" }
+        refreshPictureOutput()
+        gpuVoActive = gl
+        host?.onGpuVo(gl)
+        // An OSD Surface already here comes to the plane, or goes from the GL vo; the video output isn't rebuilt for it.
+        if (attachedVideo != null) syncSurfaces()
     }
 
     /**
@@ -2313,7 +2352,7 @@ public class MpvPlayerEngine(
      */
     private fun refreshPictureOutput() {
         val output = PictureOutput(
-            videoPlane = appliedGpuVo == null,
+            videoPlane = onVideoPlane,
             displayHdr = displayHdr(),
             dolbyVisionDecoder = dolbyVisionDecoder,
             sdrHeadroom = surfaceHints.sdr && Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM,
@@ -2342,7 +2381,11 @@ public class MpvPlayerEngine(
                     targetParams = change.string()
                     outputRange(androidOutputRange())
                 }
-                "current-vo" -> log.i(TAG) { "current-vo=${change.string()}" }
+                "current-vo" -> {
+                    log.i(TAG) { "current-vo=${change.string()}" }
+                    // Read again there: a switch may have come since.
+                    submit("video output") { followVideoOutput(player?.getString("current-vo")) }
+                }
                 "hwdec" -> if (change.string()?.let(::androidHwdec) != change.string()) {
                     submit("hwdec remap") { player?.let(::remapAutomaticHwdec) }
                 }
