@@ -113,3 +113,6 @@
 # An HLS master FFmpeg does not open played its quality levels one after
 # another, the same film each time.
 0265-demux-playlist-one-variant-of-an-hls-master.patch
+# A subtitle track switched on while paused stayed invisible until playback went
+# on: its packets are read again, and came after the picture was drawn.
+0267-sub-show-a-track-switched-on-while-paused.patch

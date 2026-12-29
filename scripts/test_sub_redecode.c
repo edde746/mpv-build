@@ -8,7 +8,9 @@
 //     the track (--sub-clear-on-seek);
 //   - a file decoded ahead of time is decoded as a whole again;
 //   - an image is dropped once the next one shows;
-//   - each packet is freed once.
+//   - each packet is freed once;
+//   - while paused, an image is read also if a render has the decoder: nothing
+//     would read it later (patch 0267). While playing the read doesn't wait.
 #include <limits.h>
 #include <math.h>
 #include <stdbool.h>
@@ -76,7 +78,7 @@ static void demux_packet_pool_push(void *pool, struct demux_packet *pkt)
     (void)pool;
     release(pkt);
 }
-static void wait_render_done(struct dec_sub *sub) { (void)sub; }
+static void wait_render_done(struct dec_sub *sub) { sub->rendering = false; }
 
 static double pts_to_subtitle(struct dec_sub *sub, double pts) { return pts; }
 static void update_segment(struct dec_sub *sub) {}
@@ -258,6 +260,23 @@ static void check(bool text, double delay, double now, const char *want)
     free(sub.shown_pkts);
 }
 
+static bool accepts_packet(struct sd *sd, double pts) { return true; }
+
+static void check_read_while_rendering(bool paused, const char *want)
+{
+    struct sd_functions driver = {.decode = decode, .accepts_packet = accepts_packet};
+    struct sd sd = {&driver};
+    struct mp_subtitle_shared_opts shared = {{0}};
+    struct mp_subtitle_opts opts = {0};
+    struct dec_sub sub = {.sd = &sd, .shared_opts = &shared, .opts = &opts, .rendering = true};
+    bool read, updated;
+    next_line = overlap;
+    left = 1;
+    sub_read_packets(&sub, 0.6, paused, &read, &updated);
+    expect(paused ? "an image read while paused and rendering" : "an image read while playing and rendering", want);
+    finish(&sub);
+}
+
 int main(void)
 {
     check(true, 0, 3, "ABCE");
@@ -269,6 +288,8 @@ int main(void)
     check_seek(true, true, "CE");
     check_seek(false, false, "CE");
     check_preload();
+    check_read_while_rendering(true, "A");
+    check_read_while_rendering(false, "");
     if (failures)
         return 1;
     printf("test_sub_redecode: ok\n");

@@ -221,6 +221,9 @@ jobs:
       - name: Test the subtitle lines that come back after a style change
         run: bash ./scripts/test_sub_redecode.sh
 
+      - name: Test that a subtitle track switched on while paused shows
+        run: bash ./scripts/test_sub_paused_switch.sh
+
       - name: Test that subtitles follow a change of the picture's place
         run: bash ./scripts/test_sd_ass_resize.sh
 

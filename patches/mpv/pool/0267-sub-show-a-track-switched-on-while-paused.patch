@@ -1,0 +1,148 @@
+From: edde746 <86283021+edde746@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 14:00:00 +0100
+Subject: [PATCH] sub: show a track switched on while paused
+
+A subtitle track of the file itself that is switched on while paused, also the
+one that was just switched off, stayed invisible until playback went on or
+something else drew the picture again.
+
+The demuxer keeps no packets of a track that is off, so switching it on seeks
+back and reads them again. reinit_sub() waits up to 50 ms for them, then draws
+the picture without them. Packets that came later, as over a network, were
+decoded and not drawn. Draw the picture once more when they are in. Only while
+paused: a playing video shows them with its next frame.
+
+The demuxer also said that they were in before it had read them, which ended the
+wait:
+
+- The seek is only queued when the player asks first. Until the demuxer thread
+  takes it, eof and demux_ts are those of the old position, past the one shown.
+- While the decoder opens, nobody waits for the stream yet, and the demuxer
+  thread marks it as at its end so that it doesn't hold playback up. That mark
+  answered the first question with a position to reach.
+- A render of an image track in progress ended the read too.
+
+Both hold only for a stream just selected, until its seek has run. Waiting on
+every queued seek held up the first picture after a seek with a negative subtitle
+delay, by seconds on a slow line. Without such a seek, as on a live stream, there
+is nothing to wait for.
+
+A file that was read to its end has the demuxer thread asleep. The question tells
+it to read also while the seek is queued, or nothing would after the seek.
+
+test_sub_paused_switch.sh and test_sub_redecode.sh cover it. mpv master has the
+same code, but for the render.
+
+diff --git a/demux/demux.c b/demux/demux.c
+index a65c53b..2bb16c7 100644
+--- a/demux/demux.c
++++ b/demux/demux.c
+@@ -435,6 +435,7 @@ struct demux_stream {
+                             // overflow), more packets may follow
+     bool need_wakeup;       // call wakeup_cb on next reader_head state change
+     double force_read_until;// eager=false streams (subs): force read-ahead
++    bool just_selected;     // the seek for the stream's selection is still queued
+ 
+     // For demux_internal.dumper. Currently, this is used only temporarily
+     // during blocking dumping.
+@@ -857,6 +858,7 @@ static void ds_clear_reader_state(struct demux_stream *ds,
+     ds->last_ret_pos = -1;
+     ds->last_ret_dts = MP_NOPTS_VALUE;
+     ds->force_read_until = MP_NOPTS_VALUE;
++    ds->just_selected = false;
+ 
+     if (clear_back_state) {
+         ds->back_restart_pos = -1;
+@@ -2331,11 +2333,14 @@ static bool lazy_stream_needs_wait(struct demux_stream *ds)
+ {
+     struct demux_internal *in = ds->in;
+     // Attempt to read until force_read_until was reached, or reading has
+-    // stopped for some reason (true EOF, queue overflow).
++    // stopped for some reason (true EOF, queue overflow). For a stream just
++    // selected, eof and demux_ts are those of the old position until its seek
++    // is executed. Any other seek doesn't wait for subtitles.
+     return !ds->eager && !in->back_demuxing &&
+-           !in->eof && ds->force_read_until != MP_NOPTS_VALUE &&
+-           (in->demux_ts == MP_NOPTS_VALUE ||
+-            in->demux_ts <= ds->force_read_until);
++           ds->force_read_until != MP_NOPTS_VALUE &&
++           ((in->seeking && ds->just_selected) || (!in->eof &&
++            (in->demux_ts == MP_NOPTS_VALUE ||
++             in->demux_ts <= ds->force_read_until)));
+ }
+ 
+ // Returns true if there was "progress" (lock was released temporarily).
+@@ -2869,11 +2874,16 @@ static int dequeue_packet(struct demux_stream *ds, double min_pts,
+                       ds->base_ts != MP_NOPTS_VALUE &&
+                       ds->queue->last_ts != MP_NOPTS_VALUE &&
+                       ds->queue->last_ts - ds->base_ts > in->hyst_secs;
+-    if (!in->reading && !in->eof && !hyst_holds) {
++    if (!in->reading && (!in->eof || in->seeking) && !hyst_holds) {
+         in->reading = true; // enable demuxer thread prefetching
+         mp_cond_signal(&in->wakeup);
+     }
+ 
++    // An EOF from before anyone waited for the stream just selected only says
++    // that.
++    if (ds->just_selected && !ds->eager && min_pts != MP_NOPTS_VALUE)
++        ds->eof = false;
++    ds->just_selected &= in->seeking;
+     ds->force_read_until = min_pts;
+ 
+     if (ds->back_resuming || ds->back_restarting) {
+@@ -4292,6 +4302,7 @@ static void initiate_refresh_seek(struct demux_internal *in,
+     in->seeking = true;
+     in->seek_flags = SEEK_HR;
+     in->seek_pts = start_ts;
++    stream->just_selected = true;
+ }
+ 
+ // Called locked.
+diff --git a/player/sub.c b/player/sub.c
+index 9e5369e..3f4b6c0 100644
+--- a/player/sub.c
++++ b/player/sub.c
+@@ -163,6 +163,14 @@ static bool update_subtitle(struct MPContext *mpctx, double video_pts,
+         }
+     }
+ 
++    if (packets_read && !track->demuxer_ready) {
++        track->demuxer_ready = true;
++        // reinit_sub() gave up waiting for these packets, so the picture was
++        // drawn without them, and while paused no new frame shows them.
++        if (mpctx->paused)
++            osd_changed(mpctx->osd);
++    }
++
+     track->redraw_subs = false;
+     return packets_read;
+ }
+@@ -245,9 +253,10 @@ void reinit_sub(struct MPContext *mpctx, struct track *track)
+     if (mpctx->playback_initialized) {
+         track->demuxer_ready = false;
+         int64_t end = mp_time_ns() + MP_TIME_MS_TO_NS(50);
+-        while (!track->demuxer_ready && mp_time_ns() < end)
+-            track->demuxer_ready = update_subtitles(mpctx, mpctx->playback_pts) ||
+-                                  !mpctx->paused;
++        while (!track->demuxer_ready && mp_time_ns() < end) {
++            update_subtitles(mpctx, mpctx->playback_pts);
++            track->demuxer_ready |= !mpctx->paused;
++        }
+         if (!track->demuxer_ready)
+             mp_wakeup_core(mpctx);
+ 
+diff --git a/sub/dec_sub.c b/sub/dec_sub.c
+index 5328357..42053e0 100644
+--- a/sub/dec_sub.c
++++ b/sub/dec_sub.c
+@@ -464,6 +464,10 @@ void sub_read_packets(struct dec_sub *sub, double video_pts, bool force,
+ {
+     *packets_read = true;
+     mp_mutex_lock(&sub->lock);
++    // Images are not read during a render, and while paused nothing would read
++    // them later. They render fast: wait.
++    if (force && sub->sd->driver->accepts_packet)
++        wait_render_done(sub);
+     // A render in flight owns sd: keep pulling packets off the demuxer (they
+     // are only queued), but hand nothing to the decoder and switch no
+     // segment until it returns. Never block the playloop here.
