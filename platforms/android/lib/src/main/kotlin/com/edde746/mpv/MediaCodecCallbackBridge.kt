@@ -16,7 +16,9 @@ import android.os.Process
  * class once, libavcodec instantiates it per codec with the native codec
  * handle, binds the native methods below with `RegisterNatives`, hands the
  * platform [handler]'s thread for delivery, and calls [release] right before
- * freeing the codec. Nothing in the app calls this class.
+ * freeing the codec. Nothing in the app calls this class. A synchronous codec
+ * (Android 11 and below) has none: each event would stop the codec while the
+ * app's garbage collector processes references.
  *
  * Every callback runs on the object's own Looper thread, at the priority the
  * NDK gives its codec looper. [release] serializes against them: a callback

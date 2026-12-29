@@ -521,7 +521,15 @@ static void test_present_reports_match_intents(void)
 #define MP_NOPTS_VALUE (-1e20)
 #define VO_TRUE true
 #define OSD_STATS_INTERVAL_FRAMES 120
-#define MP_VERBOSE(...) ((void)0)
+// The last verbose line.
+static char logged[512];
+#define MP_VERBOSE(vo, ...) ((void)snprintf(logged, sizeof(logged), __VA_ARGS__))
+static char *tprintf_buf(char *buf, size_t size, const char *format, int value)
+{
+    snprintf(buf, size, format, value);
+    return buf;
+}
+#define mp_tprintf(size, ...) tprintf_buf((char[size]){0}, (size), __VA_ARGS__)
 #define MP_WARN(...) ((void)0)
 
 typedef struct {
@@ -616,11 +624,10 @@ static void issue_vsync_post(enum vsync_post post)
         resamples++;
 }
 
-// Frames the VO reports to the core as dropped (vo_increment_drop_count).
-static int64_t drops;
-
 struct vo;
+#define VO_CAP_COUNTS_LOST_FRAMES 1
 struct vo_driver {
+    int caps;
     int64_t (*prepare_frame)(struct vo *, struct vo_frame *);
 };
 
@@ -630,6 +637,8 @@ struct vo_internal {
     int64_t base_vsync, vsync_interval;
     int lock;
     int64_t wakeup_pts;
+    int64_t drop_count;
+    bool drop_count_known, hasframe_rendered;
 };
 
 struct vo {
@@ -678,7 +687,7 @@ static void wakeup_locked(struct vo *vo) { (void)vo; vo_wakeups++; }
 #define MPMAX(a, b) ((a) > (b) ? (a) : (b))
 #define mp_assert(cond) CHECK_EQ(!(cond), 0, #cond)
 static double vo_get_vsync_interval(struct vo *vo) { return vo->period; }
-static void vo_increment_drop_count(struct vo *vo, int64_t n) { (void)vo; drops += n; }
+#include "mediacodec_timing_drops.inc"
 static void vo_set_queue_params(struct vo *vo, int64_t offset, int count,
                                 int refs)
 {
@@ -810,7 +819,8 @@ static void stats_tick(struct vo *vo) { (void)vo; }
 #include "mediacodec_timing_driver.inc"
 #include "mediacodec_timing_admission.inc"
 
-static const struct vo_driver driver = {.prepare_frame = prepare_frame};
+static const struct vo_driver driver = {.caps = VO_CAP_COUNTS_LOST_FRAMES,
+                                        .prepare_frame = prepare_frame};
 
 // Run the actual core admission decision and production draw/flip. A false
 // result returns to the VO event loop without releasing a codec buffer.
@@ -824,6 +834,7 @@ static bool present_queued(struct vo *vo)
         return false;
     struct vo_frame *frame = vo->in->frame_queued;
     vo->in->frame_queued = NULL;
+    vo->in->hasframe_rendered = true;
     draw_frame(vo, frame);
     flip_page(vo);
     return true;
@@ -964,6 +975,7 @@ static void test_flip_records_intents_and_drains_reports(void)
     clock_ns = frame.pts - 120 * MS;
     p.vsync_sample = frame.pts - 2 * 40 * MS;
     CHECK_EQ(present_queued(&vo), false, "preparation waits for the codec window");
+    CHECK_EQ(vo_get_drop_count(&vo) < 0, 1, "before the first frame no codec has said it reports");
     clock_ns = in.wakeup_pts;
     CHECK_EQ(present_queued(&vo), true, "the frame is released");
     CHECK_EQ(p.present.ring[0].live, 1, "the release records an intent");
@@ -981,13 +993,13 @@ static void test_flip_records_intents_and_drains_reports(void)
     struct vo_frame frame2 = {.current = &image2, .frame_id = 2,
                                .pts = frame.pts + 40 * MS, .duration = 40 * MS};
     in.frame_queued = &frame2;
-    drops = 0;
+    in.drop_count = 0;
     CHECK_EQ(present_queued(&vo), false, "the next frame waits for its window");
     clock_ns = in.wakeup_pts;
     CHECK_EQ(present_queued(&vo), true, "the next frame is released");
     CHECK_EQ(p.present.measured, 1, "the report is matched to the earlier intent");
     CHECK_EQ(p.present.hist[3], 1, "and read as one vsync late");
-    CHECK_EQ(drops, 0, "one report is no reference yet to call it a miss against");
+    CHECK_EQ(vo_get_drop_count(&vo), 0, "one report is no reference yet to call it a miss against");
     CHECK_EQ(p.present.ring[0].live, 0, "the matched intent is retired");
     CHECK_EQ(p.present.ring[1].live, 1, "the new release is pending");
     CHECK_EQ(rendered_scripted, 0, "every scripted report was consumed");
@@ -996,11 +1008,14 @@ static void test_flip_records_intents_and_drains_reports(void)
     CHECK_EQ(p.present.ring[1].live, 0, "a seek forgets pending intents");
     CHECK_EQ(p.present.measured, 1, "a seek keeps the session counters");
 
-    // A codec without feedback (Android 12: the NDK callback is API 33+):
-    // the flip learns the source, records no intent -- nothing could ever
+    // A codec without feedback (Android 11 and below: a synchronous one): the
+    // flip learns the source, records no intent -- nothing could ever
     // match it -- and does not drain. The submission-side counters are the
     // live half of the line there, so they alone must move its failure sum.
-    rendered_source = "off:java";
+    CHECK_EQ(vo_get_drop_count(&vo), 0, "with reports, no loss seen is no loss");
+    present_log_stats(&vo, "test");
+    CHECK_EQ(strstr(logged, "missed=0 ") != NULL, 1, "and the log says so");
+    rendered_source = "off:sync";
     p.present_source = NULL;
     rendered_drains = 0;
     frame.frame_id = 3;
@@ -1011,7 +1026,7 @@ static void test_flip_records_intents_and_drains_reports(void)
     CHECK_EQ(present_queued(&vo), false, "preparation waits again");
     clock_ns = in.wakeup_pts;
     CHECK_EQ(present_queued(&vo), true, "released without feedback");
-    CHECK_EQ(strcmp(p.present_source, "off:java"), 0, "the source names why feedback is off");
+    CHECK_EQ(strcmp(p.present_source, "off:sync"), 0, "the source names why feedback is off");
     CHECK_EQ(present_reports_on(&p), 0, "an off source has no reports to record against");
     CHECK_EQ(rendered_drains, 0, "no drain is attempted without a report source");
     CHECK_EQ(p.present.ring[0].live, 0, "no intent is recorded without a report source");
@@ -1025,14 +1040,26 @@ static void test_flip_records_intents_and_drains_reports(void)
     CHECK_EQ(p.present.unsnapped, PRESENT_INTENTS + 4, "unsnapped releases are still counted");
     CHECK_EQ(present_failures(&p.present) - failures, PRESENT_INTENTS + 4,
              "each unsnapped release is a failure the line reports as an event");
-    drops = 0;
+    CHECK_EQ(vo_get_drop_count(&vo) < 0, 1, "without reports, no loss seen is unknown");
+    present_log_stats(&vo, "test");
+    CHECK_EQ(strstr(logged, "missed=unknown") != NULL, 1, "the log says unknown");
+    CHECK_EQ(strstr(logged, "measured=") == NULL && strstr(logged, "hist=") == NULL, 1,
+             "and shows no display counters");
     present_feedback(&vo, &buffer, (struct release_target){.late = true});
     CHECK_EQ(p.present.late, 1, "a late release is counted on an off source");
-    CHECK_EQ(drops, 1, "and still costs the viewer a slot");
+    CHECK_EQ(vo_get_drop_count(&vo), 1, "and still costs the viewer a slot");
     CHECK_EQ(present_failures(&p.present) - failures, PRESENT_INTENTS + 5,
              "a late release moves the failure sum too");
     CHECK_EQ(p.present.measured + p.present.untimed + p.present.unmatched, 1,
              "the display-side counters stay where the ndk session left them");
+
+    rendered_source = "ndk";
+    in.drop_count = 0;
+    present_feedback(&vo, &buffer, (struct release_target){0});
+    CHECK_EQ(vo_get_drop_count(&vo), 0, "a codec that reports makes the count known");
+    in.drop_count_known = false; // the frames were forgotten, the source is as before
+    present_feedback(&vo, &buffer, (struct release_target){0});
+    CHECK_EQ(vo_get_drop_count(&vo), 0, "a codec that reports again makes the count known again");
 }
 
 static void test_driver_refresh_and_cadence(void)
@@ -1142,11 +1169,11 @@ static void test_refresh_transition_and_late_frame(void)
     image.pts += 0.04;
     in.frame_queued = &frame;
     clock_ns = frame.pts + MS;
-    drops = 0;
+    in.drop_count = 0;
     CHECK_EQ(present_queued(&vo), true, "late execution submits without waiting");
     CHECK_EQ(buffer.timestamp, 0, "late deadline renders untimed");
     CHECK_EQ(p.timing.frame_id, frame.frame_id, "late frame advances cadence");
-    CHECK_EQ(drops, 1, "a frame due before it reached the codec counts as dropped");
+    CHECK_EQ(vo_get_drop_count(&vo), 1, "a frame due before it reached the codec counts as dropped");
 
     buffer = (AVMediaCodecBuffer){0};
     frame.frame_id++;
@@ -1172,7 +1199,7 @@ static void test_choreographer_period_and_cadence_across_a_switch(void)
     vsync_sampler.vsync_period = period120;
     rendered_source = "ndk";
     rendered_scripted = rendered_drains = 0;
-    drops = 0;
+    in.drop_count = 0;
     AVMediaCodecBuffer buffer = {.pts = 1000000};
     struct mp_image image = {.pts = 1, .planes[3] = &buffer, .refs = 1};
     struct vo_frame frame = {.current = &image, .frame_id = 1,
@@ -1213,7 +1240,7 @@ static void test_choreographer_period_and_cadence_across_a_switch(void)
     CHECK_EQ((published.vsync - p.vsync_sample) % period60, 0,
              "the release targets a line of the new grid");
     CHECK_EQ(p.present.hist[2], 1, "the first frame landed on its vsync");
-    CHECK_EQ(drops, 0, "a frame shown on its vsync is not a drop");
+    CHECK_EQ(vo_get_drop_count(&vo), 0, "a frame shown on its vsync is not a drop");
 
     vsync_sampler.vsync_period = 0;
     CHECK_EQ(image.refs, 1, "balanced image ownership");

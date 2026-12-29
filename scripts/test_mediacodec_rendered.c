@@ -1,8 +1,8 @@
 // Behavioral regressions for the production rendered-frame feedback ring
 // extracted by test_mediacodec_rendered.sh: the codec-thread producer, the
-// consumer av_mediacodec_drain_rendered hands the VO, and the source string.
-// The ring is the only thing under test; the codec context is a fake carrying
-// its fields.
+// consumer av_mediacodec_drain_rendered hands the VO, the source string, and
+// which codec is asked to report. The codec context is a fake carrying the
+// fields they use.
 #include <errno.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -20,12 +20,75 @@ typedef struct AVMediaCodecRendered {
     int64_t system_nano;
 } AVMediaCodecRendered;
 
-typedef struct MediaCodecDecContext {
+enum AVMediaType { AVMEDIA_TYPE_VIDEO, AVMEDIA_TYPE_AUDIO };
+#define AV_LOG_VERBOSE 40
+#define AV_LOG_WARNING 24
+#define av_err2str(e) ""
+#define av_log(...) ((void)0)
+
+typedef struct AVCodecContext {
+    enum AVMediaType codec_type;
+} AVCodecContext;
+
+typedef struct FFAMediaCodec FFAMediaCodec;
+typedef void (*FFAMediaCodecOnFrameRendered)(FFAMediaCodec *codec, void *userdata,
+                                             int64_t media_time_us, int64_t system_nano);
+
+// The codec's answer to a registration, and the callback it was given.
+static int registration;
+static FFAMediaCodecOnFrameRendered registered;
+
+static int ff_AMediaCodec_setOnFrameRenderedCallback(FFAMediaCodec *codec,
+                                                     FFAMediaCodecOnFrameRendered callback,
+                                                     void *userdata)
+{
+    registered = callback;
+    return registration;
+}
+
+typedef struct MediaCodecDecContext MediaCodecDecContext;
+
+// The asynchronous registration: whether it was asked for and its answer.
+typedef struct AVFifo { int unused; } AVFifo;
+enum { AV_FIFO_FLAG_AUTO_GROW = 1 };
+typedef struct MediaCodecAsyncOutput { int32_t index; } MediaCodecAsyncOutput;
+typedef struct FFAMediaCodecOnAsyncNotifyCallback {
+    void (*onAsyncInputAvailable)(void), (*onAsyncOutputAvailable)(void);
+    void (*onAsyncFormatChanged)(void), (*onAsyncError)(void);
+} FFAMediaCodecOnAsyncNotifyCallback;
+static void mediacodec_dec_on_input_available(void) {}
+static void mediacodec_dec_on_output_available(void) {}
+static void mediacodec_dec_on_format_changed(void) {}
+static void mediacodec_dec_on_error(void) {}
+static int async_registration;
+static AVFifo *av_fifo_alloc2(size_t nb, size_t size, unsigned flags)
+{
+    return calloc(1, sizeof(AVFifo));
+}
+static void av_fifo_freep2(AVFifo **fifo)
+{
+    free(*fifo);
+    *fifo = NULL;
+}
+static int ff_AMediaCodec_setAsyncNotifyCallback(FFAMediaCodec *codec,
+                                                 const FFAMediaCodecOnAsyncNotifyCallback *callback,
+                                                 void *userdata)
+{
+    return async_registration;
+}
+
+struct MediaCodecDecContext {
     const char *rendered_source;
     AVMediaCodecRendered rendered[FF_MEDIACODEC_RENDERED_RING];
     atomic_uint rendered_head;
     atomic_uint rendered_tail;
-} MediaCodecDecContext;
+    void *surface;
+    bool use_ndk_codec;
+    bool use_async;
+    int async_mode, async_generation;
+    AVFifo *async_input, *async_output;
+    FFAMediaCodec *codec;
+};
 
 typedef struct MediaCodecBuffer {
     MediaCodecDecContext *ctx;
@@ -137,13 +200,55 @@ static void test_single_producer_single_consumer_is_lossless_when_drained(void)
           "nothing is left once every pushed report has drained");
 }
 
+// Registers what a decoder does between configure and start; [async_answer] is
+// the codec's to the asynchronous callback, [answer] its to the listener.
+static const char *register_rendered(bool async, int async_answer, void *surface, int answer)
+{
+    AVCodecContext avctx = { AVMEDIA_TYPE_VIDEO };
+    reset(NULL);
+    ctx.use_async = async;
+    async_registration = async_answer;
+    ctx.surface = surface;
+    registration = answer;
+    registered = NULL;
+    register_callbacks(&avctx, &ctx);
+    av_fifo_freep2(&ctx.async_input);
+    av_fifo_freep2(&ctx.async_output);
+    return ctx.rendered_source;
+}
+
+static void test_a_synchronous_java_codec_gets_no_listener(void)
+{
+    AVMediaCodecRendered out[4];
+    int surface;
+    check(!strcmp(register_rendered(false, 0, &surface, 0), "off:sync") && !registered,
+          "a synchronous Java codec is asked for no reports, which would stop its looper");
+    check(av_mediacodec_drain_rendered(&buffer, out, 4) == AVERROR(ENOSYS),
+          "and the player learns that none will come");
+    check(!strcmp(register_rendered(true, AVERROR(ENOSYS), &surface, 0), "off:sync") && !registered,
+          "nor is one that refused to run asynchronously");
+    check(!strcmp(register_rendered(true, 0, &surface, 0), "jni") && registered,
+          "an asynchronous Java codec reports");
+    registered(NULL, &ctx, 7, 8);
+    check(av_mediacodec_drain_rendered(&buffer, out, 4) == 1 && out[0].media_time_us == 7,
+          "and its reports reach the player");
+    check(!strcmp(register_rendered(true, 0, &surface, AVERROR(ENOSYS)), "off:api"),
+          "a wrapper without the callback says so");
+    check(!strcmp(register_rendered(true, 0, &surface, AVERROR(EINVAL)), "off:codec"),
+          "a codec that refuses the listener says so");
+    check(!strcmp(register_rendered(true, 0, NULL, 0), "off:surface") && !registered,
+          "a codec without a surface renders nothing to report");
+}
+
 int main(void)
 {
     test_reports_drain_in_delivery_order();
     test_full_ring_drops_the_newest();
     test_feedback_off_is_enosys();
     test_single_producer_single_consumer_is_lossless_when_drained();
+    test_a_synchronous_java_codec_gets_no_listener();
     puts("PASS: rendered-frame reports drain in order, a full ring drops the "
-         "newest, and a codec without feedback answers ENOSYS");
+         "newest, a codec without feedback answers ENOSYS, and a synchronous "
+         "Java codec is asked for none");
     return 0;
 }

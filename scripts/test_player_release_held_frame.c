@@ -55,6 +55,7 @@ struct vo_internal {
     int lock;
     bool hasframe, hasframe_rendered, send_reset;
     int64_t drop_count, delayed_count, last_due;
+    bool drop_count_known;
     struct { int held, drop_flip; bool drop; } late;
     uint64_t current_frame_id;
     struct vo_frame *current_frame, *frame_queued;
@@ -181,9 +182,44 @@ static void rig_free(struct rig *r)
     talloc_free(r->in.frame_queued);
 }
 
+// What a client reads as frame-drop-count, from the VO's start to the end of a
+// file: negative is unknown. Only a decoder that reports what the display shows
+// makes 0 mean 0, and the next file's may not.
+static void test_drop_count_known(void)
+{
+    struct rig r;
+    rig_init(&r, VO_CAP_FRAMES_HOLD_DECODER | VO_CAP_COUNTS_LOST_FRAMES);
+    CHECK(vo_get_drop_count(&r.vo) < 0, "drops: a VO that showed no frame yet claims 0 lost");
+    vo_report_lost_frames(&r.vo, 0, false);
+    CHECK(vo_get_drop_count(&r.vo) < 0, "drops: a decoder without reports claims 0 lost");
+    vo_report_lost_frames(&r.vo, 2, false);
+    CHECK(vo_get_drop_count(&r.vo) == 2, "drops: 2 late frames read %d", (int)vo_get_drop_count(&r.vo));
+    vo_seek_reset(&r.vo);
+    CHECK(vo_get_drop_count(&r.vo) < 0, "drops: a seek turned an unknown count into 0");
+    // The frame the VO was showing as the seek came reports after it.
+    vo_report_lost_frames(&r.vo, 3, true);
+    CHECK(vo_get_drop_count(&r.vo) < 0, "drops: a frame from before the seek reads %d after it",
+          (int)vo_get_drop_count(&r.vo));
+    r.in.hasframe_rendered = true; // render_frame, as it draws the next frame
+    vo_report_lost_frames(&r.vo, 0, true);
+    CHECK(vo_get_drop_count(&r.vo) == 0, "drops: a decoder with reports reads %d, want 0",
+          (int)vo_get_drop_count(&r.vo));
+    uninit_video_chain(&r.mpctx);
+    CHECK(vo_get_drop_count(&r.vo) < 0, "drops: the next file's decoder inherits this one's reports");
+    rig_free(&r);
+
+    // Every other VO counts what it dropped itself.
+    rig_init(&r, VO_CAP_ROTATE90);
+    CHECK(vo_get_drop_count(&r.vo) == 0, "drops: a GL VO reads %d, want 0", (int)vo_get_drop_count(&r.vo));
+    uninit_video_chain(&r.mpctx);
+    rig_free(&r);
+}
+
 int main(void)
 {
     struct rig r;
+
+    test_drop_count_known();
 
     // vo_mediacodec at the end of a file: nothing may hold the decoder once
     // the chain is down, or the next file's decoder opens against it.

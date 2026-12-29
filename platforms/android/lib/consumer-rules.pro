@@ -21,7 +21,7 @@
 # (av_jni_set_mediacodec_callback_class), which resolves the constructor, handler() and
 # release() with GetMethodID and binds the native methods with RegisterNatives. No Kotlin or
 # Java code references the class, so R8 would drop it and the Java MediaCodec wrapper would
-# silently fall back to synchronous decoding with no rendered-frame feedback.
+# silently fall back to synchronous decoding, which has no rendered-frame feedback.
 -keep class com.edde746.mpv.MediaCodecCallbackBridge {
     <init>(long);
     android.os.Handler handler();

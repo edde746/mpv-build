@@ -1,0 +1,206 @@
+Subject: [PATCH] vo_mediacodec: call a drop count the display never confirmed unknown
+
+frame-drop-count is how many frames the viewer lost: those released late and
+those the display held too long. The second kind comes from the codec's
+frame-rendered reports, which FFmpeg patch 0024 no longer asks a synchronous
+Java codec for (Android 11 and below). The count and the video-present log line
+would then read 0 for a picture that stutters on the display.
+
+A VO with VO_CAP_COUNTS_LOST_FRAMES now says with each frame whether it sees
+the frames the display loses. Until it does, 0 is unknown and frame-drop-count
+unavailable; late frames still count, and any of them makes it a number again.
+What it said is forgotten with the frames, at a seek and with the video chain,
+as the next file's decoder may be another kind, and a frame that was being
+shown meanwhile adds nothing to the new count. The video-present line leaves
+the display's counters out and says missed=unknown.
+
+---
+diff --git a/DOCS/man/input.rst b/DOCS/man/input.rst
+index c9db864..f3a3f4e 100644
+--- a/DOCS/man/input.rst
++++ b/DOCS/man/input.rst
+@@ -2378,7 +2378,13 @@ Property list
+     follow the usual rules. Unavailable if video is disabled.
+ 
+ ``frame-drop-count``
+-    Frames dropped by VO (when using ``--framedrop=vo``).
++    Frames dropped by VO (when using ``--framedrop=vo``). ``--vo=mediacodec``
++    drops none and counts the frames that cost the viewer one: those that
++    reached the decoder's surface late, and those the display held too long.
++    Without reports of what the display shows (see the ``video-present`` lines
++    of the verbose log) it counts the late ones only. Whether there are reports
++    is known from the first frame after a start or a seek. While that is unknown
++    or there are none, the property is unavailable instead of 0.
+ 
+ ``mistimed-frame-count``
+     Number of video frames that were not timed correctly in display-sync mode
+diff --git a/player/command.c b/player/command.c
+index 7ef963a..e3a5da8 100644
+--- a/player/command.c
++++ b/player/command.c
+@@ -815,7 +815,11 @@ static int mp_property_frame_drop_vo(void *ctx, struct m_property *prop,
+     if (!mpctx->vo_chain)
+         return M_PROPERTY_UNAVAILABLE;
+ 
+-    return m_property_int_ro(action, arg, vo_get_drop_count(mpctx->video_out));
++    int64_t count = vo_get_drop_count(mpctx->video_out);
++    if (count < 0)
++        return M_PROPERTY_UNAVAILABLE;
++
++    return m_property_int_ro(action, arg, count);
+ }
+ 
+ static int mp_property_vo_delayed_frame_count(void *ctx, struct m_property *prop,
+diff --git a/player/osd.c b/player/osd.c
+index 85f5985..71854dc 100644
+--- a/player/osd.c
++++ b/player/osd.c
+@@ -244,7 +244,8 @@ static char *get_term_status_msg(struct MPContext *mpctx)
+             int dropped_frames =
+                 dec ? mp_decoder_wrapper_get_frames_dropped(dec) : 0;
+             if (c > 0 || dropped_frames > 0) {
+-                saddf(&line, " Dropped: %"PRId64, c);
++                saddf(&line, " Dropped: %s",
++                      c < 0 ? "?" : mp_tprintf(24, "%"PRId64, c));
+                 if (dropped_frames)
+                     saddf(&line, "/%d", dropped_frames);
+             }
+diff --git a/video/out/vo.c b/video/out/vo.c
+index 67fe5a7..4ab2853 100644
+--- a/video/out/vo.c
++++ b/video/out/vo.c
+@@ -185,6 +185,7 @@ struct vo_internal {
+ 
+     int64_t delayed_count;
+     int64_t drop_count;
++    bool drop_count_known;          // see vo_report_lost_frames
+     bool dropped_frame;             // the previous frame was dropped
+ 
+     // The last flips by flip count, for the presentation feedback. A backend
+@@ -800,6 +801,7 @@ static void forget_frames(struct vo *vo)
+     in->hasframe = false;
+     in->hasframe_rendered = false;
+     in->drop_count = 0;
++    in->drop_count_known = false;
+     in->delayed_count = 0;
+     set_presentation_delay(vo, INT64_MIN);
+     in->last_due = 0;
+@@ -1651,10 +1653,15 @@ void vo_set_paused(struct vo *vo, bool paused)
+     mp_mutex_unlock(&in->lock);
+ }
+ 
++// Negative while the count is unknown: no loss counted, by a VO that has not
++// said it would have seen one (VO_CAP_COUNTS_LOST_FRAMES).
+ int64_t vo_get_drop_count(struct vo *vo)
+ {
+     mp_mutex_lock(&vo->in->lock);
+     int64_t r = vo->in->drop_count;
++    if (!r && (vo->driver->caps & VO_CAP_COUNTS_LOST_FRAMES) &&
++        !vo->in->drop_count_known)
++        r = -1;
+     mp_mutex_unlock(&vo->in->lock);
+     return r;
+ }
+@@ -1666,6 +1673,22 @@ void vo_increment_drop_count(struct vo *vo, int64_t n)
+     mp_mutex_unlock(&vo->in->lock);
+ }
+ 
++// With VO_CAP_COUNTS_LOST_FRAMES, for each frame as it is shown: the frames
++// lost since the one before, and whether the VO sees every frame the display
++// loses, so that 0 counted means 0 lost. forget_frames forgets both, as the
++// next frame may come from another decoder; the report of a frame that was
++// being shown meanwhile comes too late and is ignored.
++void vo_report_lost_frames(struct vo *vo, int64_t lost, bool sees_all)
++{
++    struct vo_internal *in = vo->in;
++    mp_mutex_lock(&in->lock);
++    if (in->hasframe_rendered) {
++        in->drop_count += lost;
++        in->drop_count_known = sees_all;
++    }
++    mp_mutex_unlock(&in->lock);
++}
++
+ // Make the VO redraw the OSD at some point in the future.
+ void vo_redraw(struct vo *vo)
+ {
+diff --git a/video/out/vo.h b/video/out/vo.h
+index 7a63b8d..cc333b3 100644
+--- a/video/out/vo.h
++++ b/video/out/vo.h
+@@ -227,6 +227,9 @@ enum {
+     // frame with the video chain (vo_release_frames), so the next decoder
+     // never opens while the old one still holds the hardware.
+     VO_CAP_FRAMES_HOLD_DECODER = 1 << 9,
++    // VO counts the frames the display lost, which it may be unable to see:
++    // a drop count of 0 is unknown until vo_report_lost_frames says so.
++    VO_CAP_COUNTS_LOST_FRAMES = 1 << 10,
+ };
+ 
+ enum {
+@@ -598,6 +601,7 @@ void vo_destroy(struct vo *vo);
+ void vo_set_paused(struct vo *vo, bool paused);
+ int64_t vo_get_drop_count(struct vo *vo);
+ void vo_increment_drop_count(struct vo *vo, int64_t n);
++void vo_report_lost_frames(struct vo *vo, int64_t lost, bool sees_all);
+ int64_t vo_get_delayed_count(struct vo *vo);
+ double vo_get_presentation_delay(struct vo *vo);
+ void vo_query_formats(struct vo *vo, uint8_t *list);
+diff --git a/video/out/vo_mediacodec.c b/video/out/vo_mediacodec.c
+index f584ec5..f1609bc 100644
+--- a/video/out/vo_mediacodec.c
++++ b/video/out/vo_mediacodec.c
+@@ -2764,12 +2764,17 @@ static bool present_reports_on(const struct priv *p)
+     return p->present_source && strncmp(p->present_source, "off:", 4);
+ }
+ 
+-// The line names its source so a zero reads right: on an "off:*" source
+-// only the submission-side counters are live.
++// On an "off:*" source only the submission side is known; the line says so
++// instead of showing the display's counters at zero.
+ static void present_log_stats(struct vo *vo, const char *why)
+ {
+     struct priv *p = vo->priv;
+     const struct present_stats *s = &p->present;
++    if (!present_reports_on(p)) {
++        MP_VERBOSE(vo, "video-present %s source=%s late=%u unsnapped=%u missed=unknown\n",
++                   why, p->present_source, s->late, s->unsnapped);
++        return;
++    }
+     MP_VERBOSE(vo, "video-present %s source=%s hist=%u,%u,%u,%u,%u lastMs=%s worstMs=%s "
+                "measured=%u missed=%u untimed=%u unclocked=%u late=%u unsnapped=%u unmatched=%u overrun=%u\n",
+                why, p->present_source,
+@@ -3361,7 +3366,8 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
+ // frame that is a whole duration late on admission, which preparation makes
+ // rare. So the count the viewer can see in an overlay is kept here: a frame
+ // that was due before it reached the codec, and a frame the display's reports
+-// show was held off its cadence, each cost the viewer a frame's slot.
++// show was held off its cadence, each cost the viewer a frame's slot. Without
++// reports the second kind goes unseen, and the count says so.
+ static void present_feedback(struct vo *vo, AVMediaCodecBuffer *buffer,
+                              struct release_target target)
+ {
+@@ -3391,8 +3397,7 @@ static void present_feedback(struct vo *vo, AVMediaCodecBuffer *buffer,
+             }
+         }
+     }
+-    if (missed)
+-        vo_increment_drop_count(vo, missed);
++    vo_report_lost_frames(vo, missed, present_reports_on(p));
+ }
+ 
+ // At most this many late frames are itemized per VO; the video-present late
+@@ -3689,8 +3694,12 @@ const struct vo_driver video_out_mediacodec = {
+     // Plezy #2755): FRAMES_HOLD_DECODER drops that frame with the video
+     // chain, or the next file's decoder fails to open behind it and the
+     // file falls back to a GL VO.
++    //
++    // Which frames the display lost only the codec's reports tell, and not
++    // every codec reports (present_feedback): COUNTS_LOST_FRAMES keeps a drop
++    // count of 0 unknown until the first frame of one that does.
+     .caps = VO_CAP_FRAMEDROP | VO_CAP_OWN_TIMING | VO_CAP_CLIENT_FALLBACK |
+-            VO_CAP_FRAMES_HOLD_DECODER,
++            VO_CAP_FRAMES_HOLD_DECODER | VO_CAP_COUNTS_LOST_FRAMES,
+     .preinit = preinit,
+     .query_format = query_format,
+     .prepare_frame = prepare_frame,

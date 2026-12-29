@@ -99,6 +99,16 @@ player.close()
   handoff, so the glue and libmpv must come from the same commit. A retirement
   that times out quarantines the old producer instead of releasing resources it
   may still use.
+- `frame-drop-count` with `vo=mediacodec` counts the frames shown late and the
+  frames the display held too long, since the last start or seek. The second
+  kind comes from the decoder's reports. A synchronous Java decoder
+  (`ndk_codec=0` without `async=1`, or where the codec refused it; the engine's
+  default on Android 11 and below) gives none, because they would stop it
+  whenever ART's collector processes references. There the count holds the late
+  frames alone, so it is a lower bound, and the verbose log's `video-present`
+  line says `source=off:sync` and `missed=unknown`. While no late frame is
+  known the property is unavailable instead of 0; so it is with any decoder
+  until its first frame.
 - mpv loads its builtin Lua scripts unless `create`'s block sets
   `load-stats-overlay`, `load-console`, `load-auto-profiles`, `load-select`,
   `load-positioning`, `load-commands` and `load-context-menu` to `no`, as the

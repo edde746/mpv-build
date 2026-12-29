@@ -87,10 +87,10 @@ index 33bde81..d082b6e 100644
 +
  #endif
 diff --git a/libavcodec/mediacodec.h b/libavcodec/mediacodec.h
-index 4e9b56a..a939652 100644
+index 4e9b56a..7811d5b 100644
 --- a/libavcodec/mediacodec.h
 +++ b/libavcodec/mediacodec.h
-@@ -100,4 +100,43 @@ int av_mediacodec_release_buffer(AVMediaCodecBuffer *buffer, int render);
+@@ -100,4 +100,44 @@ int av_mediacodec_release_buffer(AVMediaCodecBuffer *buffer, int render);
   */
  int av_mediacodec_render_buffer_at_time(AVMediaCodecBuffer *buffer, int64_t time);
  
@@ -129,7 +129,8 @@ index 4e9b56a..a939652 100644
 + * application's callback bridge class (jni.h), otherwise an "off:" reason —
 + * "off:api" (the NDK wrapper, no bridge class, or a platform before API 23),
 + * "off:codec" (the codec refused the listener), "off:surface" (no output
-+ * surface).
++ * surface), "off:sync" (a synchronous Java codec, which the reports would hold
++ * up while the app's garbage collector runs).
 + */
 +const char *av_mediacodec_rendered_source(const AVMediaCodecBuffer *buffer);
 +

@@ -388,7 +388,10 @@ public data class AudioInfo(
  * @param masteringMinLuminance / [masteringMaxLuminance] the mastering display's luminance range in cd/m²
  *   (`video-params/min-luma`, `max-luma`): HDR10 metadata.
  * @param videoBitrate / [audioBitrate] bits per second over the latest packets (`video-bitrate`, `audio-bitrate`).
- * @param droppedFrames frames the video output dropped to keep up (`frame-drop-count`).
+ * @param droppedFrames frames the video output dropped to keep up, or on Android's video plane showed late or held too
+ *   long (`frame-drop-count`). Null while that is unknown: before the first frame, and with a decoder that doesn't
+ *   report what the display shows (the default on Android 11 and below) as long as no frame was late. Such a decoder's
+ *   number counts the late ones only.
  * @param decoderDroppedFrames frames the decoder skipped (`decoder-frame-drop-count`).
  * @param delayedFrames frames shown late (`vo-delayed-frame-count`).
  * @param displayWidth / [displayHeight] / [displayRefreshRate] the display's mode in pixels and Hz, as the platform

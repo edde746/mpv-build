@@ -27,6 +27,9 @@ python3 "$E" symbol "$vo" "$inc" --fn forget_frames --return void
 python3 "$E" symbol "$vo" "$inc" --append --fn vo_seek_reset --return void
 python3 "$E" symbol "$vo" "$inc" --append --fn run_release_frames --return void
 python3 "$E" symbol "$vo" "$inc" --append --fn vo_release_frames --return void
+python3 "$E" symbol "$vo" "$inc" --append --return int64_t --fn vo_get_drop_count
+python3 "$E" symbol "$vo" "$inc" --append --return void \
+    --fn vo_report_lost_frames
 python3 "$E" symbol "$source_dir/player/video.c" "$inc" --append --fn uninit_video_chain --return void
 
 cc -std=c11 -Wall -Wextra -Werror -Wno-unused-parameter -I"$workdir" \

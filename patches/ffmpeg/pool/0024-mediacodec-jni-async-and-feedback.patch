@@ -18,6 +18,13 @@ asynchronous mode on ndk_codec, and the option is `async`, since it no
 longer names a wrapper. Rendered-frame feedback and parameter updates exist
 on this wrapper alone. Private to this repository's players.
 
+A synchronous codec gets no OnFrameRenderedListener. MediaCodec posts each
+report from its own looper, by a call on a weak reference to its Java object,
+and ART holds such a call back while its collector processes references. The
+looper stops, and with it every release the player makes: up to 276 ms on a
+Fire TV (Android 11) whose user interface kept the collector busy. The listener
+is the only reason a synchronous codec makes such a call.
+
 diff --git a/libavcodec/ffjni.h b/libavcodec/ffjni.h
 index d1e86f8..84b14d7 100644
 --- a/libavcodec/ffjni.h
@@ -658,7 +665,7 @@ index 4d08157..61f0108 100644
              OFFSET(operating_rate), AV_OPT_TYPE_INT, {.i64 = 0}, 0, INT_MAX, VD },
      { "frame_rate", "The stream's frame rate, informational to the codec (MediaFormat frame-rate), zero for unspecified",
 diff --git a/libavcodec/mediacodecdec_common.c b/libavcodec/mediacodecdec_common.c
-index c703587..a1789d3 100644
+index c703587..f2b3ef6 100644
 --- a/libavcodec/mediacodecdec_common.c
 +++ b/libavcodec/mediacodecdec_common.c
 @@ -907,7 +907,9 @@ static void mediacodec_dec_on_error(FFAMediaCodec *codec, void *userdata,
@@ -683,11 +690,39 @@ index c703587..a1789d3 100644
  
      s->async_input = av_fifo_alloc2(16, sizeof(int32_t), AV_FIFO_FLAG_AUTO_GROW);
      s->async_output = av_fifo_alloc2(16, sizeof(MediaCodecAsyncOutput),
-@@ -1306,6 +1304,7 @@ static void mediacodec_dec_on_frame_rendered(FFAMediaCodec *codec, void *userdat
+@@ -1306,6 +1304,14 @@ static void mediacodec_dec_on_frame_rendered(FFAMediaCodec *codec, void *userdat
  
  // Only a surface-backed video codec renders anything. Registration failures
  // are diagnostics, never errors: the decoder is complete without feedback.
 +// The source is "jni" or, prefixed "off:", why nothing will report.
++//
++// A synchronous Java codec gets no listener. MediaCodec hands every report
++// over on the looper that also answers its dequeues and releases, by a call on
++// a weak reference to its Java object, and ART holds such a call back while its
++// collector processes references. The looper stops for that long, and each
++// release the player makes with it. Without a listener a synchronous codec
++// makes no such call. An asynchronous one makes it for every buffer anyway.
  static void mediacodec_dec_register_rendered(AVCodecContext *avctx,
                                               MediaCodecDecContext *s)
  {
+@@ -1315,6 +1321,10 @@ static void mediacodec_dec_register_rendered(AVCodecContext *avctx,
+         s->rendered_source = "off:surface";
+         return;
+     }
++    if (!s->use_ndk_codec && !s->async_mode) {
++        s->rendered_source = "off:sync";
++        return;
++    }
+     ret = ff_AMediaCodec_setOnFrameRenderedCallback(s->codec,
+             mediacodec_dec_on_frame_rendered, s);
+     if (ret == AVERROR(ENOSYS)) {
+@@ -1366,8 +1376,8 @@ int ff_mediacodec_dec_init(AVCodecContext *avctx, MediaCodecDecContext *s,
+         goto fail;
+     }
+ 
+-    mediacodec_dec_register_rendered(avctx, s);
+     mediacodec_dec_init_async(avctx, s);
++    mediacodec_dec_register_rendered(avctx, s);
+ 
+     status = ff_AMediaCodec_start(s->codec);
+     if (status < 0) {

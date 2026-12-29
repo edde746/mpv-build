@@ -54,3 +54,6 @@
 # A decoder buffer larger than its picture: dumb mode and turned video drew the
 # padding too.
 0162-vo-gpu-draw-only-the-picture-of-a-padded-buffer.patch
+# Where the codec reports no rendered frames, the frames the display held too
+# long go unseen: frame-drop-count and the log say unknown instead of 0.
+0163-vo-mediacodec-a-drop-count-nobody-saw-is-unknown.patch

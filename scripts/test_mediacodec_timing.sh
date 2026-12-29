@@ -5,8 +5,9 @@
 # boundary, speed changes, seeks during preparation, still redraws, the 50 ms
 # codec submission lead, releases snapped to the Choreographer's vsync spacing
 # (one-resample outliers ignored, confirmed steps and steady drift followed),
-# the sparse statistics cadence, and rendered-report matching for the
-# video-present histogram. Pass an already-patched mpv tree for offline use;
+# the sparse statistics cadence, rendered-report matching for the
+# video-present histogram, and the count of lost frames with and without
+# reports. Pass an already-patched mpv tree for offline use;
 # otherwise fetch and patch the pinned source in a temporary directory.
 set -euo pipefail
 
@@ -44,7 +45,7 @@ python3 "$E" range "$src" "$workdir/mediacodec_timing_driver.inc" \
 for fn in read_vsync_sample read_vsync_period read_vsync_spacing request_vsync_sample \
           vsync_sample_is_fresh snap_vsync_sample plausible_period mode_period update_queue_timing \
           get_release_target prepare_osd submit_deadline prepare_frame draw_frame \
-          present_reports_on present_feedback flip_page reset_video; do
+          present_reports_on present_log_stats present_feedback flip_page reset_video; do
     python3 "$E" symbol "$src" "$workdir/mediacodec_timing_driver.inc" --append --fn "$fn"
 done
 
@@ -65,6 +66,9 @@ python3 "$E" symbol "$vo" "$workdir/mediacodec_timing_admission.inc" \
     --fn get_display_synced_frame_end --fn get_current_frame_end \
     --fn still_displaying --fn vo_request_wakeup_on_done \
     --fn prepare_queued_frame --fn vo_wakeup_deadline
+
+python3 "$E" symbol "$vo" "$workdir/mediacodec_timing_drops.inc" \
+    --fn vo_get_drop_count --fn vo_report_lost_frames
 
 cc -O2 -std=c11 -Wall -Wextra -Werror -I"$workdir" \
     -o "$workdir/test" "$root/scripts/test_mediacodec_timing.c" -lm
