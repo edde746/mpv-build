@@ -1,0 +1,132 @@
+From: edde746 <86283021+edde746@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 11:00:00 +0100
+Subject: [PATCH] avformat/spdifenc: keep the space of an access unit that is
+ missing at a TrueHD branch
+
+At a jump of output_timing the padding comes from the change of the
+output_timing - input_timing offset (2db563fac2), so that the output runs on
+without a gap. Remuxes of seamless-branching discs can lack one access unit at
+the branch: output_timing is then one frame further than expected, while
+input_timing runs on. Every later access unit left 2560 bytes earlier than its
+input_timing. If the offset also grew by more than the space left, the padding
+was negative and all of it was dropped: 1678 bytes early in the reported
+stream ("expected 23512 got 23552, timing delta 147 => 190"), and the receiver
+stayed silent until the carrier was interrupted.
+
+Leave the missing unit's 2560 bytes, which puts the next one where its
+input_timing has it. This departs from FFmpeg also where 2db563fac2 finds
+padding in range: there it closes the gap, which places a unit after a missing
+one differently depending on the size of the unit before the branch, and the
+units stay early for the rest of the stream.
+
+Only a gap of exactly one unit is taken for a missing one. Two or more can't be
+told from unrelated timing on the same grid, where up to 37 ms of padding would
+be wrong; they are treated as such.
+
+Negative or too much padding at any other jump means the timing before and
+after is unrelated: the previous unit gets its nominal 2560 bytes instead of
+none. The MAT packers of LAV Filters and Kodi do that where the offset grows.
+
+Fixes: https://github.com/edde746/plezy/issues/3436
+
+diff --git a/libavformat/spdifenc.c b/libavformat/spdifenc.c
+index 0b8d8c5..cc6eb82 100644
+--- a/libavformat/spdifenc.c
++++ b/libavformat/spdifenc.c
+@@ -59,10 +59,10 @@
+ #include "libavutil/opt.h"
+ 
+ /*
+- * With padding up to MAT_FRAME_SIZE*2 allowed, TrueHD/MLP can complete two MAT
+- * buffers with one AVPacket. A third is needed for the active buffer, so no
+- * less than three are required. Since no more than one MAT can be written per
+- * AVPacket, extra headroom has been given.
++ * With padding up to MAT_FRAME_SIZE*2 allowed, and the space of a missing frame
++ * on top, TrueHD/MLP can complete three MAT buffers with one AVPacket. A fourth
++ * is needed for the active buffer, so no less than four are required. Since no
++ * more than one MAT can be written per AVPacket, extra headroom has been given.
+  *
+  * E-AC-3 and DTS-HD only need hd_buf[0].
+  */
+@@ -606,8 +606,17 @@ static int spdif_header_truehd(AVFormatContext *s, AVPacket *pkt)
+              * to output_timing at a discontinuity then additional padding can be
+              * added to preserve the correct MAT timing and IEC61937 carrier.  So
+              * at the discontinuity compute padding based on the output-input
+-             * timing delta relative to the new output-input delta.  Negative or
+-             * excessive padding will be ignored and logged.
++             * timing delta relative to the new output-input delta.
++             *
++             * That keeps the output contiguous.  But if output_timing is one
++             * frame further than expected, a remux dropped an access unit at
++             * the branch: leave its space, which puts this one where
++             * input_timing, which runs on, has it.  More than one missing frame
++             * can't be told from unrelated timing and gets no space.
++             *
++             * If the new delta is larger than the previous one by more than the
++             * space left, the padding is negative.  The timing is unrelated
++             * then, and the previous frame gets its nominal space.
+              *
+              * output_timing is always ahead by one frame period, so one period is
+              * always subtracted before comparison.
+@@ -621,6 +630,7 @@ static int spdif_header_truehd(AVFormatContext *s, AVPacket *pkt)
+                                              input_timing);
+             int prev_padding = 0;
+             int discontinuity_padding = 0;
++            int missing_padding = 0;
+ 
+             output_discontinuity = 1;
+             discontinuity_padding = (previous_oi_delta - current_oi_delta) *
+@@ -629,29 +639,39 @@ static int spdif_header_truehd(AVFormatContext *s, AVPacket *pkt)
+             if (ctx->truehd_prev_size)
+                 prev_padding = TRUEHD_NOMINAL_AU_SPACING - ctx->truehd_prev_size;
+ 
+-            padding_remaining = prev_padding + discontinuity_padding;
+-
+-            if (padding_remaining < 0 || padding_remaining > max_padding_per_packet) {
+-                avpriv_request_sample(s,
+-                                      "Unusual TrueHD output_timing discontinuity: "
+-                                      "expected %"PRIu16" got %"PRIu16", "
+-                                      "timing delta %d => %d, prev padding %d, "
+-                                      "discontinuity padding %d, "
+-                                      "total padding %d ignored",
+-                                      ctx->truehd_output_timing, au.output_timing,
+-                                      previous_oi_delta, current_oi_delta, prev_padding,
+-                                      discontinuity_padding, padding_remaining);
+-                padding_remaining = 0;
++            if ((uint16_t)(au.output_timing - ctx->truehd_output_timing) ==
++                ctx->truehd_samples_per_frame)
++                missing_padding = TRUEHD_NOMINAL_AU_SPACING;
++
++            padding_remaining = prev_padding + discontinuity_padding + missing_padding;
++
++            if (padding_remaining < 0 ||
++                padding_remaining > max_padding_per_packet + missing_padding) {
++                int total_padding = padding_remaining;
++
++                padding_remaining = FFMAX(prev_padding, 0);
++                av_log(s, AV_LOG_WARNING,
++                       "Unusual TrueHD output_timing discontinuity: "
++                       "expected %"PRIu16" got %"PRIu16", "
++                       "timing delta %d => %d, prev padding %d, "
++                       "discontinuity padding %d, "
++                       "missing frame padding %d, "
++                       "total padding %d replaced by %d\n",
++                       ctx->truehd_output_timing, au.output_timing,
++                       previous_oi_delta, current_oi_delta, prev_padding,
++                       discontinuity_padding, missing_padding, total_padding,
++                       padding_remaining);
+             } else {
+                 av_log(s, AV_LOG_VERBOSE,
+                        "TrueHD output_timing discontinuity: "
+                        "expected %"PRIu16" got %"PRIu16", "
+                        "timing delta %d => %d, prev padding %d, "
+                        "discontinuity padding %d, "
++                       "missing frame padding %d, "
+                        "total padding %d\n",
+                        ctx->truehd_output_timing, au.output_timing,
+                        previous_oi_delta, current_oi_delta, prev_padding,
+-                       discontinuity_padding, padding_remaining);
++                       discontinuity_padding, missing_padding, padding_remaining);
+             }
+         }
+ 

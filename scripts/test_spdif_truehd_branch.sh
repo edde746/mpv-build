@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Drive the pinned FFmpeg's spdif muxer with TrueHD units across two
-# seamless-branch input_timing jumps and a uint16 wrap, and check every unit
-# lands whole, in order, at the IEC 61937 carrier offset its input_timing names
-# (patch 0039). A minimal host configure builds just the spdif muxer (no asm,
-# no programs). Pass an already patched FFmpeg tree for offline use, otherwise
-# fetch the pinned Android source.
+# Drive the pinned FFmpeg's spdif muxer with TrueHD joined the way remuxes of
+# seamless-branching discs are, and check that every unit lands whole, in order
+# and at its IEC 61937 carrier offset, and decodes to what was encoded (patches
+# 0039 and 0050). A minimal host configure builds just the spdif muxer and the
+# TrueHD codec (no asm, no programs). Pass an already patched FFmpeg tree for
+# offline use, otherwise fetch the pinned Android source.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -26,7 +26,8 @@ build="$workdir/build"
 mkdir -p "$build"
 (cd "$build" && "$source_dir/configure" --disable-everything --disable-programs --disable-doc \
     --disable-network --disable-autodetect --disable-asm \
-    --enable-muxer=spdif >"$workdir/configure.log" 2>&1) \
+    --enable-muxer=spdif --enable-encoder=truehd --enable-decoder=truehd \
+    >"$workdir/configure.log" 2>&1) \
     || { cat "$workdir/configure.log"; exit 1; }
 make -C "$build" -j"$(getconf _NPROCESSORS_ONLN)" libavformat/libavformat.a \
     libavcodec/libavcodec.a libavutil/libavutil.a \
