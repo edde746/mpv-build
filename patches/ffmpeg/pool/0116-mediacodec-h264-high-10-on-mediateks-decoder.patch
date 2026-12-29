@@ -6,7 +6,8 @@ refuse it and Amlogic's puts out wrong colours without an error
 (plezy#2065), so those TVs decoded it in software, where 1080p is too slow
 (plezy#3441, a Philips OLED807).
 
-Take OMX.MTK.VIDEO.DECODER.AVC for it from Android 11 on. On a Fire TV
+Take OMX.MTK.VIDEO.DECODER.AVC for it on TVs from Android 11 on; MediaTek
+phones have a decoder of the same name that nobody checked. On a Fire TV
 (MT8696) it gives the right picture on a Surface at 1280x720, 1920x804 and
 1920x1080, levels 3.1 to 5.1, with and without B-frames. Read back into
 memory, the same decoder scrambles the chroma of a 1920x1080 picture, so
@@ -23,18 +24,71 @@ scripts/test_mediacodec_high10.c covers it. Drop when MediaTek's decoders
 list the profile, or none of those TVs is left.
 
 diff --git a/libavcodec/mediacodec_wrapper.c b/libavcodec/mediacodec_wrapper.c
-index 2a0eba1..6d2fc7e 100644
+index 2a0eba1..d97cbb2 100644
 --- a/libavcodec/mediacodec_wrapper.c
 +++ b/libavcodec/mediacodec_wrapper.c
-@@ -511,11 +511,18 @@ int ff_AMediaCodecProfile_getProfileFromAVCodecContext(AVCodecContext *avctx)
+@@ -36,6 +36,7 @@
+ 
+ #include "avcodec.h"
+ #include "ffjni.h"
++#include "jni.h"
+ #include "mediacodec_wrapper.h"
+ 
+ struct JNIAMediaCodecListFields {
+@@ -511,11 +512,63 @@ int ff_AMediaCodecProfile_getProfileFromAVCodecContext(AVCodecContext *avctx)
      return -1;
  }
  
-+// MediaTek's decoder decodes H.264 High 10 without listing it, from Android 11
-+// on. Older ones refuse the stream or put out green.
-+static int decodes_unlisted_high10(const char *name, int sdk_int)
++// Whether the device runs Android's television UI (Fire TV included), by the
++// application context av_jni_set_android_app_ctx() was given. No without one.
++static int is_television(JNIEnv *env, void *log_ctx)
 +{
-+    return sdk_int >= 30 && !strcmp(name, "OMX.MTK.VIDEO.DECODER.AVC");
++    jobject context = av_jni_get_android_app_ctx();
++    jobject manager = NULL;
++    jstring service = NULL;
++    jclass context_class = NULL, manager_class = NULL;
++    jmethodID method;
++    int mode = 0;
++
++    if (!context)
++        return 0;
++
++    context_class = (*env)->GetObjectClass(env, context);
++    method = (*env)->GetMethodID(env, context_class, "getSystemService",
++                                 "(Ljava/lang/String;)Ljava/lang/Object;");
++    if (ff_jni_exception_check(env, 1, log_ctx) < 0)
++        goto done;
++    service = (*env)->NewStringUTF(env, "uimode");
++    if (ff_jni_exception_check(env, 1, log_ctx) < 0)
++        goto done;
++    manager = (*env)->CallObjectMethod(env, context, method, service);
++    if (ff_jni_exception_check(env, 1, log_ctx) < 0 || !manager)
++        goto done;
++
++    manager_class = (*env)->GetObjectClass(env, manager);
++    method = (*env)->GetMethodID(env, manager_class, "getCurrentModeType", "()I");
++    if (ff_jni_exception_check(env, 1, log_ctx) < 0)
++        goto done;
++    mode = (*env)->CallIntMethod(env, manager, method);
++    if (ff_jni_exception_check(env, 1, log_ctx) < 0)
++        mode = 0;
++
++done:
++    (*env)->DeleteLocalRef(env, manager_class);
++    (*env)->DeleteLocalRef(env, manager);
++    (*env)->DeleteLocalRef(env, service);
++    (*env)->DeleteLocalRef(env, context_class);
++
++    return mode == 4;   // Configuration.UI_MODE_TYPE_TELEVISION
++}
++
++// MediaTek's decoder decodes H.264 High 10 without listing it on TVs, from
++// Android 11 on. Older ones refuse the stream or put out green, and nobody
++// checked the phones, whose decoder has the same name.
++static int decodes_unlisted_high10(JNIEnv *env, const char *name, void *log_ctx)
++{
++    return !strcmp(name, "OMX.MTK.VIDEO.DECODER.AVC") &&
++           ff_Build_SDK_INT(log_ctx) >= 30 && is_television(env, log_ctx);
 +}
 +
  // Whether only a decoder that lists the profile may be given the stream. The
@@ -46,7 +100,7 @@ index 2a0eba1..6d2fc7e 100644
  {
      return !strcmp(mime, "video/avc") &&
             (profile == 0x10 ||  // AVCProfileHigh10
-@@ -650,7 +657,8 @@ char *ff_AMediaCodecList_getCodecNameByType(const char *mime, int profile, int e
+@@ -650,7 +703,8 @@ char *ff_AMediaCodecList_getCodecNameByType(const char *mime, int profile, int e
              }
  
              profile_count = profile_levels ? (*env)->GetArrayLength(env, profile_levels) : 0;
@@ -56,13 +110,13 @@ index 2a0eba1..6d2fc7e 100644
                  found_codec = 1;
              }
              for (k = 0; k < profile_count; k++) {
-@@ -688,7 +696,8 @@ char *ff_AMediaCodecList_getCodecNameByType(const char *mime, int profile, int e
+@@ -688,7 +742,8 @@ char *ff_AMediaCodecList_getCodecNameByType(const char *mime, int profile, int e
               * alone is wrong. An exact match found later still wins, and the
               * Dolby Vision override asked for strictness and gets it. */
              if (!found_codec && !exact_profile && !fallback_name &&
 -                !profile_needs_listing(mime, profile)) {
 +                (!ff_AMediaCodecProfile_needsListing(mime, profile) ||
-+                 (profile == 0x10 && decodes_unlisted_high10(name, ff_Build_SDK_INT(log_ctx))))) {
++                 (profile == 0x10 && decodes_unlisted_high10(env, name, log_ctx)))) {
                  fallback_name = av_strdup(name);
              }
  

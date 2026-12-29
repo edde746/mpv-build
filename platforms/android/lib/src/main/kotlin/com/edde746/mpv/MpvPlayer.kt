@@ -106,6 +106,7 @@ class MpvPlayer private constructor(
         ): MpvPlayer {
             require(hookTimeoutMillis >= 0) { "hookTimeoutMillis must not be negative: $hookTimeoutMillis" }
             checkNotMainThread("MPV initialization")
+            MediaCodecQuery.readDevice(context.applicationContext)
             val player = MpvPlayer(nativeCreate(context.applicationContext), listener, hookTimeoutMillis)
             sessions[player.session] = player
             try {

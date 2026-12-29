@@ -2,6 +2,9 @@
 // platforms/android/lib/NOTICE.
 package com.edde746.mpv
 
+import android.app.UiModeManager
+import android.content.Context
+import android.content.res.Configuration
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.os.Build
@@ -36,7 +39,7 @@ object MediaCodecQuery {
         val thread = Thread({
             try {
                 // What the decode routing reads (GpuVoPolicy.needsSoftwareDecode): the first of them builds the list.
-                hardwareAvcHigh10
+                listedAvcHigh10
                 hardwareHevcMain10
                 hardwareAv1
             } catch (e: RuntimeException) {
@@ -48,24 +51,48 @@ object MediaCodecQuery {
         thread.start()
     }
 
-    /**
-     * Whether a hardware `video/avc` decoder decodes H.264 High 10 (Hi10P): one that advertises it, or MediaTek's
-     * ([decodesUnlistedAvcHigh10]). Any other either refuses the stream (what mpv's and FFmpeg's MediaCodec path sees)
-     * or, on some SoCs, accepts it and renders garbage.
-     */
-    val hardwareAvcHigh10: Boolean by lazy {
-        hasHardwareProfile("video/avc", MediaCodecInfo.CodecProfileLevel.AVCProfileHigh10) ||
-            findHardwareDecoder("video/avc") { info, _ -> decodesUnlistedAvcHigh10(info.name, Build.VERSION.SDK_INT) } != null
+    /** Whether the device runs Android's television UI, a Fire TV included; false until [readDevice]. */
+    @Volatile
+    private var television = false
+
+    /** Reads what the codec list doesn't tell. [MpvPlayer.create] calls it, before a player can route a file. */
+    internal fun readDevice(context: Context) {
+        television = try {
+            context.getSystemService(UiModeManager::class.java)?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+        } catch (e: RuntimeException) {
+            // The system's service failed: no TV, so High 10 decodes in software, as FFmpeg decides then too.
+            Log.w(TAG, "Failed to read the UI mode", e)
+            false
+        }
     }
 
     /**
-     * Whether the decoder [name] decodes H.264 High 10 without advertising it: MediaTek's from Android 11 on. It does on
-     * a Fire TV (MT8696) and a Philips OLED807 (MT5895, plezy#3441); older ones refuse the stream (MT5891) or show green
-     * (MT8695). Nothing the platform reports tells a right picture from a wrong one: Amlogic's decoder takes the stream
-     * without an error too, and shows wrong colours (plezy#2065). FFmpeg patch 0116 opens the decoder by the same rule.
+     * Whether a hardware `video/avc` decoder decodes H.264 High 10 (Hi10P): one that advertises it, or MediaTek's on a
+     * TV ([decodesUnlistedAvcHigh10]). Any other either refuses the stream (what mpv's and FFmpeg's
+     * MediaCodec path sees) or, on some SoCs, accepts it and renders garbage.
      */
-    internal fun decodesUnlistedAvcHigh10(name: String, sdkInt: Int): Boolean =
-        sdkInt >= Build.VERSION_CODES.R && name == "OMX.MTK.VIDEO.DECODER.AVC"
+    val hardwareAvcHigh10: Boolean
+        get() = listedAvcHigh10 || (television && unlistedAvcHigh10)
+
+    private val listedAvcHigh10: Boolean by lazy {
+        hasHardwareProfile("video/avc", MediaCodecInfo.CodecProfileLevel.AVCProfileHigh10)
+    }
+
+    private val unlistedAvcHigh10: Boolean by lazy {
+        findHardwareDecoder("video/avc") { info, _ ->
+            decodesUnlistedAvcHigh10(info.name, Build.VERSION.SDK_INT, tv = true)
+        } != null
+    }
+
+    /**
+     * Whether the decoder [name] decodes H.264 High 10 without advertising it: MediaTek's on a TV from Android 11 on.
+     * It does on a Fire TV (MT8696) and a Philips OLED807 (MT5895, plezy#3441); older ones refuse the stream (MT5891)
+     * or show green (MT8695), and MediaTek phones, whose decoder has the same name, are unchecked. Nothing the platform
+     * reports tells a right picture from a wrong one: Amlogic's decoder takes the stream without an error too, and
+     * shows wrong colours (plezy#2065). FFmpeg patch 0116 opens the decoder by the same rule.
+     */
+    internal fun decodesUnlistedAvcHigh10(name: String, sdkInt: Int, tv: Boolean): Boolean =
+        tv && sdkInt >= Build.VERSION_CODES.R && name == "OMX.MTK.VIDEO.DECODER.AVC"
 
     /** Whether a hardware `video/hevc` decoder advertises Main 10 (plain or with HDR10/HDR10+ metadata). */
     val hardwareHevcMain10: Boolean by lazy {

@@ -1,9 +1,10 @@
 // Which MediaCodec decoder FFmpeg opens for H.264 High 10, built by
 // test_mediacodec_high10.sh. A decoder that lists the profile gets the stream.
-// Of those that don't, only MediaTek's on Android 11 and later may have it, and
+// Of those that don't, only MediaTek's on a TV with Android 11 or later may have it, and
 // only for a Surface: others refuse it or put out wrong colours without an
 // error (Amlogic, plezy#2065), and MediaTek's own buffers are scrambled.
 #include <errno.h>
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -66,16 +67,16 @@ static char *ff_AMediaCodec_getName(FFAMediaCodec *codec) { return strdup(codec-
 // The device: its Android version and its H.264 decoders, in the platform's
 // order, with the profiles they list.
 typedef struct Decoder { const char *name; int profiles[3]; } Decoder;
-typedef struct Device { int sdk; Decoder decoders[3]; } Device;
+typedef struct Device { int sdk; Decoder decoders[3]; bool phone; } Device;
 static const Device *device;
 
-// The platform's MediaCodecList over JNI. An object is a decoder, or one of its
-// strings or listed profiles.
+// The platform's MediaCodecList and UiModeManager over JNI. An object is a
+// decoder, one of its strings or listed profiles, or the UI mode service.
 typedef const void *jobject;
 typedef jobject jclass, jobjectArray, jstring;
 typedef int jmethodID, jfieldID;
 enum { GET_COUNT = 1, GET_INFO, GET_NAME, GET_CAPABILITIES, GET_TYPES, IS_ENCODER, IS_SOFTWARE_ONLY, PROFILE_LEVELS,
-       PROFILE };
+       PROFILE, GET_SERVICE, GET_MODE };
 
 #include "mediacodec_high10_fields.inc"
 struct JNIAMediaFormatFields { int unused; };
@@ -92,9 +93,15 @@ struct JNINativeInterface {
     jobject (*GetObjectField)(JNIEnv *, jobject, jfieldID);
     int (*GetIntField)(JNIEnv *, jobject, jfieldID);
     void (*DeleteLocalRef)(JNIEnv *, jobject);
+    jclass (*GetObjectClass)(JNIEnv *, jobject);
+    jmethodID (*GetMethodID)(JNIEnv *, jclass, const char *, const char *);
+    jstring (*NewStringUTF)(JNIEnv *, const char *);
+    int (*CallIntMethod)(JNIEnv *, jobject, jmethodID);
 };
 
 static const char *const types[] = { "video/avc" };
+
+static const char ui_mode[] = "uimode";
 
 static int static_int(JNIEnv *env, jclass c, jmethodID id)
 {
@@ -106,6 +113,13 @@ static int static_int(JNIEnv *env, jclass c, jmethodID id)
 static jobject static_object(JNIEnv *env, jclass c, jmethodID id, int i) { return &device->decoders[i]; }
 static jobject object_method(JNIEnv *env, jobject o, jmethodID id, ...)
 {
+    if (id == GET_SERVICE) {
+        va_list args;
+        va_start(args, id);
+        const char *service = va_arg(args, jobject);
+        va_end(args);
+        return !strcmp(service, ui_mode) ? ui_mode : NULL;
+    }
     return id == GET_NAME ? ((const Decoder *)o)->name : id == GET_TYPES ? (jobject)types : o;
 }
 static int boolean_method(JNIEnv *env, jobject o, jmethodID id) { return 0; }
@@ -127,8 +141,22 @@ static jobject object_field(JNIEnv *env, jobject o, jfieldID id) { return ((cons
 static int int_field(JNIEnv *env, jobject o, jfieldID id) { return *(const int *)o; }
 static void delete_ref(JNIEnv *env, jobject o) {}
 
+static jclass object_class(JNIEnv *env, jobject o) { return o; }
+static jmethodID method_id(JNIEnv *env, jclass c, const char *name, const char *signature)
+{
+    return !strcmp(name, "getSystemService") ? GET_SERVICE : !strcmp(name, "getCurrentModeType") ? GET_MODE : 0;
+}
+static jstring new_string(JNIEnv *env, const char *s) { return s; }
+// Configuration.UI_MODE_TYPE_TELEVISION or _NORMAL.
+static int int_method(JNIEnv *env, jobject o, jmethodID id)
+{
+    return o == ui_mode && id == GET_MODE ? (device->phone ? 1 : 4) : -1;
+}
+static void *av_jni_get_android_app_ctx(void) { return (void *)device; }
+
 static const struct JNINativeInterface jni = { static_int, static_object, object_method, boolean_method, array_length,
-                                               array_element, object_field, int_field, delete_ref };
+                                               array_element, object_field, int_field, delete_ref, object_class, method_id,
+                                               new_string, int_method };
 static JNIEnv jni_env = &jni;
 static bool has_jvm = true;
 
@@ -188,6 +216,8 @@ int main(void)
         // A Fire TV (MT8696) and a Philips OLED807 (MT5895).
         mtk_11     = { 30, { { MTK, { HIGH } } } },
         mtk_secure = { 30, { { "OMX.MTK.VIDEO.DECODER.AVC.secure", { HIGH } }, { MTK, { HIGH } } } },
+        // A phone or tablet: the same decoder name, on chips nobody checked.
+        mtk_phone  = { 30, { { MTK, { HIGH } } }, .phone = true },
         // A Sony XE9005 (MT5891) refuses the stream; so may others this old.
         mtk_9      = { 28, { { MTK, { HIGH } } } },
         // A Google TV Streamer lists the profile.
@@ -203,6 +233,8 @@ int main(void)
     expect("MediaTek, Android 11, memory", &mtk_11, HIGH10, false, NULL);
     expect("MediaTek's secure decoder is passed over", &mtk_secure, HIGH10, true, MTK);
     expect("MediaTek, Android 9", &mtk_9, HIGH10, true, NULL);
+    expect("MediaTek phone, Android 11", &mtk_phone, HIGH10, true, NULL);
+    expect("MediaTek phone, 8-bit", &mtk_phone, HIGH, true, MTK);
     expect("Amlogic", &amlogic, HIGH10, true, NULL);
     expect("NVIDIA", &nvidia, HIGH10, true, NULL);
 

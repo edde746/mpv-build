@@ -67,11 +67,13 @@ class MediaCodecQueryTest {
     }
 
     @Test
-    fun onlyMediatekFromAndroid11DecodesHigh10WithoutAdvertisingIt() {
-        assertTrue(MediaCodecQuery.decodesUnlistedAvcHigh10("OMX.MTK.VIDEO.DECODER.AVC", 30))
-        assertTrue(MediaCodecQuery.decodesUnlistedAvcHigh10("OMX.MTK.VIDEO.DECODER.AVC", 34))
+    fun onlyMediatekTvsFromAndroid11DecodeHigh10WithoutAdvertisingIt() {
+        assertTrue(MediaCodecQuery.decodesUnlistedAvcHigh10("OMX.MTK.VIDEO.DECODER.AVC", 30, true))
+        assertTrue(MediaCodecQuery.decodesUnlistedAvcHigh10("OMX.MTK.VIDEO.DECODER.AVC", 34, true))
         // MT5891 on Android 8 refuses the stream; MT8695 on Android 7 shows green.
-        assertFalse(MediaCodecQuery.decodesUnlistedAvcHigh10("OMX.MTK.VIDEO.DECODER.AVC", 29))
+        assertFalse(MediaCodecQuery.decodesUnlistedAvcHigh10("OMX.MTK.VIDEO.DECODER.AVC", 29, true))
+        // A phone or tablet: the same name on chips nobody checked.
+        assertFalse(MediaCodecQuery.decodesUnlistedAvcHigh10("OMX.MTK.VIDEO.DECODER.AVC", 34, false))
         // Wrong colours without an error on Amlogic (plezy#2065), a refusal on the others.
         listOf(
             "c2.amlogic.avc.decoder",
@@ -81,7 +83,7 @@ class MediaCodecQueryTest {
             "OMX.MTK.VIDEO.DECODER.AVC.secure",
             "OMX.MTK.VIDEO.DECODER.HEVC",
         ).forEach { name ->
-            assertFalse("expected software decode: $name", MediaCodecQuery.decodesUnlistedAvcHigh10(name, 34))
+            assertFalse("expected software decode: $name", MediaCodecQuery.decodesUnlistedAvcHigh10(name, 34, true))
         }
     }
 

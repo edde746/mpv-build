@@ -310,7 +310,7 @@ object GpuVoPolicy {
 
     /**
      * Select native software decoding before opening a decoder when hardware cannot serve the stream. H.264 High 10
-     * (plezy#2065) and HEVC Main 10 need an advertised hardware profile, or for High 10 MediaTek's decoder
+     * (plezy#2065) and HEVC Main 10 need an advertised hardware profile, or for High 10 MediaTek's decoder on a TV
      * ([MediaCodecQuery.hardwareAvcHigh10], [MediaCodecQuery.hardwareHevcMain10]): any other decoder refuses the
      * stream, renders garbage, or (the Android emulator's `c2.goldfish.hevc.decoder` under Main 10) fails the first
      * frame with MediaCodec error 14. AV1 without a hardware decoder ([MediaCodecQuery.hardwareAv1]) goes to dav1d

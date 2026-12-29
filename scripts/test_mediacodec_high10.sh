@@ -22,7 +22,7 @@ common="$source_dir/libavcodec/mediacodecdec_common.c"
 wrapper="$source_dir/libavcodec/mediacodec_wrapper.c"
 python3 "$E" type "$wrapper" "$workdir/mediacodec_high10_fields.inc" --name JNIAMediaCodecListFields
 python3 "$E" symbol "$wrapper" "$workdir/mediacodec_high10.inc" --return int \
-    --fn decodes_unlisted_high10 --fn ff_AMediaCodecProfile_needsListing
+    --fn is_television --fn decodes_unlisted_high10 --fn ff_AMediaCodecProfile_needsListing
 python3 "$E" symbol "$wrapper" "$workdir/mediacodec_high10.inc" --append --return "char *" \
     --fn ff_AMediaCodecList_getCodecNameByType
 python3 "$E" symbol "$common" "$workdir/mediacodec_high10.inc" --append --return "char *" --fn ff_mediacodec_dec_codec_name
