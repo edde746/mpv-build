@@ -33,6 +33,9 @@ internal class LoadEntries(private val lane: Executor, private val failed: (Exce
     /** Callbacks not run yet, in mpv's order. Under [lock]. */
     private val waiting = ArrayDeque<Delivery>()
 
+    /** [drain] as [lane] takes it: a callback comes at every frame. */
+    private val drain = Runnable { drain() }
+
     /** A [drain] is queued on [lane] or running there. Under [lock]. */
     private var draining = false
 
@@ -73,7 +76,7 @@ internal class LoadEntries(private val lane: Executor, private val failed: (Exce
             if (entry != null) loads.issued(loadId, entry)
             drainDue()
         }
-        if (due) lane.execute { drain() }
+        if (due) lane.execute(drain)
     }
 
     /** Runs [action] on [lane] with the load [entry] belongs to ([loadOf]), once that is known, in mpv's order. */
@@ -93,7 +96,7 @@ internal class LoadEntries(private val lane: Executor, private val failed: (Exce
             waiting.addLast(delivery)
             drainDue()
         }
-        if (due) lane.execute { drain() }
+        if (due) lane.execute(drain)
     }
 
     /** Whether a [drain] is due: none queued or running, and the first callback can run; marks it queued. Under [lock]. */
@@ -133,7 +136,7 @@ internal class LoadEntries(private val lane: Executor, private val failed: (Exce
                     draining = false
                     drainDue()
                 }
-                if (due) lane.execute { drain() }
+                if (due) lane.execute(drain)
             }
         }
     }

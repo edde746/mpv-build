@@ -56,6 +56,7 @@ import dev.edde746.mpv.engine.SubtitleStyle
 import dev.edde746.mpv.engine.TrackKind
 import dev.edde746.mpv.engine.VideoInfo
 import dev.edde746.mpv.engine.VideoLayout
+import kotlin.math.abs
 import kotlinx.coroutines.CompletableDeferred
 import java.io.File
 import java.util.Locale
@@ -163,6 +164,9 @@ public class MpvPlayerEngine(
 
         /** How often a loaded file is looked at for a stalled decoder ([checkDecodeStall]). */
         private const val STALL_SAMPLE_MS = 1_000L
+
+        /** How far `estimated-vf-fps` may move, as a part of it, before it is another rate. */
+        private const val RATE_NOISE = 1e-4
 
         /**
          * The longest a file's decoder waits at `on_preloaded` for the display ([holdDecoder]): an output's own wait
@@ -568,6 +572,13 @@ public class MpvPlayerEngine(
 
     /** How long [checkDecodeStall]'s looks have been the same; executor-only. */
     private val stallClock = GpuVoPolicy.DecodeStallClock()
+
+    /** mpv's `time-pos` as last reported. */
+    @Volatile
+    private var shownPosition = 0.0
+
+    /** [shownPosition] at [checkDecodeStall]'s last look; executor-only. */
+    private var stallPosition = -1.0
 
     /** [args] as a command on [player], false when there's none or mpv refuses it (logged). */
     private fun mpvCommand(args: List<String>): Boolean = mpvCall(args.joinToString(" ")) { it.command(*args.toTypedArray()) }
@@ -2244,6 +2255,13 @@ public class MpvPlayerEngine(
      */
     private fun checkDecodeStall() {
         val p = player ?: return
+        // A frame since the last look: nothing is stuck, and the cache's whole state needn't be read to tell.
+        val position = shownPosition
+        if (position != stallPosition) {
+            stallPosition = position
+            stallClock.reset()
+            return
+        }
         val cache = MpvState.videoCache(p.getString("demuxer-cache-state"))
         // Unavailable until playback is initialized, when the first frame is due as well.
         val restartPending = p.getFlag("seeking") ?: true
@@ -2373,7 +2391,27 @@ public class MpvPlayerEngine(
      * entry belongs to: one whose entry's `loadfile` hasn't returned yet waits for it, and what follows waits behind.
      */
     private val callbacks = object : MpvPlayer.Listener {
-        override fun onPropertyChange(change: PropertyChange) = loadEntries.deliverInOrder { onProperty(change) }
+        override fun onPropertyChange(change: PropertyChange) {
+            if (change.name == "estimated-vf-fps" && !rateMoved(change.finite())) return
+            loadEntries.deliverInOrder { onProperty(change) }
+        }
+
+        /** The number, 0 while there is none ([MpvLifecycle.double] takes one that isn't finite for none). */
+        private fun PropertyChange.finite(): Double = (this as? PropertyChange.Double)?.value?.takeIf { it.isFinite() } ?: 0.0
+
+        /** `estimated-vf-fps` as last handed on, 0 while there is none; mpv's delivery thread only. */
+        private var handedRate = 0.0
+
+        /**
+         * mpv measures the rate anew at every frame, and it moves in its last digits. What the lifecycle makes of it (the
+         * presented rate's factor, the nearest standard rate) goes by far more than [RATE_NOISE]: a rate that near one of
+         * its bounds stays on the side it was on.
+         */
+        private fun rateMoved(rate: Double): Boolean {
+            if (rate > 0 && abs(rate - handedRate) <= handedRate * RATE_NOISE) return false
+            handedRate = rate
+            return true
+        }
 
         private fun onProperty(change: PropertyChange) {
             when (change.name) {
@@ -2424,8 +2462,25 @@ public class MpvPlayerEngine(
             }
         }
 
+        /**
+         * The position, at every frame, or what was read ahead: neither moves the video's shape, its output or its frame
+         * rate vote, which [publish] follows, so nothing but the lifecycle takes it.
+         */
+        private fun onProgress(change: PropertyChange) = synchronized(stateLock) {
+            if (change.name == "time-pos") shownPosition = change.finite()
+            when (change) {
+                is PropertyChange.Double -> lifecycle.double(change.name, change.value)
+                is PropertyChange.Str -> lifecycle.text(change.name, change.value)
+                is PropertyChange.None -> lifecycle.unavailable(change.name)
+                else -> error("mpv's ${change.name} came in a format the lifecycle doesn't observe it in: $change")
+            }
+            lifecycle.publishable()?.let(::tell)
+            Unit
+        }
+
         /** One of [MpvLifecycle]'s properties, and the routes `video-params` and `hwdec-current` decide. */
         private fun onLifecycleProperty(change: PropertyChange) {
+            if (change.name == "time-pos" || change.name == "demuxer-cache-state") return onProgress(change)
             var droppedHdr = false
             publish {
                 val hwdec = state.hwdec
@@ -2487,6 +2542,8 @@ public class MpvPlayerEngine(
         private var startedEntry: Long? = null
 
         override fun onEvent(event: MpvEvent) {
+            // A new file forgets the last one's rate, and hears of its own whatever it is.
+            if (event is MpvEvent.StartFile) handedRate = 0.0
             when (event) {
                 is MpvEvent.StartFile -> loadEntries.deliver(event.sourceId) { load -> onStartFile(event.sourceId, load) }
                 is MpvEvent.FileLoaded -> loadEntries.deliver(event.sourceId) { load -> onFileLoaded(load) }
