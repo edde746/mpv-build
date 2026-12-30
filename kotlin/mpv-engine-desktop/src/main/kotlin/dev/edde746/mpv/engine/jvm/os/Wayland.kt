@@ -251,7 +251,10 @@ internal class QueueWait(private val queue: EventQueue, private val wakeFd: Int,
     @Volatile var lost = false
         private set
 
-    /** Waits for the queue's events or a wake-up, at most [timeoutMs] (-1: until one), and dispatches the queue. */
+    /**
+     * Waits for the queue's events or a wake-up, at most [timeoutMs] (-1: until one), and dispatches the queue. Events
+     * already queued end it at once: their handlers may have answered what [timeoutMs] was for.
+     */
     fun await(timeoutMs: Int) {
         if (lost) {
             if (Posix.poll(intArrayOf(wakeFd), timeoutMs)[0] and Posix.POLLIN != 0) Posix.drain(wakeFd)
@@ -263,7 +266,8 @@ internal class QueueWait(private val queue: EventQueue, private val wakeFd: Int,
 
     /** False once the connection is dead. */
     private fun pump(timeoutMs: Int): Boolean {
-        while (queue.prepareRead() != 0) if (queue.dispatchPending() < 0) return false
+        // Read by another thread of the connection. What their handlers request goes out with the next wait's flush.
+        if (queue.prepareRead() != 0) return queue.dispatchPending() >= 0
         // A full socket (EAGAIN) is not fatal: the rest goes out on a later flush.
         if (queue.flush() < 0 && queue.error() != 0) {
             queue.cancelRead()

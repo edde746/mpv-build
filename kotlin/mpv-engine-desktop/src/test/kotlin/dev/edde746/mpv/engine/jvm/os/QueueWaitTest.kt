@@ -7,6 +7,7 @@ import java.lang.foreign.ValueLayout
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Test
@@ -66,6 +67,60 @@ class QueueWaitTest {
         }
 
         override fun error(): Int = error
+    }
+
+    /** A live connection whose [events] another thread read: libwayland lets nobody wait before they are dispatched. */
+    private class ReadByAnotherThread(override val fd: Int, private val events: ArrayDeque<() -> Unit>) : EventQueue {
+        override fun prepareRead(): Int = if (events.isEmpty()) 0 else -1
+
+        override fun readEvents(): Int = 0
+
+        override fun cancelRead() = Unit
+
+        override fun dispatchPending(): Int {
+            val count = events.size
+            repeat(count) { events.removeFirst()() }
+            return count
+        }
+
+        var requested = 0
+        var sent = 0
+
+        override fun flush(): Int {
+            sent = requested
+            return 0
+        }
+
+        override fun error(): Int = 0
+    }
+
+    /** The video plane presents its next frame once the last one's callback is dispatched, whoever read it. */
+    @Test(timeout = 10_000)
+    fun `events another thread read end the wait and their requests go out with the next one`() {
+        val events = ArrayDeque<() -> Unit>()
+        val queue = ReadByAnotherThread(socketPair().first, events)
+        val wait = QueueWait(queue, socketPair().first, "test", QUIET)
+        events += { queue.requested++ }
+
+        wait.await(-1)
+        assertEquals(1, queue.requested)
+        wait.await(1)
+        assertEquals(1, queue.sent)
+        assertFalse(wait.lost)
+    }
+
+    @Test(timeout = 10_000)
+    fun `a wake-up beside events another thread read is kept for the next wait which takes it`() {
+        val events = ArrayDeque<() -> Unit>()
+        val (wake, waker) = socketPair()
+        val wait = QueueWait(ReadByAnotherThread(socketPair().first, events), wake, "test", QUIET)
+        events += {}
+        Posix.signal(waker)
+
+        wait.await(-1)
+        assertEquals(Posix.POLLIN, Posix.poll(intArrayOf(wake), 0)[0])
+        wait.await(-1)
+        assertEquals(0, Posix.poll(intArrayOf(wake), 0)[0])
     }
 
     @Test(timeout = 10_000)
