@@ -67,7 +67,7 @@ python3 "$E" define "$src" "$workdir/audiotrack_write.inc" --append \
     --name THREAD_PRIORITY_AUDIO --name ERROR_NATIVE_DEAD_OBJECT \
     --name PLAYHEAD_STEP_MS --name PLAYHEAD_STEP_MIN_NS --name PLAYHEAD_STEP_MAX_LINES \
     --name KA_AHEAD_NS --name KA_HEAD_STILL_NS --name KA_POLL_NS --name KA_STALL_LOG_NS \
-    --name KA_IDLE_NS --name KA_QUEUE_NS --name KA_LIMIT_NS --name HEAD_SAMPLE_NS
+    --name KA_IDLE_NS --name KA_QUEUE_NS --name HEAD_SAMPLE_NS
 # The silent frames and the IEC preamble the stream-silence path writes.
 python3 "$E" region "$src" "$workdir/audiotrack_write.inc" --append --start stream-silence-data
 python3 "$E" symbol "$src" "$workdir/audiotrack_write.inc" --append \
