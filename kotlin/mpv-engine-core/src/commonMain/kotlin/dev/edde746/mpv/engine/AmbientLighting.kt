@@ -5,8 +5,10 @@ package dev.edde746.mpv.engine
  * glow of the picture instead of black. Its passes all run on MAIN: keep the picture (ORIGINAL); shrink its centre 60%
  * to an eighth; blur it three times (Kawase, offsets 2, 6 and 12 texels); shrink that to an eighth again; blur twice
  * more (3 and 6); then draw the picture at its own aspect inside the output (mpv's `input_size` and `target_size`, so
- * a resize or another file needs no new shader) and the glow at half brightness around it. An engine runs it through
- * [PlayerEngine.setAmbientLighting] with the file [ShaderFiles.ambientLighting] writes.
+ * a resize or another file needs no new shader) and the glow at half brightness around it. That last pass is at least
+ * as large as the output: at the picture's own size the picture would get only a part of its own pixels, an upright one
+ * on a TV a third of them across. An engine runs it through [PlayerEngine.setAmbientLighting] with the file
+ * [ShaderFiles.ambientLighting] writes.
  */
 public object AmbientLightingShader {
     /** How bright the glow is against the picture. */
@@ -29,10 +31,13 @@ public object AmbientLightingShader {
             //!HOOK MAIN
             //!BIND ORIGINAL
             //!BIND GLOW
+            //!WIDTH OUTPUT.w ORIGINAL.w > OUTPUT.w * OUTPUT.w ORIGINAL.w > ! ORIGINAL.w * +
+            //!HEIGHT OUTPUT.h ORIGINAL.h > OUTPUT.h * OUTPUT.h ORIGINAL.h > ! ORIGINAL.h * +
             //!DESC Ambient Lighting Composite
             vec4 hook() {
                 float vid_aspect = input_size.x / input_size.y;
-                float out_aspect = target_size.x / target_size.y;
+                // libplacebo gives a turned film's target one negative side.
+                float out_aspect = abs(target_size.x / target_size.y);
 
                 vec2 scale, off;
                 if (vid_aspect > out_aspect) {
