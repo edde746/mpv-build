@@ -226,8 +226,8 @@ let package = Package(
 
         .binaryTarget(
             name: "Libmpv",
-            url: "https://github.com/edde746/mpv-build/releases/download/binaries-24dedd4a66a2/Libmpv-5cfbf6c5b722.xcframework.zip",
-            checksum: "866a76bf4ed21e2d11a506a66c876ab347e15b243df05cdf59687904a26ca969"
+            url: "https://github.com/edde746/mpv-build/releases/download/binaries-5a73574aabbd/Libmpv-0cd0614f9ff2.xcframework.zip",
+            checksum: "1fe16d1c01aa9413825b6868f7f0a35a62120a0a04dc7a3721a6528e560f62af"
         ),
         //AUTO_GENERATE_TARGETS_END//
     ]
