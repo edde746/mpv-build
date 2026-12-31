@@ -6,6 +6,7 @@ import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.os.SystemClock
 import android.view.Display
 import android.view.Surface
@@ -572,6 +573,9 @@ public class MpvPlayerEngine(
 
     /** How long [checkDecodeStall]'s looks have been the same; executor-only. */
     private val stallClock = GpuVoPolicy.DecodeStallClock()
+
+    /** The current file's decoder stalled once and was replaced by a new one ([checkDecodeStall]); executor-only. */
+    private var stallRetried = false
 
     /** mpv's `time-pos` as last reported. */
     @Volatile
@@ -2224,6 +2228,7 @@ public class MpvPlayerEngine(
     /** Looks at the file that just loaded every [STALL_SAMPLE_MS] until it ends ([checkDecodeStall]). */
     private fun watchDecodeStall() {
         stallClock.reset()
+        stallRetried = false
         if (stallTick != null || player == null) return
         stallTick = statsClock.scheduleWithFixedDelay({ queueStallCheck() }, STALL_SAMPLE_MS, STALL_SAMPLE_MS, TimeUnit.MILLISECONDS)
     }
@@ -2249,12 +2254,18 @@ public class MpvPlayerEngine(
 
     /**
      * One look at the current file ([GpuVoPolicy.DecodeSample]), acted on per [GpuVoPolicy.decodeStall]: a stuck
-     * decoder that may be hardware moves the file to software decode on the GL vo, reloaded at the current position; a
-     * software one fails the file. A decoder that never answers, at the open, after a seek or mid-file, ends in
-     * playback or the player's error, never in a frozen picture or an endless open.
+     * decoder that may be hardware moves the file to software decode on the GL vo, reloaded at the current position, or
+     * is replaced by a new one, once, where software is too slow for the file and the source can seek; a software one
+     * fails the file. A decoder that never answers, at the open, after a seek or mid-file, ends in playback or the
+     * player's error, never in a frozen picture or an endless open.
      */
     private fun checkDecodeStall() {
         val p = player ?: return
+        // mpv is paused on the placeholder: nobody sees a picture, and the limit starts once its host has a Surface.
+        if (host != null && !onRealSurface()) {
+            stallClock.reset()
+            return
+        }
         // A frame since the last look: nothing is stuck, and the cache's whole state needn't be read to tell.
         val position = shownPosition
         if (position != stallPosition) {
@@ -2285,7 +2296,14 @@ public class MpvPlayerEngine(
         }
         val unchanged = stallClock.unchangedSeconds(sample, System.nanoTime())
         val hwdec = p.getString("hwdec")
-        val decision = GpuVoPolicy.decodeStall(sample, unchanged, hardwareAllowed = hwdec != "no")
+        val decision = GpuVoPolicy.decodeStall(
+            sample, unchanged, hardwareAllowed = hwdec != "no",
+            // The last frame's size and the one the file named: an adaptive stream's changes, and either may be the larger.
+            softwareKeepsUp = listOf("video-params/w" to "video-params/h", "current-tracks/video/demux-w" to "current-tracks/video/demux-h")
+                .all { (w, h) -> GpuVoPolicy.softwareKeepsUp(p.getInt(w), p.getInt(h), Process.is64Bit()) },
+            retried = stallRetried,
+            seekable = p.getFlag("seekable") == true && p.getFlag("partially-seekable") == false,
+        )
         if (decision == GpuVoPolicy.DecodeStall.NONE) return
         val stall = String.format(
             Locale.ROOT,
@@ -2298,6 +2316,17 @@ public class MpvPlayerEngine(
             // The reload: an exact seek to the current position, which repeats a seek still waiting for its frame.
             p.command("seek", "0", "relative+exact")
             setGpuVoRequirement(GpuVoPolicy.REASON_SW_DECODE, true)
+            stallClock.reset()
+        } else if (decision == GpuVoPolicy.DecodeStall.RETRY) {
+            log.w(TAG) { "Decode stalled: $stall; too large for software decode, a new decoder at the current position" }
+            stallRetried = true
+            // Deselecting the track closes the decoder and drops its packets, which the seek reads again; a seek alone
+            // leaves a decoder that takes no input as it is.
+            p.getInt("current-tracks/video/id")?.let { vid ->
+                p.setProperty("vid", "no")
+                p.setProperty("vid", vid.toString())
+            }
+            p.command("seek", "0", "relative+exact")
             stallClock.reset()
         } else {
             stopDecodeStallWatch()

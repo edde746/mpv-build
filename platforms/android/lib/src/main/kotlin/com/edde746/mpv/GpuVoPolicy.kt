@@ -437,7 +437,7 @@ object GpuVoPolicy {
         value != null && MPV_DEFAULT_RENDER_OPTIONS[option]?.contains(value) == true
 
     /** What a session does about the current file's video decoder at one look ([decodeStall]). */
-    enum class DecodeStall { NONE, SOFTWARE, FAIL }
+    enum class DecodeStall { NONE, SOFTWARE, RETRY, FAIL }
 
     /**
      * One look at the current file for [decodeStall], all from mpv: the shown frame's position ([position],
@@ -507,14 +507,33 @@ object GpuVoPolicy {
      * it never counts; a video whose frames are [DECODE_STALL_SECONDS] apart would.
      *
      * A stuck decoder that may be hardware ([hardwareAllowed]: the file's `hwdec` is not `no`) gives way to software
-     * decode on the GL vo ([DecodeStall.SOFTWARE]); a software one fails the file ([DecodeStall.FAIL]).
+     * decode on the GL vo ([DecodeStall.SOFTWARE]); a software one fails the file ([DecodeStall.FAIL]). Where software
+     * is too slow to play the file (not [softwareKeepsUp]) a new hardware decoder gets a go ([DecodeStall.RETRY]), and
+     * the file fails when that one stalls too ([retried]). So does one whose source can't read the video again for a new
+     * decoder (not [seekable]).
      */
-    fun decodeStall(sample: DecodeSample, unchangedSeconds: Double, hardwareAllowed: Boolean): DecodeStall = when {
+    fun decodeStall(
+        sample: DecodeSample,
+        unchangedSeconds: Double,
+        hardwareAllowed: Boolean,
+        softwareKeepsUp: Boolean = true,
+        retried: Boolean = false,
+        seekable: Boolean = true,
+    ): DecodeStall = when {
         sample.eof || sample.pausedForCache || (sample.paused && !sample.restartPending) || !sample.videoWaiting -> DecodeStall.NONE
         unchangedSeconds < DECODE_STALL_SECONDS -> DecodeStall.NONE
-        hardwareAllowed -> DecodeStall.SOFTWARE
+        !hardwareAllowed || retried -> DecodeStall.FAIL
+        softwareKeepsUp -> DecodeStall.SOFTWARE
+        seekable -> DecodeStall.RETRY
         else -> DecodeStall.FAIL
     }
+
+    /**
+     * Whether software decoding may play a [width] by [height] video in real time: not above 1080p in a 32-bit process,
+     * where a Fire TV decodes 4K HEVC at 4 frames a second and runs out of memory. A size not known yet counts as small.
+     */
+    fun softwareKeepsUp(width: Int?, height: Int?, is64Bit: Boolean): Boolean =
+        is64Bit || width == null || height == null || width.toLong() * height <= 1920 * 1088
 
     /** Far beyond a working decoder's first frame: under 4 s on the emulator through every fallback, in software. */
     const val DECODE_STALL_SECONDS = 10.0

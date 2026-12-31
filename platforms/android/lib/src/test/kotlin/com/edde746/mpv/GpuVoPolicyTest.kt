@@ -603,6 +603,29 @@ class GpuVoPolicyTest {
     }
 
     @Test
+    fun aVideoTooLargeForSoftwareGetsAnotherGoInHardwareThenAnError() {
+        fun stall(retried: Boolean, softwareKeepsUp: Boolean = false, seekable: Boolean = true) =
+            GpuVoPolicy.decodeStall(playing, DECODE_STALL_SECONDS, hardwareAllowed = true, softwareKeepsUp, retried, seekable)
+        assertEquals(DecodeStall.RETRY, stall(retried = false))
+        assertEquals("stuck again: the player's error", DecodeStall.FAIL, stall(retried = true))
+        assertEquals("nothing left to decode for a new one", DecodeStall.FAIL, stall(retried = false, seekable = false))
+        assertEquals("software goes on with what was read", DecodeStall.SOFTWARE, stall(retried = false, softwareKeepsUp = true, seekable = false))
+        assertEquals("even where the stream got smaller since", DecodeStall.FAIL, stall(retried = true, softwareKeepsUp = true))
+        val under = GpuVoPolicy.decodeStall(playing, DECODE_STALL_SECONDS - 0.1, hardwareAllowed = true, softwareKeepsUp = false, retried = true)
+        assertEquals("the retry has the limit to itself", DecodeStall.NONE, under)
+    }
+
+    @Test
+    fun softwareKeepsUpToFullHdInA32BitProcess() {
+        assertFalse(GpuVoPolicy.softwareKeepsUp(3840, 2160, is64Bit = false))
+        assertFalse("a 2.39:1 film", GpuVoPolicy.softwareKeepsUp(3840, 1608, is64Bit = false))
+        assertTrue(GpuVoPolicy.softwareKeepsUp(1920, 1088, is64Bit = false))
+        assertTrue("upright", GpuVoPolicy.softwareKeepsUp(1080, 1920, is64Bit = false))
+        assertTrue(GpuVoPolicy.softwareKeepsUp(3840, 2160, is64Bit = true))
+        assertTrue("not known yet", GpuVoPolicy.softwareKeepsUp(null, null, is64Bit = false))
+    }
+
+    @Test
     fun videoWaitsForTheDecoderOnceTheSourceIsRuledOut() {
         val enough = DECODE_STALL_MIN_CACHE_SECONDS
         assertTrue("enough of it, whatever the demuxer does", GpuVoPolicy.videoWaiting(enough, demuxerIdle = false))
