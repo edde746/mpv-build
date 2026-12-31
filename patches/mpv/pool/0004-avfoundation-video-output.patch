@@ -1484,7 +1484,7 @@ new file mode 100644
 index 0000000000..dafb2b3177
 --- /dev/null
 +++ b/video/out/vo_avfoundation.m
-@@ -0,0 +1,5095 @@
+@@ -0,0 +1,5116 @@
 +/*
 + * This file is part of mpv.
 + *
@@ -3839,9 +3839,30 @@ index 0000000000..dafb2b3177
 +        if (err != noErr)
 +            goto done;
 +
++        // With a chroma location on either buffer the transfer resamples the
++        // chroma of 4:2:0, also where the crop takes whole samples.
++        const CFStringRef keys[] = {
++            kCVImageBufferChromaLocationTopFieldKey,
++            kCVImageBufferChromaLocationBottomFieldKey,
++        };
++        CFTypeRef location[2];
++        CVAttachmentMode mode[2];
++        for (int i = 0; i < 2; i++) {
++            location[i] = CVBufferGetAttachment(src, keys[i], &mode[i]);
++            if (location[i])
++                CFRetain(location[i]);
++            CVBufferRemoveAttachment(src, keys[i]);
++            CVBufferRemoveAttachment(dst, keys[i]);
++        }
 +        tag_pixel_buffer_crop(src, crop);
 +        err = VTPixelTransferSessionTransferImage(
 +            (VTPixelTransferSessionRef)p->cropSession, src, dst);
++        for (int i = 0; i < 2; i++) {
++            if (location[i]) {
++                CVBufferSetAttachment(src, keys[i], location[i], mode[i]);
++                CFRelease(location[i]);
++            }
++        }
 +    }
 +
 +done:

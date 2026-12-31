@@ -3,7 +3,8 @@
 // VideoToolbox decodes to, the copy has the crop's size and exactly its code
 // values, evenly cropped or not, and the frame's metadata but no clean aperture.
 // A crop with odd edges, which halved chroma falls between, keeps its luma's
-// place.
+// place. A virtual Mac has no scaler, and VideoToolbox's software resamples all
+// but the luma of 8-bit 4:2:0 and 4:2:2: there only that luma is compared.
 
 #include <assert.h>
 #include <stdbool.h>
@@ -15,6 +16,7 @@
 #include <CoreGraphics/CoreGraphics.h>
 #include <CoreVideo/CoreVideo.h>
 #include <VideoToolbox/VideoToolbox.h>
+#include <sys/sysctl.h>
 
 #define MP_ARRAY_SIZE(s) ((int)(sizeof(s) / sizeof((s)[0])))
 #define MP_ERR(vo, ...) ((void)(vo), printf(__VA_ARGS__))
@@ -90,14 +92,14 @@ static bool has(CVPixelBufferRef buf, CFStringRef key, CFTypeRef value)
     return have && CFEqual(have, value);
 }
 
-// out holds crop's samples; of an odd crop only the luma is compared, without the
-// last column and row, which may repeat the ones before them.
-static void check_pixels(CVPixelBufferRef out, struct mp_rect crop, int bits, bool odd)
+// out has crop's size and, in its first planes, crop's samples: of an odd crop
+// without the last column and row, which may repeat the ones before them.
+static void check_pixels(CVPixelBufferRef out, struct mp_rect crop, int bits, bool odd, int planes)
 {
     assert(CVPixelBufferGetWidth(out) == (size_t)mp_rect_w(crop));
     assert(CVPixelBufferGetHeight(out) == (size_t)mp_rect_h(crop));
     CVPixelBufferLockBaseAddress(out, kCVPixelBufferLock_ReadOnly);
-    for (int plane = 0; plane < (odd ? 1 : 2); plane++) {
+    for (int plane = 0; plane < planes; plane++) {
         int w = (int)CVPixelBufferGetWidthOfPlane(out, plane);
         int h = (int)CVPixelBufferGetHeightOfPlane(out, plane);
         // Where the crop starts in this plane, which may have half the samples.
@@ -139,6 +141,9 @@ int main(void)
         {100, 60, W - 80, H - 120},     // all sides, unevenly
         {0, 0, W, H - 140},             // one side
     };
+    int virtual = 0;
+    size_t size = sizeof(virtual);
+    sysctlbyname("kern.hv_vmm_present", &virtual, &size, NULL, 0);
     struct priv p = {0};
     struct vo vo = {&p};
     NSDictionary *par = @{(id)kCVImageBufferPixelAspectRatioHorizontalSpacingKey: @4,
@@ -147,6 +152,8 @@ int main(void)
 
     for (int f = 0; f < MP_ARRAY_SIZE(formats); f++) {
         CVPixelBufferRef frame = new_frame(formats[f].format, formats[f].bits);
+        bool full = CVPixelBufferGetWidthOfPlane(frame, 1) == W;
+        int planes = !virtual ? 2 : formats[f].bits == 8 && !full ? 1 : 0;
         for (int c = 0; c < MP_ARRAY_SIZE(crops); c++) {
             CVBufferSetAttachment(frame, kCVImageBufferColorPrimariesKey,
                                   kCVImageBufferColorPrimaries_ITU_R_2020, kCVAttachmentMode_ShouldPropagate);
@@ -154,15 +161,23 @@ int main(void)
                                   kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, kCVAttachmentMode_ShouldPropagate);
             CVBufferSetAttachment(frame, kCVImageBufferPixelAspectRatioKey,
                                   (__bridge CFTypeRef)par, kCVAttachmentMode_ShouldPropagate);
+            // As VideoToolbox tags the frames it decodes.
+            CVBufferSetAttachment(frame, kCVImageBufferChromaLocationTopFieldKey,
+                                  kCVImageBufferChromaLocation_Left, kCVAttachmentMode_ShouldPropagate);
+            CVBufferSetAttachment(frame, kCVImageBufferChromaLocationBottomFieldKey,
+                                  kCVImageBufferChromaLocation_Left, kCVAttachmentMode_ShouldPropagate);
             CVBufferSetAttachment(frame, CFSTR("DolbyVisionRPUData"),
                                   (__bridge CFTypeRef)rpu, kCVAttachmentMode_ShouldNotPropagate);
             CVPixelBufferRef out = copy_cropped_buffer(&vo, frame, crops[c]);
             assert(out);
             assert(CVPixelBufferGetPixelFormatType(out) == formats[f].format);
-            check_pixels(out, crops[c], formats[f].bits, false);
+            check_pixels(out, crops[c], formats[f].bits, false, planes);
             assert(has(out, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020));
             assert(has(out, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ));
             assert(has(out, kCVImageBufferPixelAspectRatioKey, (__bridge CFTypeRef)par));
+            assert(has(out, kCVImageBufferChromaLocationTopFieldKey, kCVImageBufferChromaLocation_Left));
+            assert(has(frame, kCVImageBufferChromaLocationTopFieldKey, kCVImageBufferChromaLocation_Left));
+            assert(has(frame, kCVImageBufferChromaLocationBottomFieldKey, kCVImageBufferChromaLocation_Left));
             assert(has(out, CFSTR("DolbyVisionRPUData"), (__bridge CFTypeRef)rpu));
             assert(!CVBufferGetAttachment(out, kCVImageBufferCleanApertureKey, NULL));
             CVPixelBufferRelease(out);
@@ -171,12 +186,13 @@ int main(void)
             CVBufferRemoveAttachment(frame, CFSTR("DolbyVisionRPUData"));
             out = copy_cropped_buffer(&vo, frame, crops[c]);
             assert(out && !CVBufferGetAttachment(out, CFSTR("DolbyVisionRPUData"), NULL));
+            check_pixels(out, crops[c], formats[f].bits, false, planes);
             CVPixelBufferRelease(out);
         }
         struct mp_rect odd = {1, 3, W, H - 4};
         CVPixelBufferRef out = copy_cropped_buffer(&vo, frame, odd);
         assert(out);
-        check_pixels(out, odd, formats[f].bits, true);
+        check_pixels(out, odd, formats[f].bits, true, MIN(planes, 1));
         CVPixelBufferRelease(out);
         CVPixelBufferRelease(frame);
     }
