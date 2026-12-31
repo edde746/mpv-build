@@ -122,14 +122,14 @@ index bbcae741aa..e85cbc74aa 100644
 +            if (p->next_osd_now)
 +                show_osd_now(vo);
 +            if (osd_buf_has_subtitle)
-+                prime_osd_layer(vo);
++                prime_osd_layer(vo, osd_pts_ns);
 +            t = mp_time_ns();
 +            osd_enqueued = enqueue_osd_sample(vo, osd_buf);
 +            p->perf.enqueue_ns += mp_time_ns() - t;
 +            if (osd_enqueued) {
 +                p->osd_needs_enqueue = false;
                  if (osd_buf_has_subtitle)
--                    prime_osd_layer(vo);
+-                    prime_osd_layer(vo, osd_pts_ns);
 -                t = mp_time_ns();
 -                osd_enqueued = enqueue_osd_sample(vo, osd_buf);
 -                p->perf.enqueue_ns += mp_time_ns() - t;

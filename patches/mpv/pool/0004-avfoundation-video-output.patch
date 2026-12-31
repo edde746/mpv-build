@@ -389,9 +389,15 @@ Folded in, in series order:
       core" region, test_avf_pip_frame_space_osd.sh).
     - An uploaded full range frame gets a full range buffer, and BT.601 and
       P3 primaries are tagged as BT.709 and BT.2020 were.
-    - A crop (Matroska's PixelCrop, --video-crop) is attached as the clean
-      aperture, which the display layer shows and shapes the picture by; the
-      user shaders and the picture in picture canvas take the cropped part.
+    - A crop (Matroska's PixelCrop, --video-crop) is cut out of the frame: a
+      copy of that part, in the frame's pixel format and with its metadata, goes
+      to the display layer (test_avf_crop.sh). A clean aperture on the whole
+      frame is not enough: a Mac squeezed all of the buffer into its shape
+      (plezy#3451), simulators and a macOS VM showed all of it too, and an Apple
+      TV showed an uneven crop too high. iOS and tvOS 15 have no session that
+      copies it: there the whole frame shows, its subtitles still laid out for
+      the crop. The user shaders and the picture in picture canvas take the
+      cropped part.
     - Every entry point drains an autorelease pool. The VO thread has none of
       its own, and AVFoundation autoreleased about three objects a frame on
       it.
@@ -1478,7 +1484,7 @@ new file mode 100644
 index 0000000000..dafb2b3177
 --- /dev/null
 +++ b/video/out/vo_avfoundation.m
-@@ -0,0 +1,4993 @@
+@@ -0,0 +1,5095 @@
 +/*
 + * This file is part of mpv.
 + *
@@ -1527,6 +1533,7 @@ index 0000000000..dafb2b3177
 +#import <AVFoundation/AVFoundation.h>
 +#import <CoreGraphics/CoreGraphics.h>
 +#import <QuartzCore/QuartzCore.h>
++#import <VideoToolbox/VideoToolbox.h>
 +#import <TargetConditionals.h>
 +
 +#if TARGET_OS_IPHONE
@@ -1980,6 +1987,13 @@ index 0000000000..dafb2b3177
 +    CVPixelBufferPoolRef swUploadPool;
 +    int sw_pool_w, sw_pool_h;
 +    OSType sw_pool_format;
++
++    // Frames with a crop: the shown part, copied out (copy_cropped_buffer())
++    CFTypeRef cropSession;          // VTPixelTransferSessionRef
++    CVPixelBufferPoolRef cropPool;
++    int crop_pool_w, crop_pool_h;
++    OSType crop_pool_format;
++    bool crop_failed_logged;
 +
 +    // Cached video format description; recreated only when the incoming
 +    // image buffer stops matching (dimensions/format/attachments).
@@ -3695,9 +3709,8 @@ index 0000000000..dafb2b3177
 +        ? [(__bridge NSNumber *)n doubleValue] : missing;
 +}
 +
-+// The display layer shows, and shapes the picture by, a buffer's clean
-+// aperture: say there which part of the buffer crop is. A buffer without one is
-+// shown whole. As for the pixel aspect, only a difference is written, and a
++// Say in a buffer's clean aperture which part of it crop is; the whole buffer
++// needs none. As for the pixel aspect, only a difference is written, and a
 +// recycled buffer loses an aperture that is no longer wanted.
 +static void tag_pixel_buffer_crop(CVPixelBufferRef pixbuf, struct mp_rect crop)
 +{
@@ -3775,6 +3788,77 @@ index 0000000000..dafb2b3177
 +    if (!CVBufferGetAttachment(dst, kCVImageBufferCGColorSpaceKey, NULL) &&
 +        !is_biplanar_yuv_format(dst_format))
 +        set_colorspace_from_attachments(dst);
++}
++
++// What copy_cropped_buffer() copies with. reconfig() makes it before a film's
++// first frame, whose samples are already stamped when that frame is cropped:
++// making it took 60 to 100 ms on a Mac, longer than the frame is stamped ahead.
++static OSStatus create_crop_session(struct priv *p)
++{
++    OSStatus err = p->cropSession ? noErr : kVTPixelTransferNotSupportedErr;
++
++    if (__builtin_available(iOS 16.0, tvOS 16.0, macOS 10.8, *)) {
++        if (!p->cropSession) {
++            VTPixelTransferSessionRef session = NULL;
++            err = VTPixelTransferSessionCreate(NULL, &session);
++            if (err == noErr) {
++                err = VTSessionSetProperty(session, kVTPixelTransferPropertyKey_ScalingMode,
++                                           kVTScalingMode_CropSourceToCleanAperture);
++            }
++            if (err == noErr) {
++                p->cropSession = session;
++            } else if (session) {
++                CFRelease(session);
++            }
++        }
++    }
++    return err;
++}
++
++// The part of src that crop leaves, as a buffer of its own with src's pixel
++// format, code values and metadata. The display layer gets this instead of src
++// with a clean aperture, which it shapes the picture by without cutting it.
++// Between the samples of halved chroma (a crop with odd edges) the chroma is
++// interpolated. NULL if the system can't copy it: iOS and tvOS 15 never can.
++static CVPixelBufferRef copy_cropped_buffer(struct vo *vo, CVPixelBufferRef src,
++                                            struct mp_rect crop)
++{
++    struct priv *p = vo->priv;
++    OSType format = CVPixelBufferGetPixelFormatType(src);
++    CVPixelBufferRef dst = NULL;
++    OSStatus err = create_crop_session(p);
++    if (err != noErr)
++        goto done;
++
++    if (__builtin_available(iOS 16.0, tvOS 16.0, macOS 10.8, *)) {
++        if (!create_pixel_buffer_pool(vo, &p->cropPool, &p->crop_pool_w,
++                                      &p->crop_pool_h, &p->crop_pool_format,
++                                      mp_rect_w(crop), mp_rect_h(crop), format, "crop"))
++            return NULL;
++        err = CVPixelBufferPoolCreatePixelBuffer(NULL, p->cropPool, &dst);
++        if (err != noErr)
++            goto done;
++
++        tag_pixel_buffer_crop(src, crop);
++        err = VTPixelTransferSessionTransferImage(
++            (VTPixelTransferSessionRef)p->cropSession, src, dst);
++    }
++
++done:
++    if (err != noErr) {
++        if (!p->crop_failed_logged)
++            MP_ERR(vo, "Cannot crop the video, showing all of it: %d\n", (int)err);
++        p->crop_failed_logged = true;
++        CVPixelBufferRelease(dst);
++        return NULL;
++    }
++
++    // The pixels stay the frame's, so its RPU still describes them.
++    copy_pixel_buffer_metadata(src, dst, format);
++    copy_pixel_buffer_attachment(src, dst, CFSTR("DolbyVisionRPUData"));
++    CVBufferRemoveAttachment(dst, kCVImageBufferCleanApertureKey);
++    CVBufferRemoveAttachment(dst, kCVImageBufferPreferredCleanApertureKey);
++    return dst;
 +}
 +
 +static void get_yuv_coefficients(CVPixelBufferRef pixbuf, double *kr, double *kb)
@@ -5855,7 +5939,7 @@ index 0000000000..dafb2b3177
 +        if (mpi->imgfmt == IMGFMT_VIDEOTOOLBOX)
 +            restore_dolby_vision_transfer(pixbuf, &mpi->params);
 +        attach_hdr10_static_metadata(mpi, pixbuf);
-+        // finalBuffer holds the picture as shown: no crop left to apply.
++        // The shaders' output is the picture as shown: no crop left to apply.
 +        CVPixelBufferRef shaded = render_user_shaders(vo, mpi, pixbuf);
 +        if (shaded) {
 +            finalBuffer = shaded;
@@ -5879,12 +5963,21 @@ index 0000000000..dafb2b3177
 +        // ratio; AVSampleBufferDisplayLayer only honors it via a buffer attachment.
 +        tag_pixel_buffer_pixel_aspect(vo, finalBuffer);
 +
-+        struct mp_rect crop = {0, 0, (int)CVPixelBufferGetWidth(finalBuffer),
-+                               (int)CVPixelBufferGetHeight(finalBuffer)};
-+        if (!shaded && crop.x1 == mpi->params.w && crop.y1 == mpi->params.h &&
-+            mp_image_crop_valid(&mpi->params))
-+            crop = mpi->params.crop;
-+        tag_pixel_buffer_crop(finalBuffer, crop);
++        struct mp_rect whole = {0, 0, (int)CVPixelBufferGetWidth(finalBuffer),
++                                (int)CVPixelBufferGetHeight(finalBuffer)};
++        CVPixelBufferRef cropped = NULL;
++        if (!shaded && whole.x1 == mpi->params.w && whole.y1 == mpi->params.h &&
++            mp_image_crop_valid(&mpi->params) &&
++            !mp_rect_equals(&mpi->params.crop, &whole))
++            cropped = copy_cropped_buffer(vo, finalBuffer, mpi->params.crop);
++        if (cropped) {
++            if (needsRelease)
++                CVPixelBufferRelease(finalBuffer);
++            finalBuffer = cropped;
++            needsRelease = true;
++        } else {
++            tag_pixel_buffer_crop(finalBuffer, whole);
++        }
 +
 +        // The format description is stable across frames from the same pool.
 +        // CMSampleBufferCreateReadyWithImageBuffer checks the buffer against
@@ -6072,6 +6165,8 @@ index 0000000000..dafb2b3177
 +            CVPixelBufferPoolFlush(p->osdPool, kCVPixelBufferPoolFlushExcessBuffers);
 +        if (p->swUploadPool)
 +            CVPixelBufferPoolFlush(p->swUploadPool, kCVPixelBufferPoolFlushExcessBuffers);
++        if (p->cropPool)
++            CVPixelBufferPoolFlush(p->cropPool, kCVPixelBufferPoolFlushExcessBuffers);
 +        prune_osd_buf_states(p, mp_time_ns());
 +    }
 +
@@ -6192,6 +6287,10 @@ index 0000000000..dafb2b3177
 +    clear_subtitle_state(vo);
 +    sync_osd_layer_frame(vo);
 +
++    struct mp_rect whole = {0, 0, params->w, params->h};
++    if (mp_image_crop_valid(params) && !mp_rect_equals(&params->crop, &whole))
++        create_crop_session(p);
++
 +    return 0;
 +}
 +
@@ -6276,6 +6375,15 @@ index 0000000000..dafb2b3177
 +    if (p->swUploadPool) {
 +        CVPixelBufferPoolRelease(p->swUploadPool);
 +        p->swUploadPool = NULL;
++    }
++
++    if (p->cropPool) {
++        CVPixelBufferPoolRelease(p->cropPool);
++        p->cropPool = NULL;
++    }
++    if (p->cropSession) {
++        CFRelease(p->cropSession);
++        p->cropSession = NULL;
 +    }
 +
 +    if (p->video_format_desc) {

@@ -17,7 +17,9 @@ marked to display at once goes first (as clear_osd_layer does after a
 seek), so the subtitle is not the layer's first sample and waits for its
 frame. A file without subtitles still never gives the layer an image. The
 transparent sample is stamped with the layers' clock as it is, like
-clear_osd_layer's, so it never comes after a stamp of 0050's.
+clear_osd_layer's, so it never comes after a stamp of 0050's, but always
+before the subtitle's: the layer drops a sample whose stamp is not after the
+one it shows, so a subtitle that went to it late never showed.
 
 iPhone Air simulator, iOS 27.0, an episode whose first subtitle is a sign
 starting on a cut, the time the subtitle layer first shows the sign less
@@ -31,7 +33,7 @@ diff --git a/video/out/vo_avfoundation.m b/video/out/vo_avfoundation.m
 index 25cb6cb2ed..879ed7da75 100644
 --- a/video/out/vo_avfoundation.m
 +++ b/video/out/vo_avfoundation.m
-@@ -3729,6 +3729,31 @@ static int64_t layer_time_ns(struct priv *p)
+@@ -3729,6 +3729,35 @@ static int64_t layer_time_ns(struct priv *p)
      return p->timebase ? cm_time_to_ns(CMTimebaseGetTime(p->timebase)) : 0;
  }
  
@@ -43,7 +45,9 @@ index 25cb6cb2ed..879ed7da75 100644
 +// over the last frames of the shot before it. Hand such a layer a
 +// transparent sample to show at once first; the subtitle then waits for its
 +// frame. A layer that never shows a subtitle still never gets an image.
-+static void prime_osd_layer(struct vo *vo)
++// The layer drops a sample stamped no later than the one it shows, so this one
++// comes before a subtitle that is enqueued late, too.
++static void prime_osd_layer(struct vo *vo, int64_t subtitle_pts_ns)
 +{
 +    struct priv *p = vo->priv;
 +
@@ -52,7 +56,9 @@ index 25cb6cb2ed..879ed7da75 100644
 +    CVPixelBufferRef pixbuf = create_empty_osd_pixel_buffer(vo);
 +    if (!pixbuf)
 +        return;
-+    CMSampleBufferRef buf = create_image_sample_buffer(vo, pixbuf, layer_time_ns(p), true);
++    int64_t now_ns = layer_time_ns(p);
++    int64_t pts_ns = MPMIN(now_ns, subtitle_pts_ns - MP_TIME_MS_TO_NS(1));
++    CMSampleBufferRef buf = create_image_sample_buffer(vo, pixbuf, pts_ns, true);
 +    CVPixelBufferRelease(pixbuf);
 +    if (!buf)
 +        return;
@@ -63,12 +69,12 @@ index 25cb6cb2ed..879ed7da75 100644
  // Make the OSD layer show nothing, dropping what is queued for it, without
  // removing its image. Removing the displayed image (flush with removal)
  // hands the layer's video receiver an empty configuration on every seek,
-@@ -4860,6 +4885,8 @@ static void flip_page(struct vo *vo)
+@@ -4860,6 +4889,8 @@ static void flip_page(struct vo *vo)
                  update_media_timebase_for_frame(vo);
  
              if (osd_buf) {
 +                if (osd_buf_has_subtitle)
-+                    prime_osd_layer(vo);
++                    prime_osd_layer(vo, osd_pts_ns);
                  t = mp_time_ns();
                  osd_enqueued = enqueue_osd_sample(vo, osd_buf);
                  p->perf.enqueue_ns += mp_time_ns() - t;

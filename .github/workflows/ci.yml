@@ -312,6 +312,10 @@ jobs:
       - name: Test subtitles in picture in picture frames
         run: bash scripts/test_avf_pip_composite.sh
 
+      # Real CoreVideo buffers through a VideoToolbox pixel transfer session.
+      - name: Test container crops
+        run: bash scripts/test_avf_crop.sh
+
       # Real CoreVideo buffers through a VideoToolbox rotation session.
       - name: Test hardware frame rotation
         run: bash scripts/test_vt_rotate.sh

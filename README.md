@@ -261,6 +261,7 @@ header says what it covers. "PR" is `ci.yml`, "main" is `publish.yml`.
 | `test_avf_pip_frame_space_osd.sh` | frame-space OSD geometry for PiP, with a crop, and the level its subtitles get over HDR | main |
 | `test_avf_osd_state.sh` | a line that ends just after a video output option changed is cleared from the OSD layer, a subtitle that waits for its frame outlives a recovery of the layers, and picture in picture entered while paused draws the frame again (patch 0004; macOS) | PR |
 | `test_avf_pip_composite.sh` | subtitles drawn into picture in picture frames cover the luma and all the chroma of every biplanar format VideoToolbox decodes to, and nothing else (patch 0004; macOS) | PR |
+| `test_avf_crop.sh` | a frame's container crop cut out of it: size, exact code values and metadata in every biplanar format VideoToolbox decodes to, evenly cropped or not (patch 0004; macOS) | PR |
 | `test_avf_queue_lead.sh` | how far ahead vo_avfoundation enqueues frames: on tvOS past where the video and OSD layers disagree on a frame's refresh, unchanged at 50 Hz and up (patch 0054) | main |
 | `test_avf_shader_target.sh` | the size vo_avfoundation renders `--glsl-shaders` at, and the part of the frame that fills it, per display-layer gravity | main |
 | `test_avf_timebase_servo.sh` | the timebase servo and rate decisions | main |
