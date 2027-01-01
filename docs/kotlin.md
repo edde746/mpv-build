@@ -46,7 +46,7 @@ dependencyResolutionManagement {
 
 // build.gradle.kts of the app
 dependencies {
-    implementation("dev.edde746:mpv-engine-android:0.2.10") // or mpv-engine-desktop
+    implementation("dev.edde746:mpv-engine-android:0.2.11") // or mpv-engine-desktop
 }
 ```
 
