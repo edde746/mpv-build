@@ -321,6 +321,7 @@ header says what it covers. "PR" is `ci.yml`, "main" is `publish.yml`.
 | `test_sub_redecode.sh` | after a change of the subtitle style every line still on screen comes back, not only the last one (patch 0261) | PR, main |
 | `test_spdif_truehd_branch.sh` | TrueHD units stay whole, at their IEC 61937 carrier offsets and decodable across a remux's seamless-branch timing jumps (patches 0039 and 0050) | PR, main |
 | `test_tcp_family_lookup.sh` | per-family hostname lookup and connection race (patch 0029) | PR, main |
+| `test_vaapi_wayland_display.sh` | a Wayland VA display libva could not open is freed and not used (patch 0268; needs libva-dev) | PR |
 | `test_vd_hwdec_fallback.sh` | a hardware decoder that fails mid-stream gets a whole keyframe interval to recover, and the next decoding method starts with a keyframe (patch 0025) | PR |
 | `test_tls_numeric_host.sh` | with `tls_verify`, an IPv4 or IPv6 literal host takes only a certificate for that address, a name only one for that name, `verifyhost` overrides either, and nothing changes with verification off; a dropped connection is replaced (FFmpeg patch 0035's TLS backend; builds a minimal host FFmpeg with OpenSSL) | PR, main |
 | `test_android_glue.sh` | the mpv-android JNI glue; see [docs/android.md](docs/android.md#tests) | PR, main |

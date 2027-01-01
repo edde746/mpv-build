@@ -1,0 +1,44 @@
+From: edde746 <86283021+edde746@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 05:00:00 +0100
+Subject: [PATCH] hwdec_vaapi: refuse the Wayland display libva could not open
+
+libva before 2.21 (Ubuntu 24.04 has 2.20) returns a display from
+vaGetDisplayWl() also when it got no DRM device from the compositor: because
+the compositor has no wl_drm, as with software drawing, or because the device
+can't be opened. Its drm_state is freed by then, and vaInitialize() reads the
+device's descriptor from there: the player crashed as the first file opened.
+
+Newer versions return NULL then. Do the same: a display without a drm_state is
+freed and not used. One that libva could open always has one, so nothing changes
+where VA-API works. The fields are those libva's drivers are built against.
+
+test_vaapi_wayland_display.sh covers it. Fixed in libva by b8c7eed68. Not
+upstream in mpv.
+
+diff --git a/video/out/hwdec/hwdec_vaapi.c b/video/out/hwdec/hwdec_vaapi.c
+index 45ecd53..c02eb18 100644
+--- a/video/out/hwdec/hwdec_vaapi.c
++++ b/video/out/hwdec/hwdec_vaapi.c
+@@ -47,13 +47,21 @@ static VADisplay *create_x11_va_display(struct ra *ra)
+ #endif
+ 
+ #if HAVE_VAAPI_WAYLAND
++#include <va/va_backend.h>
+ #include <va/va_wayland.h>
+ 
+ static VADisplay *create_wayland_va_display(struct ra *ra)
+ {
+     struct wl_display *wl = ra_get_native_resource(ra, "wl");
++    VADisplay *display = wl ? vaGetDisplayWl(wl) : NULL;
+ 
+-    return wl ? vaGetDisplayWl(wl) : NULL;
++    // libva before 2.21 returns a display also if the compositor named no DRM
++    // device. It has no drm_state, which vaInitialize() reads unchecked.
++    if (display && !((VADisplayContextP)display)->pDriverContext->drm_state) {
++        vaTerminate(display);
++        return NULL;
++    }
++    return display;
+ }
+ #endif
+ 

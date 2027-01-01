@@ -7,3 +7,6 @@
 # before mpv decodes: optical and ARC connections carry PCM in stereo only.
 # Android and Apple offer dts-hd without dts, where this changes nothing.
 0266-player-try-the-dts-core-before-pcm.patch
+# libva before 2.21 hands out a display it could not open, and crashes as soon as
+# that is used: where the compositor names no DRM device.
+0268-hwdec-vaapi-refuse-the-wayland-display-libva-could-not-open.patch
