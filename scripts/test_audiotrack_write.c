@@ -1461,6 +1461,7 @@ static void setup_stream_silence(struct fixture *f, bool raw, int format,
     f->p.ka_unit_51 = unit_51;
     f->p.ka_unit_51_len = 16;
     f->p.ka_unit_frames = unit_frames;
+    f->p.cfg_silence_limit = 60;
     mp_mutex_unlock(&f->p.lock);
 }
 
@@ -1843,14 +1844,18 @@ static void resume_stood_down(struct fixture *f, int track, const uint8_t *wire,
     expect_sink(track, silence_ac3_51, 16);
 }
 
-// The feed is bounded by KA_LIMIT_NS of silence per pause.
-// When it is up the worker stands the track down: pauses and flushes it,
-// clears the clock, arms the deferred start and writes nothing more until
-// the core has audio, which then starts the track primed.
-static void check_stream_silence_limit(void)
+// The feed is bounded by cfg_silence_limit seconds of silence, 0 for no limit.
+// Short of it the worker goes on feeding, however long a minute's default
+// would have let it. When it is up the worker stands the track down: pauses
+// and flushes it, clears the clock, arms the deferred start and writes nothing
+// more until the core has audio, which then starts the track primed.
+static void check_stream_silence_limit(int limit)
 {
     struct fixture f;
     setup_stream_silence(&f, true, 5, silence_ac3_20, silence_ac3_51, 1536);
+    mp_mutex_lock(&f.p.lock);
+    f.p.cfg_silence_limit = limit;
+    mp_mutex_unlock(&f.p.lock);
     uint8_t wire[32];
     const int len = raw_burst(wire, IEC61937_AC3, layouts[0].frame_51, 10);
 
@@ -1862,26 +1867,51 @@ static void check_stream_silence_limit(void)
     assert(f.p.ka_feed_started_ns == MP_TIME_S_TO_NS(1));
     mp_mutex_unlock(&f.p.lock);
 
-    // The device holds unit 2 for the rest of the limit (which the worker
-    // names as a slow step) and plays some of the queue meanwhile; the
-    // pass after it stands the track down instead of feeding unit 3, and
-    // the flush takes the head back to 0.
-    atomic_fetch_add(&now_ns, KA_LIMIT_NS);
+    // The device holds unit 2 until a second short of the limit, or for a day
+    // where there is none (the worker names it as a slow step), and the pass
+    // after it feeds unit 3.
+    const int held = limit ? limit - 1 : 86400;
     mp_mutex_lock(&gate);
     int paused = pauses + 1;
-    tracks[0].head = 480;
     mp_mutex_unlock(&gate);
-    finish_write(&f, 16);
-    wait_counter(&pauses, paused);
-    assert(warnings == 1 && strstr(last_warning, "the silence write took 60000 ms"));
-    expect_stood_down(&f, 0);
+    atomic_fetch_add(&now_ns, MP_TIME_S_TO_NS(held));
+    take_write(16, NULL, 0);
+    char slow[64];
+    snprintf(slow, sizeof(slow), "the silence write took %d ms", held * 1000);
+    assert(warnings == 1 && strstr(last_warning, slow));
+    mp_mutex_lock(&f.p.lock);
+    assert(atomic_load(&f.p.ka_feeding) && !f.p.ka_stood_down);
+    assert(f.p.ka_feed_units == 3);
+    mp_mutex_unlock(&f.p.lock);
+    mp_mutex_lock(&gate);
+    assert(pauses == paused - 1);
+    mp_mutex_unlock(&gate);
 
-    resume_stood_down(&f, 0, wire, len);
-    assert(warnings == 1 && !failures);
+    if (limit) {
+        // The last second passes under unit 3, and the device plays some of
+        // the queue meanwhile; the pass after it stands the track down
+        // instead of feeding unit 4, and the flush takes the head back to 0.
+        atomic_fetch_add(&now_ns, MP_TIME_S_TO_NS(1));
+        mp_mutex_lock(&gate);
+        tracks[0].head = 480;
+        mp_mutex_unlock(&gate);
+        finish_write(&f, 16);
+        wait_counter(&pauses, paused);
+        assert(warnings == 2 && strstr(last_warning, "the silence write took 1000 ms"));
+        expect_stood_down(&f, 0);
+
+        resume_stood_down(&f, 0, wire, len);
+        assert(warnings == 2);
+    }
+    assert(!failures);
     park_fed_worker(&f);
     teardown(&f);
-    puts("PASS: the silence limit stands the track down, and the next audio "
-         "starts it primed");
+    if (limit) {
+        printf("PASS: a silence limit of %d s stands the track down when it is "
+               "up, and the next audio starts it primed\n", limit);
+    } else {
+        puts("PASS: a silence limit of 0 feeds for as long as the core has no audio");
+    }
 }
 
 // The device stops taking the silence (the receiver was turned off during
@@ -4062,7 +4092,10 @@ int main(void)
         check_stream_silence_layout(&layouts[n]);
     check_stream_silence_burst_grid();
     check_stream_silence_pacing();
-    check_stream_silence_limit();
+    check_stream_silence_limit(60);
+    check_stream_silence_limit(2);
+    check_stream_silence_limit(1800);
+    check_stream_silence_limit(0);
     check_stream_silence_stall_stands_down();
     check_stream_silence_write_error_stands_down();
     check_stream_silence_stand_down_meets_audio(1);
