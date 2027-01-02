@@ -39,7 +39,8 @@ struct buffer_state {
     mp_cond wakeup;
     struct mp_async_queue *queue;
     struct mp_aframe *pending;
-    bool playing, paused, streaming, hw_paused, recover_pause, resuming;
+    bool playing, paused, streaming, hw_paused, recover_pause, resuming, reading;
+    int64_t taken_samples;
     int64_t end_time_ns, queued_time_ns, drain_end_ns;
     struct mp_pcm_state prepause_state;
 };
@@ -68,6 +69,7 @@ static void read_end(void)
         p.playing = false;
     }
 }
+#define mp_cond_wait(c, m) assert(!"a read in progress")
 static int mp_cond_timedwait(mp_cond *c, mp_mutex *m, int64_t timeout)
 {
     (void)c; (void)m;

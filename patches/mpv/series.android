@@ -57,3 +57,6 @@
 # Where the codec reports no rendered frames, the frames the display held too
 # long go unseen: frame-drop-count and the log say unknown instead of 0.
 0163-vo-mediacodec-a-drop-count-nobody-saw-is-unknown.patch
+# Under memory pressure the audio thread's copy waited for its samples to be
+# read back in, with a lock the core takes for every video frame.
+0164-ao-copy-a-pull-outputs-samples-without-the-lock.patch

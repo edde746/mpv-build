@@ -92,9 +92,8 @@ python3 "$E" symbol "$src" "$workdir/audiotrack_write.inc" --append \
 
 # The core's side of a resume: buffer.c's ao_set_paused, whose clock restarts
 # once the driver's set_pause has returned, and the read that may come before.
-python3 "$E" range "$source_dir/audio/out/buffer.c" "$workdir/buffer_pause.inc" \
-    --first "static int ao_read_data_locked(struct ao *ao, void **data, int samples," \
-    --last "// Read the given amount of samples in the user-provided data buffer."
+python3 "$E" symbol "$source_dir/audio/out/buffer.c" "$workdir/buffer_pause.inc" \
+    --fn lock_idle --fn ao_read_data
 python3 "$E" range "$source_dir/audio/out/buffer.c" "$workdir/buffer_pause.inc" --append \
     --first "void ao_set_paused(struct ao *ao, bool paused)" \
     --last "// Whether audio is playing."

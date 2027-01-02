@@ -1,0 +1,491 @@
+From: edde746 <86283021+edde746@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 12:00:00 +0100
+Subject: [PATCH] ao: copy a pull output's samples without the lock
+
+ao_read_data() copied the samples and freed their frames with the buffer's lock
+held, and the core takes that lock for every video frame (ao_get_delay()).
+Copying and freeing touch memory, and under memory pressure that can wait: for a
+page to be read back in, as the samples have been in the queue for up to a
+second, or for the process's memory map while another of its threads, the JIT
+compiler's for one, holds that up. The core waited with it. In one trace the
+AudioTrack thread is blocked for 777 ms and the core sleeps for 738 ms of it,
+until that thread wakes it. The sound played on from the device; the video did
+not.
+
+Take the frames out of the queue under the lock, and copy and free them
+without it. What has been taken still counts in the delay until the read is
+done. A start, a pause and a reset wait for a read in progress, as
+before, and a drain doesn't time out during one.
+
+The queue read each frame's size from the frame when it was taken out, with
+both locks held. Keep the sizes beside the frame.
+
+ao_audiotrack only tried the lock and took a busy one for an empty queue. It
+waits now, as with --audio-stream-silence: nobody copies under the lock.
+
+test_ao_read_lock.sh covers it. mpv master has the same code.
+
+diff --git a/audio/out/ao_audiotrack.c b/audio/out/ao_audiotrack.c
+index 53a6e12..a1630f1 100644
+--- a/audio/out/ao_audiotrack.c
++++ b/audio/out/ao_audiotrack.c
+@@ -3401,14 +3401,14 @@ static MP_THREAD_VOID ao_thread(void *arg)
+                               !atomic_load(&p->play_deferred) &&
+                               mp_time_ns() - p->ka_head_moved_ns < KA_HEAD_STILL_NS &&
+                               delay * 1e9 >= KA_QUEUE_NS;
+-            // With stream silence the read waits for the core's lock. A
+-            // non-blocking read that misses the lock returns 0 like an empty
+-            // queue does, which here would pass the previous chunk off as a
+-            // padded one (PCM) or put silence into playing audio
+-            // (passthrough). The core never calls a pull driver with that
+-            // lock held, so the wait is a copy's worth.
++            // The read waits for the core's lock. A non-blocking read that
++            // misses the lock returns 0 like an empty queue does, which with
++            // stream silence would pass the previous chunk off as a padded
++            // one (PCM) or put silence into playing audio (passthrough). The
++            // core never calls a pull driver with that lock held, and nobody
++            // copies under it.
+             int samples = hold || write_pending(p) ? 0 :
+-                ao_read_data(ao, &p->chunk, read_samples, ts, NULL, p->ka_pad_silence, ao->stream_silence);
++                ao_read_data(ao, &p->chunk, read_samples, ts, NULL, p->ka_pad_silence, true);
+             if (hold) {
+                 // Half the way to the mark, as the silence is paced
+                 // (AudioTrack_keepAlive), and no less than half a burst:
+diff --git a/audio/out/buffer.c b/audio/out/buffer.c
+index fe37831..3f93982 100644
+--- a/audio/out/buffer.c
++++ b/audio/out/buffer.c
+@@ -72,6 +72,15 @@ struct buffer_state {
+     bool resuming;              // set_pause(false) has not returned yet; what
+                                 // is read meanwhile adds to queued_time_ns
+ 
++    // "Pull" AOs only (AOs without driver->write).
++    bool reading;               // ao_read_data() is copying, without the lock
++    struct mp_aframe **taken;   // taken out of the queue; the first can be
++    int num_taken;              // partly consumed. ao_read_data()'s while it
++                                // is reading
++    int taken_offset;           // samples of the first one that are consumed
++    int64_t taken_samples;      // what of them is not in end_time_ns yet
++    int64_t seen_samples;       // mp_async_queue_get_samples_taken() at that
++
+     // "Push" AOs only (AOs with driver->write).
+     bool recover_pause;         // non-hw_paused: needs to recover delay
+     struct mp_pcm_state prepause_state;
+@@ -95,6 +104,34 @@ void ao_wakeup(struct ao *ao)
+     mp_mutex_unlock(&p->pt_lock);
+ }
+ 
++// For what changes the state a read depends on: wait until the AO's thread has
++// copied its samples. What the core asks for with each video frame only locks.
++static void lock_idle(struct buffer_state *p)
++{
++    mp_mutex_lock(&p->lock);
++    while (p->reading)
++        mp_cond_wait(&p->wakeup, &p->lock);
++}
++
++// Samples that are neither in the queue anymore nor with the device yet.
++// called locked
++static int64_t get_pending_samples(struct ao *ao)
++{
++    struct buffer_state *p = ao->buffer_state;
++
++    if (!ao->driver->write)
++        return p->taken_samples;
++    return p->pending ? mp_aframe_get_size(p->pending) : 0;
++}
++
++static void free_taken(struct buffer_state *p)
++{
++    for (int n = 0; n < p->num_taken; n++)
++        talloc_free(p->taken[n]);
++    p->num_taken = p->taken_offset = 0;
++    p->taken_samples = 0;
++}
++
+ // called locked
+ static void get_dev_state(struct ao *ao, struct mp_pcm_state *state)
+ {
+@@ -119,7 +156,7 @@ struct mp_async_queue *ao_get_queue(struct ao *ao)
+     return p->queue;
+ }
+ 
+-// Special behavior with data==NULL: caller uses p->pending.
++// For push AOs. Special behavior with data==NULL: caller uses p->pending.
+ static int read_buffer(struct ao *ao, void **data, int samples, bool *eof,
+                        bool pad_silence)
+ {
+@@ -179,27 +216,59 @@ static int read_buffer(struct ao *ao, void **data, int samples, bool *eof,
+     return pos;
+ }
+ 
+-static int ao_read_data_locked(struct ao *ao, void **data, int samples,
+-                               int64_t out_time_ns, bool *eof, bool pad_silence)
++// Take frames with at least the given number of samples out of the queue, or
++// what it has. Doesn't touch the frames: see ao_read_data().
++// called locked
++static void take_frames(struct ao *ao, int samples, bool *eof)
+ {
+     struct buffer_state *p = ao->buffer_state;
+-    mp_assert(!ao->driver->write);
+-
+-    int pos = read_buffer(ao, data, samples, eof, pad_silence);
++    *eof = false;
+ 
+-    if (pos > 0) {
+-        p->end_time_ns = out_time_ns;
+-        if (p->resuming)
+-            p->queued_time_ns += MP_TIME_S_TO_NS(pos / (double)ao->samplerate);
++    while (p->taken_samples < samples) {
++        struct mp_frame frame = mp_pin_out_read(p->input->pins[0]);
++        int64_t seen = mp_async_queue_get_samples_taken(p->queue);
++        p->taken_samples += seen - p->seen_samples;
++        p->seen_samples = seen;
++        if (!frame.type)
++            break; // we can't/don't want to block
++        if (frame.type == MP_FRAME_AUDIO) {
++            MP_TARRAY_APPEND(p, p->taken, p->num_taken, frame.data);
++            *eof = false;
++        } else {
++            if (frame.type == MP_FRAME_EOF)
++                *eof = true;
++            mp_frame_unref(&frame);
++        }
+     }
++}
+ 
+-    if (pos < samples && p->playing && !p->paused) {
+-        p->playing = false;
+-        ao->wakeup_cb(ao->wakeup_ctx);
+-        // For ao_drain().
+-        mp_cond_broadcast(&p->wakeup);
++// Copy the samples of the taken frames, and free the consumed frames.
++static int copy_taken(struct ao *ao, void **data, int samples)
++{
++    struct buffer_state *p = ao->buffer_state;
++    int pos = 0, used = 0;
++
++    while (used < p->num_taken && pos < samples) {
++        struct mp_aframe *frame = p->taken[used];
++        int left = mp_aframe_get_size(frame) - p->taken_offset;
++        int copy = MPMIN(left, samples - pos);
++        uint8_t **fdata = mp_aframe_get_data_ro(frame);
++        for (int n = 0; n < ao->num_planes; n++) {
++            memcpy((char *)data[n] + pos * ao->sstride,
++                   fdata[n] + p->taken_offset * ao->sstride, copy * ao->sstride);
++        }
++        p->taken_offset += copy;
++        pos += copy;
++        if (copy == left) {
++            talloc_free(frame);
++            p->taken_offset = 0;
++            used++;
++        }
+     }
+ 
++    for (int n = used; n < p->num_taken; n++)
++        p->taken[n - used] = p->taken[n];
++    p->num_taken -= used;
+     return pos;
+ }
+ 
+@@ -227,8 +296,50 @@ int ao_read_data(struct ao *ao, void **data, int samples, int64_t out_time_ns, b
+         eof = &eof_buf;
+     }
+ 
+-    int pos = ao_read_data_locked(ao, data, samples, out_time_ns, eof, pad_silence);
++    mp_assert(!ao->driver->write && !p->reading);
+ 
++    // Copying and freeing can wait for memory under pressure: for the samples,
++    // which have waited for as long as the queue is long, to be read back in,
++    // or for the memory map while another thread holds it up. That takes up
++    // to hundreds of milliseconds, and the core needs the lock for every video
++    // frame (ao_get_delay()). So do both without it.
++    *eof = false;
++    bool active = p->playing && !p->paused;
++    if (active)
++        take_frames(ao, samples, eof);
++    p->reading = true;
++    mp_mutex_unlock(&p->lock);
++
++    int pos = active ? copy_taken(ao, data, samples) : 0;
++
++    // pad with silence (underflow/paused/eof)
++    if (pad_silence) {
++        for (int n = 0; n < ao->num_planes; n++) {
++            af_fill_silence((char *)data[n] + pos * ao->sstride,
++                    (samples - pos) * ao->sstride,
++                    ao->format);
++        }
++    }
++
++    ao_post_process_data(ao, data, pos);
++
++    mp_mutex_lock(&p->lock);
++
++    if (pos > 0) {
++        p->taken_samples -= pos;
++        p->end_time_ns = out_time_ns;
++        if (p->resuming)
++            p->queued_time_ns += MP_TIME_S_TO_NS(pos / (double)ao->samplerate);
++    }
++
++    if (pos < samples && active) {
++        p->playing = false;
++        ao->wakeup_cb(ao->wakeup_ctx);
++    }
++
++    p->reading = false;
++    // For lock_idle() and ao_drain().
++    mp_cond_broadcast(&p->wakeup);
+     mp_mutex_unlock(&p->lock);
+ 
+     return pos;
+@@ -327,9 +438,7 @@ double ao_get_delay(struct ao *ao)
+         driver_delay = MPMAX(0, MP_TIME_NS_TO_S(left));
+     }
+ 
+-    int64_t pending = mp_async_queue_get_samples(p->queue);
+-    if (p->pending)
+-        pending += mp_aframe_get_size(p->pending);
++    int64_t pending = mp_async_queue_get_samples(p->queue) + get_pending_samples(ao);
+ 
+     mp_mutex_unlock(&p->lock);
+     return driver_delay + pending / (double)ao->samplerate;
+@@ -342,11 +451,13 @@ void ao_reset(struct ao *ao)
+     bool wakeup = false;
+     bool do_reset = false;
+ 
+-    mp_mutex_lock(&p->lock);
++    lock_idle(p);
+ 
+     TA_FREEP(&p->pending);
++    free_taken(p);
+     mp_async_queue_reset(p->queue);
+     mp_filter_reset(p->filter_root);
++    p->seen_samples = mp_async_queue_get_samples_taken(p->queue);
+     mp_async_queue_resume_reading(p->queue);
+ 
+     if (!ao->stream_silence && ao->driver->reset) {
+@@ -384,7 +495,7 @@ void ao_start(struct ao *ao)
+     struct buffer_state *p = ao->buffer_state;
+     bool do_start = false;
+ 
+-    mp_mutex_lock(&p->lock);
++    lock_idle(p);
+ 
+     p->playing = true;
+     p->drain_end_ns = 0;
+@@ -410,7 +521,7 @@ void ao_set_paused(struct ao *ao, bool paused)
+     bool do_change_state = false;
+     bool is_hw_paused;
+ 
+-    mp_mutex_lock(&p->lock);
++    lock_idle(p);
+ 
+     if ((p->playing || !ao->driver->write) && !p->paused && paused) {
+         if (p->streaming && !ao->stream_silence) {
+@@ -466,9 +577,9 @@ void ao_set_paused(struct ao *ao, bool paused)
+                 // the call, the clock would run ahead of audio that had not
+                 // started. A pull AO's worker may read meanwhile; the end it
+                 // stamps does not know the restart either, so what it reads
+-                // is added to the queue instead (ao_read_data_locked).
++                // is added to the queue instead (ao_read_data).
+                 ao->driver->set_pause(ao, false);
+-                mp_mutex_lock(&p->lock);
++                lock_idle(p);
+                 p->end_time_ns = p->queued_time_ns + mp_time_ns();
+                 p->resuming = false;
+                 mp_mutex_unlock(&p->lock);
+@@ -530,7 +641,7 @@ double ao_get_drain_time(struct ao *ao)
+     // An untimed AO is done once it took everything, and never signals that.
+     if (ao->untimed) {
+         bool pending = p->playing &&
+-                       (p->pending || mp_async_queue_get_samples(p->queue));
++                       (get_pending_samples(ao) || mp_async_queue_get_samples(p->queue));
+         mp_mutex_unlock(&p->lock);
+         return pending ? 0.01 : 0;
+     }
+@@ -542,8 +653,10 @@ double ao_get_drain_time(struct ao *ao)
+         return 0;
+     }
+ 
++    // The timeout is for an AO that doesn't ask for its audio, not for one that
++    // waits for memory while it copies it.
+     int64_t now = mp_time_ns();
+-    if (!p->drain_end_ns)
++    if (!p->drain_end_ns || p->reading)
+         p->drain_end_ns = now + MP_TIME_S_TO_NS(MPMAX(delay, 0) + 0.5);
+     int64_t drain_end = p->drain_end_ns;
+     mp_mutex_unlock(&p->lock);
+@@ -572,7 +685,7 @@ void ao_drain(struct ao *ao)
+     while (!p->paused && p->playing) {
+         // Untimed AOs never signal an underrun, they are done once they took
+         // everything.
+-        if (ao->untimed && !p->pending && !mp_async_queue_get_samples(p->queue))
++        if (ao->untimed && !get_pending_samples(ao) && !mp_async_queue_get_samples(p->queue))
+             break;
+         mp_mutex_unlock(&p->lock);
+         double delay = ao_get_delay(ao);
+@@ -582,6 +695,8 @@ void ao_drain(struct ao *ao)
+         if (mp_cond_timedwait(&p->wakeup, &p->lock,
+                               MP_TIME_S_TO_NS(MPMAX(delay, 0) + 0.25)))
+         {
++            if (p->reading)
++                continue; // it asked, and waits for memory
+             MP_VERBOSE(ao, "drain timeout\n");
+             break;
+         }
+@@ -630,6 +745,7 @@ void ao_uninit(struct ao *ao)
+ 
+     if (p) {
+         talloc_free(p->filter_root);
++        free_taken(p);
+         talloc_free(p->queue);
+         talloc_free(p->pending);
+         talloc_free(p->convert_buffer);
+diff --git a/filters/f_async_queue.c b/filters/f_async_queue.c
+index 498ffee..afb77df 100644
+--- a/filters/f_async_queue.c
++++ b/filters/f_async_queue.c
+@@ -15,6 +15,15 @@ struct mp_async_queue {
+     struct async_queue *q;
+ };
+ 
++// The sizes are kept beside the frame: a frame that has been waiting can be out
++// of memory, and reading it back in with the lock held would hold up the other
++// side of the queue.
++struct queued_frame {
++    struct mp_frame frame;
++    int64_t samples; // in the cfg.sample_unit
++    size_t bytes;
++};
++
+ struct async_queue {
+     _Atomic uint64_t refcount;
+ 
+@@ -25,9 +34,10 @@ struct async_queue {
+     bool active; // queue was resumed; consumer may request frames
+     bool reading; // data flow: reading => consumer has requested frames
+     int64_t samples_size; // queue size in the cfg.sample_unit
++    int64_t samples_taken; // all the consumer has taken, in the cfg.sample_unit
+     size_t byte_size; // queue size in bytes (using approx. frame sizes)
+     int num_frames;
+-    struct mp_frame *frames;
++    struct queued_frame *frames;
+     int eof_count; // number of MP_FRAME_EOF in frames[], for draining
+     struct mp_filter *conn[2]; // filters: in (0), out (1)
+ };
+@@ -37,7 +47,7 @@ static void reset_queue(struct async_queue *q)
+     mp_mutex_lock(&q->lock);
+     q->active = q->reading = false;
+     for (int n = 0; n < q->num_frames; n++)
+-        mp_frame_unref(&q->frames[n]);
++        mp_frame_unref(&q->frames[n].frame);
+     q->num_frames = 0;
+     q->eof_count = 0;
+     q->samples_size = 0;
+@@ -98,8 +108,8 @@ static bool is_full(struct async_queue *q)
+     if (q->samples_size >= q->cfg.max_samples || q->byte_size >= q->cfg.max_bytes)
+         return true;
+     if (q->num_frames >= 2 && q->cfg.max_duration > 0) {
+-        double pts1 = mp_frame_get_pts(q->frames[q->num_frames - 1]);
+-        double pts2 = mp_frame_get_pts(q->frames[0]);
++        double pts1 = mp_frame_get_pts(q->frames[q->num_frames - 1].frame);
++        double pts2 = mp_frame_get_pts(q->frames[0].frame);
+         if (pts1 != MP_NOPTS_VALUE && pts2 != MP_NOPTS_VALUE &&
+             pts2 - pts1 >= q->cfg.max_duration)
+             return true;
+@@ -109,15 +119,15 @@ static bool is_full(struct async_queue *q)
+ 
+ // Add or remove a frame from the accounted queue size.
+ //  dir==1: add, dir==-1: remove
+-static void account_frame(struct async_queue *q, struct mp_frame frame,
++static void account_frame(struct async_queue *q, struct queued_frame *frame,
+                           int dir)
+ {
+     mp_assert(dir == 1 || dir == -1);
+ 
+-    q->samples_size += dir * frame_get_samples(q, frame);
+-    q->byte_size += dir * mp_frame_approx_size(frame);
++    q->samples_size += dir * frame->samples;
++    q->byte_size += dir * frame->bytes;
+ 
+-    if (frame.type == MP_FRAME_EOF)
++    if (frame->frame.type == MP_FRAME_EOF)
+         q->eof_count += dir;
+ }
+ 
+@@ -126,8 +136,10 @@ static void recompute_sizes(struct async_queue *q)
+     q->eof_count = 0;
+     q->samples_size = 0;
+     q->byte_size = 0;
+-    for (int n = 0; n < q->num_frames; n++)
+-        account_frame(q, q->frames[n], 1);
++    for (int n = 0; n < q->num_frames; n++) {
++        q->frames[n].samples = frame_get_samples(q, q->frames[n].frame);
++        account_frame(q, &q->frames[n], 1);
++    }
+ }
+ 
+ void mp_async_queue_set_config(struct mp_async_queue *queue,
+@@ -213,6 +225,15 @@ int64_t mp_async_queue_get_samples(struct mp_async_queue *queue)
+     return res;
+ }
+ 
++int64_t mp_async_queue_get_samples_taken(struct mp_async_queue *queue)
++{
++    struct async_queue *q = queue->q;
++    mp_mutex_lock(&q->lock);
++    int64_t res = q->samples_taken;
++    mp_mutex_unlock(&q->lock);
++    return res;
++}
++
+ int mp_async_queue_get_frames(struct mp_async_queue *queue)
+ {
+     struct async_queue *q = queue->q;
+@@ -260,8 +281,10 @@ static void process_in(struct mp_filter *f)
+             MP_DBG(f, "discarding frame due to async reset\n");
+         }
+     } else if (!is_full(q) && mp_pin_out_request_data(f->ppins[0])) {
+-        struct mp_frame frame = mp_pin_out_read(f->ppins[0]);
+-        account_frame(q, frame, 1);
++        struct queued_frame frame = {mp_pin_out_read(f->ppins[0])};
++        frame.samples = frame_get_samples(q, frame.frame);
++        frame.bytes = mp_frame_approx_size(frame.frame);
++        account_frame(q, &frame, 1);
+         MP_TARRAY_INSERT_AT(q, q->frames, q->num_frames, 0, frame);
+         // Notify reader that we have new frames.
+         if (q->conn[1])
+@@ -292,11 +315,12 @@ static void process_out(struct mp_filter *f)
+         mp_filter_wakeup(q->conn[0]);
+     }
+     if (q->active && q->num_frames) {
+-        struct mp_frame frame = q->frames[q->num_frames - 1];
++        struct queued_frame frame = q->frames[q->num_frames - 1];
+         q->num_frames -= 1;
+-        account_frame(q, frame, -1);
++        account_frame(q, &frame, -1);
++        q->samples_taken += frame.samples;
+         mp_assert(q->samples_size >= 0);
+-        mp_pin_in_write(f->ppins[0], frame);
++        mp_pin_in_write(f->ppins[0], frame.frame);
+         // Notify writer that we need new frames.
+         if (q->conn[0])
+             mp_filter_wakeup(q->conn[0]);
+diff --git a/filters/f_async_queue.h b/filters/f_async_queue.h
+index 46dafcd..21cc191 100644
+--- a/filters/f_async_queue.h
++++ b/filters/f_async_queue.h
+@@ -47,6 +47,10 @@ bool mp_async_queue_is_full(struct mp_async_queue *queue);
+ // used to define what "1 sample" means.
+ int64_t mp_async_queue_get_samples(struct mp_async_queue *queue);
+ 
++// All the samples the consumer has taken out of the queue so far, in the same
++// unit. They are counted when they leave mp_async_queue_get_samples().
++int64_t mp_async_queue_get_samples_taken(struct mp_async_queue *queue);
++
+ // Get the total number of frames buffered within the queue itself. Frames
+ // buffered in the access filters are not included.
+ int mp_async_queue_get_frames(struct mp_async_queue *queue);

@@ -2,7 +2,7 @@
 // hardware pause, and check when the resume restarts the core's audio clock:
 // once the driver's set_pause(false) has returned, since ao_audiotrack holds
 // it until a passthrough track's playhead moves again (Plezy #2302). What the
-// worker reads while the driver holds it (ao_read_data_locked) is added.
+// worker reads while the driver holds it (ao_read_data) is added.
 // test_audiotrack_timing.sh slices the function out of the patched tree.
 #include <assert.h>
 #include <pthread.h>
@@ -17,6 +17,8 @@
 typedef pthread_mutex_t mp_mutex;
 typedef pthread_cond_t mp_cond;
 static void mp_cond_broadcast(mp_cond *c) { assert(!pthread_cond_broadcast(c)); }
+static void mp_cond_wait(mp_cond *c, mp_mutex *m) { assert(!pthread_cond_wait(c, m)); }
+static int mp_mutex_trylock(mp_mutex *m) { return pthread_mutex_trylock(m); }
 static void mp_mutex_lock(mp_mutex *m) { assert(!pthread_mutex_lock(m)); }
 static void mp_mutex_unlock(mp_mutex *m) { assert(!pthread_mutex_unlock(m)); }
 static int64_t now_ns;
@@ -27,8 +29,8 @@ struct mp_pcm_state { int unused; };
 struct buffer_state {
     mp_mutex lock;
     mp_cond wakeup;
-    bool playing, paused, streaming, hw_paused, recover_pause, resuming;
-    int64_t end_time_ns, queued_time_ns, drain_end_ns;
+    bool playing, paused, streaming, hw_paused, recover_pause, resuming, reading;
+    int64_t taken_samples, end_time_ns, queued_time_ns, drain_end_ns;
     struct mp_pcm_state prepause_state;
 };
 struct ao;
@@ -42,7 +44,7 @@ struct ao {
     const struct ao_driver *driver;
     struct buffer_state *buffer_state;
     bool stream_silence, untimed;
-    int samplerate;
+    int samplerate, num_planes, sstride, format;
     void (*wakeup_cb)(void *ctx);
     void *wakeup_ctx;
 };
@@ -54,11 +56,19 @@ static void get_dev_state(struct ao *ao, struct mp_pcm_state *state)
 }
 static void ao_wakeup(struct ao *ao) { (void)ao; }
 
-static int read_buffer(struct ao *ao, void **data, int samples, bool *eof, bool pad)
+// The queue always has what a read asks for.
+static void take_frames(struct ao *ao, int samples, bool *eof)
 {
-    (void)ao; (void)data; (void)eof; (void)pad;
+    (void)eof;
+    ao->buffer_state->taken_samples += samples;
+}
+static int copy_taken(struct ao *ao, void **data, int samples)
+{
+    (void)ao; (void)data;
     return samples;
 }
+static void af_fill_silence(void *dst, size_t bytes, int format) { (void)dst; (void)bytes; (void)format; }
+static void ao_post_process_data(struct ao *ao, void **data, int samples) { (void)ao; (void)data; (void)samples; }
 
 #include "buffer_pause.inc"
 
@@ -77,10 +87,8 @@ static bool set_pause(struct ao *ao, bool paused)
         if (resume_reads) {
             // The end the worker knows of leaves the restart out.
             struct buffer_state *p = ao->buffer_state;
-            mp_mutex_lock(&p->lock);
             int64_t end = now_ns + p->queued_time_ns + MP_TIME_MS_TO_NS(32);
-            assert(ao_read_data_locked(ao, NULL, resume_reads, end, NULL, false) == resume_reads);
-            mp_mutex_unlock(&p->lock);
+            assert(ao_read_data(ao, NULL, resume_reads, end, NULL, false, true) == resume_reads);
         }
         now_ns += RESTART_NS;
         resumed_at = now_ns;
@@ -119,9 +127,7 @@ int main(void)
     ao_set_paused(&ao, false);
     assert(state.end_time_ns == resumed_at + queued + MP_TIME_MS_TO_NS(32));
     // One read after the resume stamps its own end.
-    mp_mutex_lock(&state.lock);
-    ao_read_data_locked(&ao, NULL, 1536, 7, NULL, false);
-    mp_mutex_unlock(&state.lock);
+    ao_read_data(&ao, NULL, 1536, 7, NULL, false, true);
     assert(state.end_time_ns == 7 && state.queued_time_ns == queued + MP_TIME_MS_TO_NS(32));
 
     assert(!pthread_cond_destroy(&state.wakeup));

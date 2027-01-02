@@ -491,9 +491,9 @@ static int ao_read_data(struct ao *ao, void **data, int samples, int64_t end,
                         void *pts, bool pad, bool block)
 {
     (void)end; (void)pts;
-    // A non-blocking read that misses the core's lock returns 0, which a
-    // stream-silence track cannot tell from an empty queue.
-    assert(block == ao->stream_silence);
+    // A non-blocking read that misses the core's lock returns 0, which cannot
+    // be told from an empty queue.
+    assert(block);
     mp_mutex_lock(&gate);
     assert(input_bytes <= samples * ao->sstride);
     memcpy(*data, input, input_bytes);

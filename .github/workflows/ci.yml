@@ -148,6 +148,7 @@ jobs:
               if component == 'mpv' and group == 'android':
                 subprocess.run(['bash', 'scripts/test_audiotrack_timing.sh', str(dest)], check=True)
                 subprocess.run(['bash', 'scripts/test_audiotrack_truehd.sh', str(dest)], check=True)
+                subprocess.run(['bash', 'scripts/test_ao_read_lock.sh', str(dest)], check=True)
                 subprocess.run(['bash', 'scripts/test_mediacodec_timing.sh', str(dest)], check=True)
                 subprocess.run(['bash', 'scripts/test_mediacodec_vsync.sh', str(dest)], check=True)
                 subprocess.run(['bash', 'scripts/test_mediacodec_rebind.sh', str(dest)], check=True)
