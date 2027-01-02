@@ -12,6 +12,7 @@ import dev.edde746.mpv.engine.jvm.os.Gles
 import dev.edde746.mpv.engine.jvm.os.Posix
 import dev.edde746.mpv.engine.jvm.os.Protocols
 import dev.edde746.mpv.engine.jvm.os.QueueWait
+import dev.edde746.mpv.engine.jvm.os.WakeFd
 import dev.edde746.mpv.engine.jvm.os.WaylandFrames
 import dev.edde746.mpv.engine.jvm.os.Wl
 import dev.edde746.mpv.engine.jvm.os.upcall
@@ -90,8 +91,8 @@ internal class VideoPlane private constructor(
     private val queue = Wl.createQueue(display)
     private val displayWrapper = Wl.wrapper(display, queue)
     private val registry = Wl.globals(displayWrapper, log, ::global)
-    private val wakeFd = Posix.eventFd()
-    private val events = QueueWait(Wl.eventQueue(display, queue), wakeFd, "video plane", log)
+    private val wake = WakeFd()
+    private val events = QueueWait(Wl.eventQueue(display, queue), wake.fd, "video plane", log)
 
     // Globals.
     private var compositor = MemorySegment.NULL
@@ -131,7 +132,7 @@ internal class VideoPlane private constructor(
     var depthBits = 8
         private set
 
-    private val loop = PlaneLoop("video-plane", log, ::turn, ::waitForEvents) { Posix.signal(wakeFd) }
+    private val loop = PlaneLoop("video-plane", log, ::turn, ::waitForEvents, wake = wake::signal)
     private val guard = PlaneGuard(loop)
     private val surfaceLock = guard.lock
     private val destroyed get() = guard.destroyed
@@ -591,7 +592,7 @@ internal class VideoPlane private constructor(
         check(rc >= 0) { "mpv_render_context_create: ${MpvCore.errorString(rc)}" }
         render = out.get(ValueLayout.ADDRESS, 0)
         // Called on mpv's threads ([upcall]).
-        val onUpdate = mpv_render_update_fn.allocate({ _ -> upcall(Unit) { mpvUpdate.set(true); Posix.signal(wakeFd) } }, a)
+        val onUpdate = mpv_render_update_fn.allocate({ _ -> upcall(Unit) { mpvUpdate.set(true); wake.signal() } }, a)
         MpvFfi.mpv_render_context_set_update_callback(render, onUpdate, MemorySegment.NULL)
         this.core = core
         this.onMpvThread = onMpvThread
@@ -643,7 +644,7 @@ internal class VideoPlane private constructor(
         Wl.destroyWrapper(displayWrapper)
         Wl.flush(display)
         Wl.destroyQueue(queue)
-        Posix.close(wakeFd)
+        wake.close()
     }
 
     /** One turn between jobs: the frame callback's watchdog, then a present if one is due. Returns how long the next wait may last. */

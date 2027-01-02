@@ -65,3 +65,26 @@ internal object Posix {
         IntArray(fds.size) { i -> if (n > 0) set.get(ValueLayout.JAVA_SHORT, 8L * i + 6).toInt() and 0xFFFF else 0 }
     }
 }
+
+/**
+ * The eventfd [fd] any thread wakes a plane's thread with. Once [close] has run a [signal] does nothing: the number may
+ * belong to another file the process opened since, which the write would land in.
+ */
+internal class WakeFd(
+    val fd: Int = Posix.eventFd(),
+    private val write: (Int) -> Unit = Posix::signal,
+    private val release: (Int) -> Unit = Posix::close,
+) {
+    private var closed = false
+
+    @Synchronized
+    fun signal() {
+        if (!closed) write(fd)
+    }
+
+    @Synchronized
+    fun close() {
+        closed = true
+        release(fd)
+    }
+}
