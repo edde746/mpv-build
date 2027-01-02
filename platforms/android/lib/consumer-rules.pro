@@ -18,12 +18,15 @@
 }
 
 # main.cpp resolves MediaCodecCallbackBridge with FindClass and hands it to libavcodec
-# (av_jni_set_mediacodec_callback_class), which resolves the constructor, handler() and
-# release() with GetMethodID and binds the native methods with RegisterNatives. No Kotlin or
+# (av_jni_set_mediacodec_callback_class), which resolves the constructor and the methods
+# named here with GetMethodID and binds the native methods with RegisterNatives. No Kotlin or
 # Java code references the class, so R8 would drop it and the Java MediaCodec wrapper would
 # silently fall back to synchronous decoding, which has no rendered-frame feedback.
 -keep class com.edde746.mpv.MediaCodecCallbackBridge {
     <init>(long);
+    android.media.MediaCodec create(java.lang.String, int);
+    void configure(android.media.MediaCodec, android.media.MediaFormat, android.view.Surface, int);
+    void start(android.media.MediaCodec);
     android.os.Handler handler();
     void release();
     native <methods>;

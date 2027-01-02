@@ -1,0 +1,289 @@
+Subject: [PATCH] avcodec/mediacodec: open decoders on the callback bridge's thread
+
+MediaCodec delivers what it has no Handler for on the Looper of the thread that
+opened it, or on the application's main one when that thread has none, and
+libavcodec's threads have none. Whatever a vendor's MediaCodec does there runs
+between the application's own events, and a fault in it ends the application.
+
+The Java wrapper now has every decoder created, configured and started on the
+Looper thread of its callback bridge object (jni.h), which exists from the
+start of the decoder to its release, in the synchronous mode too. The caller
+waits. A codec restarted after a flush starts on the calling thread as before:
+the bridge's thread may be in a callback then. Without a bridge class
+everything runs on the calling thread. So does createEncoderByType, which the
+players don't use; it gets no bridge object and stays synchronous.
+
+The case that showed it: on Android 11 NVIDIA's MediaCodec registers a display
+listener that throws when another app captures the screen
+(edde746/plezy#3475). The bridge's thread is where the application can catch
+that.
+
+Also release the MediaCodec when the wrapper fails right after creating it.
+Private to this repository's players.
+
+diff --git a/libavcodec/jni.h b/libavcodec/jni.h
+index e4ba8ea..b6e272f 100644
+--- a/libavcodec/jni.h
++++ b/libavcodec/jni.h
+@@ -68,14 +68,23 @@ void *av_jni_get_android_app_ctx(void);
+  * Register the application's MediaCodec callback bridge class. The Java
+  * MediaCodec wrapper needs a Java object to receive MediaCodec.Callback and
+  * MediaCodec.OnFrameRenderedListener events, and a library cannot ship one;
+- * without this class the Java wrapper decodes synchronously and reports no
+- * rendered frames (the NDK wrapper is unaffected).
++ * without this class the Java wrapper opens decoders on the calling thread,
++ * decodes synchronously and reports no rendered frames (the NDK wrapper is
++ * unaffected).
+  *
+  * The class extends android.media.MediaCodec.Callback, implements
+  * android.media.MediaCodec.OnFrameRenderedListener and declares:
+  *
+- *   <init>(long codec)                creates the object and the Looper thread
+- *                                     its callbacks run on
++ *   <init>(long codec)                creates the object and its Looper thread,
++ *                                     which the codec is opened on and its
++ *                                     callbacks run on
++ *   MediaCodec create(String arg, int method)
++ *                                     createByCodecName (0) or
++ *                                     createDecoderByType (1)
++ *   void configure(MediaCodec codec, MediaFormat format, Surface surface,
++ *                  int flags)
++ *   void start(MediaCodec codec)      each runs the MediaCodec method on that
++ *                                     thread and throws what it throws
+  *   android.os.Handler handler()      the Handler on that thread
+  *   void release()                    returns only once no callback will
+  *                                     touch native again; stops the thread
+diff --git a/libavcodec/mediacodec_wrapper.c b/libavcodec/mediacodec_wrapper.c
+index d97cbb2..b6518b5 100644
+--- a/libavcodec/mediacodec_wrapper.c
++++ b/libavcodec/mediacodec_wrapper.c
+@@ -313,10 +313,12 @@ typedef struct FFAMediaCodecJni {
+     jobject input_buffers;
+     jobject output_buffers;
+ 
+-    // The application's callback bridge object (jni.h), created on the first
+-    // asynchronous or rendered-frame registration and released with the
+-    // codec; NULL until then.
++    // The application's callback bridge object (jni.h), created with a decoder
++    // and released with it; NULL without a bridge class or for an encoder by type.
+     jobject callback;
++    // start() opened the codec. It starts again after a flush on the calling
++    // thread: the bridge's may be in a callback that waits for the caller.
++    int started;
+     FFAMediaCodecOnAsyncNotifyCallback async_cb;
+     void *async_userdata;
+     FFAMediaCodecOnFrameRendered rendered_cb;
+@@ -1371,6 +1373,14 @@ fail:
+ #define CREATE_DECODER_BY_TYPE 1
+ #define CREATE_ENCODER_BY_TYPE 2
+ 
++static int mediacodec_jni_bridge_create(JNIEnv *env, FFAMediaCodecJni *codec);
++static jobject mediacodec_jni_bridge_create_codec(JNIEnv *env, FFAMediaCodecJni *codec,
++                                                  jstring arg, int method);
++static void mediacodec_jni_bridge_configure(JNIEnv *env, FFAMediaCodecJni *codec,
++                                            jobject format, jobject surface, int flags);
++static void mediacodec_jni_bridge_start(JNIEnv *env, FFAMediaCodecJni *codec);
++static void mediacodec_jni_bridge_release(JNIEnv *env, FFAMediaCodecJni *codec);
++
+ static inline FFAMediaCodec *codec_create(int method, const char *arg)
+ {
+     int ret = -1;
+@@ -1410,11 +1420,17 @@ static inline FFAMediaCodec *codec_create(int method, const char *arg)
+         av_assert0(0);
+     }
+ 
+-    object = (*env)->CallStaticObjectMethod(env,
+-                                            codec->jfields.mediacodec_class,
+-                                            create_id,
+-                                            jarg);
++    // MediaCodec delivers what it has no Handler for on the Looper of the
++    // thread that opened it, or on the main one when that thread has none.
++    if (method != CREATE_ENCODER_BY_TYPE && mediacodec_jni_bridge_create(env, codec) >= 0)
++        object = mediacodec_jni_bridge_create_codec(env, codec, jarg, method);
++    else
++        object = (*env)->CallStaticObjectMethod(env,
++                                                codec->jfields.mediacodec_class,
++                                                create_id,
++                                                jarg);
+     if (ff_jni_exception_check(env, 1, codec) < 0) {
++        object = NULL;
+         goto fail;
+     }
+ 
+@@ -1443,11 +1459,18 @@ static inline FFAMediaCodec *codec_create(int method, const char *arg)
+ 
+     ret = 0;
+ fail:
++    if (ret < 0 && object) {
++        (*env)->ExceptionClear(env);
++        (*env)->CallVoidMethod(env, object, codec->jfields.release_id);
++        ff_jni_exception_check(env, 1, codec);
++    }
++
+     (*env)->DeleteLocalRef(env, jarg);
+     (*env)->DeleteLocalRef(env, object);
+     (*env)->DeleteLocalRef(env, buffer_info);
+ 
+     if (ret < 0) {
++        mediacodec_jni_bridge_release(env, codec);
+         (*env)->DeleteGlobalRef(env, codec->object);
+         (*env)->DeleteGlobalRef(env, codec->buffer_info);
+ 
+@@ -1468,8 +1491,6 @@ DECLARE_FF_AMEDIACODEC_CREATE_FUNC(createCodecByName,   CREATE_CODEC_BY_NAME)
+ DECLARE_FF_AMEDIACODEC_CREATE_FUNC(createDecoderByType, CREATE_DECODER_BY_TYPE)
+ DECLARE_FF_AMEDIACODEC_CREATE_FUNC(createEncoderByType, CREATE_ENCODER_BY_TYPE)
+ 
+-static void mediacodec_jni_bridge_release(JNIEnv *env, FFAMediaCodecJni *codec);
+-
+ static int mediacodec_jni_delete(FFAMediaCodec* ctx)
+ {
+     int ret = 0;
+@@ -1565,6 +1586,8 @@ static int mediacodec_jni_configure(FFAMediaCodec *ctx,
+         if (ff_jni_exception_check(env, 1, codec) < 0)
+             return AVERROR_EXTERNAL;
+         return 0;
++    } else if (codec->callback) {
++        mediacodec_jni_bridge_configure(env, codec, format->object, surface, flags);
+     } else {
+         (*env)->CallVoidMethod(env, codec->object, codec->jfields.configure_id, format->object, surface, NULL, flags);
+     }
+@@ -1585,11 +1608,15 @@ static int mediacodec_jni_start(FFAMediaCodec* ctx)
+ 
+     JNI_GET_ENV_OR_RETURN(env, codec, AVERROR_EXTERNAL);
+ 
+-    (*env)->CallVoidMethod(env, codec->object, codec->jfields.start_id);
++    if (codec->callback && !codec->started)
++        mediacodec_jni_bridge_start(env, codec);
++    else
++        (*env)->CallVoidMethod(env, codec->object, codec->jfields.start_id);
+     if (ff_jni_exception_check(env, 1, codec) < 0) {
+         ret = AVERROR_EXTERNAL;
+         goto fail;
+     }
++    codec->started = 1;
+ 
+ fail:
+     return ret;
+@@ -1954,6 +1981,9 @@ static int mediacodec_jni_setOutputSurface(FFAMediaCodec *ctx, FFANativeWindow *
+ struct JNIMediaCodecCallbackBridge {
+     jclass cls;
+     jmethodID init_id;
++    jmethodID create_id;
++    jmethodID configure_id;
++    jmethodID start_id;
+     jmethodID handler_id;
+     jmethodID release_id;
+     int state; // 0 unresolved, 1 ready, -1 unusable
+@@ -2053,6 +2083,17 @@ static int mediacodec_jni_bridge_resolve(JNIEnv *env, void *log_ctx)
+     }
+ 
+     bridge->init_id = (*env)->GetMethodID(env, bridge->cls, "<init>", "(J)V");
++    if (ff_jni_exception_check(env, 1, log_ctx) < 0)
++        goto unusable;
++    bridge->create_id = (*env)->GetMethodID(env, bridge->cls, "create",
++        "(Ljava/lang/String;I)Landroid/media/MediaCodec;");
++    if (ff_jni_exception_check(env, 1, log_ctx) < 0)
++        goto unusable;
++    bridge->configure_id = (*env)->GetMethodID(env, bridge->cls, "configure",
++        "(Landroid/media/MediaCodec;Landroid/media/MediaFormat;Landroid/view/Surface;I)V");
++    if (ff_jni_exception_check(env, 1, log_ctx) < 0)
++        goto unusable;
++    bridge->start_id = (*env)->GetMethodID(env, bridge->cls, "start", "(Landroid/media/MediaCodec;)V");
+     if (ff_jni_exception_check(env, 1, log_ctx) < 0)
+         goto unusable;
+     bridge->handler_id = (*env)->GetMethodID(env, bridge->cls, "handler", "()Landroid/os/Handler;");
+@@ -2072,6 +2113,7 @@ static int mediacodec_jni_bridge_resolve(JNIEnv *env, void *log_ctx)
+     goto done;
+ 
+ unusable:
++    (*env)->ExceptionClear(env);
+     av_log(log_ctx, AV_LOG_ERROR,
+            "MediaCodec callback bridge class does not meet the jni.h contract\n");
+     bridge->state = -1;
+@@ -2080,10 +2122,7 @@ done:
+     return ret;
+ }
+ 
+-// The codec's bridge object, created on first use; its Handler is what the
+-// platform delivers callbacks on.
+-static int mediacodec_jni_bridge_object(JNIEnv *env, FFAMediaCodecJni *codec,
+-                                        jobject *handler)
++static int mediacodec_jni_bridge_create(JNIEnv *env, FFAMediaCodecJni *codec)
+ {
+     jobject object;
+     int ret;
+@@ -2092,16 +2131,48 @@ static int mediacodec_jni_bridge_object(JNIEnv *env, FFAMediaCodecJni *codec,
+     if (ret < 0)
+         return ret;
+ 
++    object = (*env)->NewObject(env, callback_bridge.cls, callback_bridge.init_id,
++                               (jlong)(intptr_t)codec);
++    if (ff_jni_exception_check(env, 1, codec) < 0 || !object)
++        return AVERROR_EXTERNAL;
++    codec->callback = (*env)->NewGlobalRef(env, object);
+     if (!codec->callback) {
+-        object = (*env)->NewObject(env, callback_bridge.cls, callback_bridge.init_id,
+-                                   (jlong)(intptr_t)codec);
+-        if (ff_jni_exception_check(env, 1, codec) < 0 || !object)
+-            return AVERROR_EXTERNAL;
+-        codec->callback = (*env)->NewGlobalRef(env, object);
+-        (*env)->DeleteLocalRef(env, object);
+-        if (!codec->callback)
+-            return AVERROR(ENOMEM);
++        // Its thread runs already.
++        (*env)->ExceptionClear(env);
++        (*env)->CallVoidMethod(env, object, callback_bridge.release_id);
++        ff_jni_exception_check(env, 1, codec);
++        ret = AVERROR(ENOMEM);
+     }
++    (*env)->DeleteLocalRef(env, object);
++    return ret;
++}
++
++static jobject mediacodec_jni_bridge_create_codec(JNIEnv *env, FFAMediaCodecJni *codec,
++                                                  jstring arg, int method)
++{
++    return (*env)->CallObjectMethod(env, codec->callback, callback_bridge.create_id,
++                                    arg, (jint)method);
++}
++
++static void mediacodec_jni_bridge_configure(JNIEnv *env, FFAMediaCodecJni *codec,
++                                            jobject format, jobject surface, int flags)
++{
++    (*env)->CallVoidMethod(env, codec->callback, callback_bridge.configure_id,
++                           codec->object, format, surface, (jint)flags);
++}
++
++static void mediacodec_jni_bridge_start(JNIEnv *env, FFAMediaCodecJni *codec)
++{
++    (*env)->CallVoidMethod(env, codec->callback, callback_bridge.start_id, codec->object);
++}
++
++// The Handler of the codec's bridge object, which the platform delivers
++// callbacks on.
++static int mediacodec_jni_bridge_handler(JNIEnv *env, FFAMediaCodecJni *codec,
++                                         jobject *handler)
++{
++    if (!codec->callback)
++        return AVERROR(ENOSYS);
+ 
+     *handler = (*env)->CallObjectMethod(env, codec->callback, callback_bridge.handler_id);
+     if (ff_jni_exception_check(env, 1, codec) < 0 || !*handler) {
+@@ -2146,7 +2217,7 @@ static int mediacodec_jni_setAsyncNotifyCallback(FFAMediaCodec *ctx,
+ 
+     JNI_GET_ENV_OR_RETURN(env, codec, AVERROR_EXTERNAL);
+ 
+-    ret = mediacodec_jni_bridge_object(env, codec, &handler);
++    ret = mediacodec_jni_bridge_handler(env, codec, &handler);
+     if (ret < 0)
+         return ret;
+ 
+@@ -2189,7 +2260,7 @@ static int mediacodec_jni_setOnFrameRenderedCallback(FFAMediaCodec *ctx,
+         return 0;
+     }
+ 
+-    ret = mediacodec_jni_bridge_object(env, codec, &handler);
++    ret = mediacodec_jni_bridge_handler(env, codec, &handler);
+     if (ret < 0)
+         return ret;
+ 

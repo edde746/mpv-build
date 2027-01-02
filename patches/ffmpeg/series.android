@@ -28,3 +28,4 @@
 0114-mediacodec-end-a-drain-the-codec-does-not.patch
 0115-mediacodec-stop-before-release-on-android-11-and-12.patch
 0116-mediacodec-h264-high-10-on-mediateks-decoder.patch
+0117-mediacodec-open-on-the-bridges-thread.patch
