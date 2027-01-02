@@ -3,6 +3,7 @@ package dev.edde746.mpv.engine.jvm.video
 import dev.edde746.mpv.engine.EngineLog
 import dev.edde746.mpv.engine.EngineLogger
 import java.util.Collections
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
@@ -73,6 +74,27 @@ class PlaneLoopTest {
         assertTrue(loop.shutdownAndJoin(5000))
         assertTrue(secondRan)
         assertFalse(loop.post {})
+    }
+
+    /** The job and the stop both come after the loop found its queue empty, and before it looks whether to stop. */
+    @Test
+    fun shutdownRunsAJobQueuedAsTheLoopFoundNone() {
+        val foundNone = CountDownLatch(1)
+        val stopped = CountDownLatch(2)
+        val jobs = object : ConcurrentLinkedQueue<() -> Unit>() {
+            override fun poll(): (() -> Unit)? = super.poll() ?: null.also {
+                foundNone.countDown()
+                stopped.await(5, TimeUnit.SECONDS)
+            }
+        }
+        // The post wakes the loop, then the shutdown does, once it is asked for.
+        val loop = PlaneLoop("plane-test", EngineLog(EngineLogger { _, _, _, _ -> }), turn = { -1 }, wait = {}, wake = stopped::countDown, jobs = jobs)
+        loop.start()
+        assertTrue(foundNone.await(5, TimeUnit.SECONDS))
+        var ran = false
+        assertTrue(loop.post { ran = true })
+        assertTrue(loop.shutdownAndJoin(5000))
+        assertTrue(ran)
     }
 
     @Test

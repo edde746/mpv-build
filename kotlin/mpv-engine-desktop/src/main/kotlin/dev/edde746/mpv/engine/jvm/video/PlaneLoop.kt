@@ -1,6 +1,7 @@
 package dev.edde746.mpv.engine.jvm.video
 
 import dev.edde746.mpv.engine.EngineLog
+import java.util.Queue
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 
@@ -21,9 +22,9 @@ internal class PlaneLoop(
     private val log: EngineLog,
     private val turn: () -> Int,
     private val wait: (timeoutMs: Int) -> Unit,
+    private val jobs: Queue<() -> Unit> = ConcurrentLinkedQueue(),
     private val wake: () -> Unit,
 ) {
-    private val jobs = ConcurrentLinkedQueue<() -> Unit>()
     @Volatile private var accepting = true
     @Volatile private var stopping = false
     private val thread = Thread(::run, name).apply { isDaemon = true }
@@ -64,7 +65,11 @@ internal class PlaneLoop(
                     log.e(TAG, t) { "video plane job failed" }
                 }
             }
-            if (stopping) return
+            if (stopping) {
+                // Posted since the last poll, before the stop: a teardown and its shutdown come that close together.
+                if (jobs.isEmpty()) return
+                continue
+            }
             val timeout = try {
                 turn()
             } catch (t: Throwable) {
