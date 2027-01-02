@@ -8,3 +8,12 @@
 # before mpv decodes: optical and ARC connections carry PCM in stereo only.
 # Android and Apple offer dts-hd without dts, where this changes nothing.
 0266-player-try-the-dts-core-before-pcm.patch
+# An output that cannot play its passthrough stream asks the player to decode
+# the track instead (ao_request_pcm_fallback()): the platform-independent half
+# of apple 0040, shared with windows 0300. Kept in this series only, so the
+# other platform groups keep their published binaries.
+0270-ao-let-an-output-report-that-it-cannot-play-its-passthrough-stream.patch
+# E-AC-3 through the system's Dolby decoder (Media Foundation), so that a Dolby
+# Atmos track reaches a Windows spatial sound format as objects: ao_wasapi hands
+# the bitstream a device refuses to the new mediafoundation AO. Needs 0270 above.
+0300-ao-mediafoundation-eac3-through-the-system-decoder.patch
